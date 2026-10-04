@@ -13,11 +13,12 @@ use breezyshim::repository::Repository;
 use breezyshim::transport::Transport;
 use breezyshim::RevisionId;
 use janitor_types::{Campaign, RunId};
-use minijinja::Environment;
+use minijinja::{Environment, Value};
 use silver_platter::publish::{publish_changes, DescriptionFormat, Error as SvpPublishError};
 use silver_platter::utils::merge_conflicts;
 use silver_platter::vcs::{full_branch_url, open_branch, BranchOpenError};
 use std::collections::HashMap;
+use std::path::Path;
 
 fn drop_env(args: &mut Vec<String>) {
     while !args.is_empty() && args[0].contains('=') {
@@ -475,6 +476,142 @@ fn template_context(
     context
 }
 
+fn debdiff_is_empty(debdiff: &str) -> Result<bool, minijinja::Error> {
+    Ok(janitor::debdiff::debdiff_is_empty(debdiff))
+}
+
+fn markdownify_debdiff(debdiff: &str) -> Result<String, minijinja::Error> {
+    Ok(janitor::debdiff::markdownify_debdiff(debdiff))
+}
+
+fn parseaddr(addr: &str) -> Result<Value, minijinja::Error> {
+    let (name, email) = debian_changelog::parseaddr(addr);
+
+    Ok(if let Some(name) = name {
+        minijinja::Value::from_iter(vec![Value::from(name), Value::from(email)])
+    } else {
+        minijinja::Value::from_iter(vec![Value::from(()), Value::from(email)])
+    })
+}
+
+/// Create the template environment used to render merge proposal texts.
+pub fn load_template_env(path: &Path) -> Environment<'_> {
+    let mut environment = Environment::new();
+    environment.set_loader(minijinja::path_loader(path));
+    environment.set_trim_blocks(true);
+    environment.set_lstrip_blocks(true);
+
+    environment.add_function("debdiff_is_empty", debdiff_is_empty);
+    environment.add_function("markdownify_debdiff", markdownify_debdiff);
+    environment.add_function("parseaddr", parseaddr);
+    environment
+}
+
+/// Error rendering a merge proposal description.
+#[derive(Debug)]
+pub enum RenderDescriptionError {
+    /// The campaign template could not be loaded.
+    Template {
+        /// Name of the template.
+        name: String,
+        /// Underlying template error.
+        error: minijinja::Error,
+    },
+    /// The campaign template failed to render.
+    Render(minijinja::Error),
+}
+
+impl std::fmt::Display for RenderDescriptionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RenderDescriptionError::Template { name, error } => {
+                write!(f, "Template {} not found: {}", name, error)
+            }
+            RenderDescriptionError::Render(error) => {
+                write!(f, "Template rendering failed: {}", error)
+            }
+        }
+    }
+}
+
+impl std::error::Error for RenderDescriptionError {}
+
+/// Render the merge proposal description for a run from the campaign template.
+#[allow(clippy::too_many_arguments)]
+pub fn render_proposal_description(
+    template_env: &Environment,
+    campaign: &Campaign,
+    log_id: &RunId,
+    role: &str,
+    codemod_result: &serde_json::Value,
+    extra_context: Option<&serde_json::Value>,
+    debdiff: Option<&[u8]>,
+    description_format: DescriptionFormat,
+) -> Result<String, RenderDescriptionError> {
+    let mut vs = serde_json::json!({
+        "log_id":  log_id,
+        "campaign": campaign,
+        "role": role,
+    });
+    for (key, value) in template_context(codemod_result, extra_context) {
+        vs[key] = value;
+    }
+    vs["codemod"] = codemod_result.clone();
+    if let Some(debdiff) = debdiff {
+        match std::str::from_utf8(debdiff) {
+            Ok(debdiff_str) => {
+                vs["debdiff"] = debdiff_str.into();
+            }
+            Err(e) => {
+                log::warn!("Debdiff contains invalid UTF-8: {}", e);
+                vs["debdiff"] = format!("(Binary diff - {} bytes)", debdiff.len()).into();
+            }
+        }
+    }
+    let template_name = if description_format == DescriptionFormat::Markdown {
+        format!("{}.md", campaign)
+    } else {
+        format!("{}.txt", campaign)
+    };
+    let template = template_env.get_template(&template_name).map_err(|error| {
+        RenderDescriptionError::Template {
+            name: template_name.clone(),
+            error,
+        }
+    })?;
+    template.render(vs).map_err(RenderDescriptionError::Render)
+}
+
+// Render the description, falling back to a simple default on failure.
+#[allow(clippy::too_many_arguments)]
+fn proposal_description_or_default(
+    template_env: &Environment,
+    campaign: &Campaign,
+    log_id: &RunId,
+    role: &str,
+    codemod_result: &serde_json::Value,
+    extra_context: Option<&serde_json::Value>,
+    debdiff: Option<&[u8]>,
+    description_format: DescriptionFormat,
+) -> String {
+    match render_proposal_description(
+        template_env,
+        campaign,
+        log_id,
+        role,
+        codemod_result,
+        extra_context,
+        debdiff,
+        description_format,
+    ) {
+        Ok(rendered) => rendered,
+        Err(e) => {
+            log::warn!("{}, using default", e);
+            format!("Changes for {} ({})", campaign, log_id)
+        }
+    }
+}
+
 /// Publish changes from a source branch to a target branch for the
 /// given mode (propose, push, etc.), generating descriptions and commit
 /// messages from the campaign templates.
@@ -505,46 +642,16 @@ pub fn publish(
     let get_proposal_description = |description_format: DescriptionFormat,
                                     _existing_proposal: Option<&MergeProposal>|
      -> String {
-        let mut vs = serde_json::json!({
-            "log_id":  log_id,
-            "campaign": campaign,
-            "role": role,
-        });
-        for (key, value) in template_context(codemod_result, extra_context.as_ref()) {
-            vs[key] = value;
-        }
-        vs["codemod"] = codemod_result.clone();
-        if let Some(debdiff) = debdiff.as_ref() {
-            match std::str::from_utf8(debdiff) {
-                Ok(debdiff_str) => {
-                    vs["debdiff"] = debdiff_str.into();
-                }
-                Err(e) => {
-                    log::warn!("Debdiff contains invalid UTF-8: {}", e);
-                    vs["debdiff"] = format!("(Binary diff - {} bytes)", debdiff.len()).into();
-                }
-            }
-        }
-        let template_name = if description_format == DescriptionFormat::Markdown {
-            format!("{}.md", campaign)
-        } else {
-            format!("{}.txt", campaign)
-        };
-        let template = match template_env.get_template(&template_name) {
-            Ok(template) => template,
-            Err(e) => {
-                log::warn!("Template {} not found: {}, using default", template_name, e);
-                // Return a simple default description
-                return format!("Changes for {} ({})", campaign, log_id);
-            }
-        };
-        match template.render(vs) {
-            Ok(rendered) => rendered,
-            Err(e) => {
-                log::warn!("Template rendering failed: {}, using default", e);
-                format!("Changes for {} ({})", campaign, log_id)
-            }
-        }
+        proposal_description_or_default(
+            &template_env,
+            campaign,
+            log_id,
+            role,
+            codemod_result,
+            extra_context.as_ref(),
+            debdiff.as_deref(),
+            description_format,
+        )
     };
 
     let get_proposal_commit_message =
@@ -862,5 +969,303 @@ mod tests {
             serde_json::json!({"codebase": "hello"})
         );
         assert!(template_context(&serde_json::Value::Null, None).is_empty());
+    }
+
+    fn template_dir(templates: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, contents) in templates {
+            std::fs::write(dir.path().join(name), contents).unwrap();
+        }
+        dir
+    }
+
+    fn render(
+        env: &Environment,
+        codemod_result: &serde_json::Value,
+        extra_context: Option<&serde_json::Value>,
+        debdiff: Option<&[u8]>,
+        format: DescriptionFormat,
+    ) -> Result<String, RenderDescriptionError> {
+        render_proposal_description(
+            env,
+            &Campaign::new("lintian-fixes").unwrap(),
+            &RunId::new("run-1").unwrap(),
+            "main",
+            codemod_result,
+            extra_context,
+            debdiff,
+            format,
+        )
+    }
+
+    #[test]
+    fn test_render_proposal_description_markdown() {
+        let dir = template_dir(&[(
+            "lintian-fixes.md",
+            "{{ campaign }}/{{ log_id }}/{{ role }}: {{ applied }} {{ codemod.applied }} {{ extra }}\n",
+        )]);
+        let env = load_template_env(dir.path());
+        let rendered = render(
+            &env,
+            &serde_json::json!({"applied": 3}),
+            Some(&serde_json::json!({"extra": "ctx"})),
+            None,
+            DescriptionFormat::Markdown,
+        )
+        .unwrap();
+        assert_eq!(rendered, "lintian-fixes/run-1/main: 3 3 ctx");
+    }
+
+    #[test]
+    fn test_render_proposal_description_plain() {
+        let dir = template_dir(&[
+            ("lintian-fixes.md", "markdown"),
+            ("lintian-fixes.txt", "plain {{ log_id }}: {{ debdiff }}"),
+        ]);
+        let env = load_template_env(dir.path());
+        let rendered = render(
+            &env,
+            &serde_json::json!({}),
+            None,
+            Some(b"some diff"),
+            DescriptionFormat::Plain,
+        )
+        .unwrap();
+        assert_eq!(rendered, "plain run-1: some diff");
+    }
+
+    #[test]
+    fn test_render_proposal_description_codemod_overrides_extra_context() {
+        let dir = template_dir(&[("lintian-fixes.md", "{{ value }}")]);
+        let env = load_template_env(dir.path());
+        let rendered = render(
+            &env,
+            &serde_json::json!({"value": "codemod"}),
+            Some(&serde_json::json!({"value": "extra"})),
+            None,
+            DescriptionFormat::Markdown,
+        )
+        .unwrap();
+        assert_eq!(rendered, "codemod");
+    }
+
+    #[test]
+    fn test_render_proposal_description_template_functions() {
+        let dir = template_dir(&[(
+            "lintian-fixes.md",
+            "{{ parseaddr('Joe Example <joe@example.com>')[1] }}{% if debdiff_is_empty('') %} empty{% endif %}",
+        )]);
+        let env = load_template_env(dir.path());
+        let rendered = render(
+            &env,
+            &serde_json::json!({}),
+            None,
+            None,
+            DescriptionFormat::Markdown,
+        )
+        .unwrap();
+        assert_eq!(rendered, "joe@example.com empty");
+    }
+
+    #[test]
+    fn test_render_proposal_description_missing_template() {
+        let dir = template_dir(&[("lintian-fixes.md", "markdown")]);
+        let env = load_template_env(dir.path());
+        let err = render(
+            &env,
+            &serde_json::json!({}),
+            None,
+            None,
+            DescriptionFormat::Plain,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&err, RenderDescriptionError::Template { name, .. } if name == "lintian-fixes.txt")
+        );
+        assert_eq!(err.to_string(), "Template lintian-fixes.txt not found: template not found: template \"lintian-fixes.txt\" does not exist");
+    }
+
+    #[test]
+    fn test_render_proposal_description_render_error() {
+        let dir = template_dir(&[("lintian-fixes.md", "{{ missing.attribute.nested }}")]);
+        let env = load_template_env(dir.path());
+        let err = render(
+            &env,
+            &serde_json::json!({}),
+            None,
+            None,
+            DescriptionFormat::Markdown,
+        )
+        .unwrap_err();
+        assert!(matches!(err, RenderDescriptionError::Render(_)));
+        assert_eq!(
+            err.to_string(),
+            "Template rendering failed: undefined value (in lintian-fixes.md:1)"
+        );
+    }
+
+    #[test]
+    fn test_proposal_description_or_default() {
+        let dir = template_dir(&[
+            ("lintian-fixes.md", "rendered {{ log_id }}"),
+            ("lintian-fixes.txt", "{{ missing.attribute.nested }}"),
+        ]);
+        let env = load_template_env(dir.path());
+        let describe = |campaign: &str, format: DescriptionFormat| {
+            proposal_description_or_default(
+                &env,
+                &Campaign::new(campaign).unwrap(),
+                &RunId::new("run-1").unwrap(),
+                "main",
+                &serde_json::json!({}),
+                None,
+                None,
+                format,
+            )
+        };
+        assert_eq!(
+            describe("lintian-fixes", DescriptionFormat::Markdown),
+            "rendered run-1"
+        );
+        // Render failure falls back to the default.
+        assert_eq!(
+            describe("lintian-fixes", DescriptionFormat::Plain),
+            "Changes for lintian-fixes (run-1)"
+        );
+        // Missing template falls back to the default.
+        assert_eq!(
+            describe("unknown", DescriptionFormat::Markdown),
+            "Changes for unknown (run-1)"
+        );
+    }
+
+    #[test]
+    fn test_render_proposal_description_null_codemod_result() {
+        let dir = template_dir(&[(
+            "lintian-fixes.md",
+            "{{ log_id }}{% if codemod is none %} none{% endif %}",
+        )]);
+        let env = load_template_env(dir.path());
+        let rendered = render(
+            &env,
+            &serde_json::Value::Null,
+            None,
+            None,
+            DescriptionFormat::Markdown,
+        )
+        .unwrap();
+        assert_eq!(rendered, "run-1 none");
+    }
+
+    #[test]
+    fn test_render_proposal_description_binary_debdiff() {
+        let dir = template_dir(&[("lintian-fixes.md", "{{ debdiff }}")]);
+        let env = load_template_env(dir.path());
+        let rendered = render(
+            &env,
+            &serde_json::json!({}),
+            None,
+            Some(&[0xff, 0xfe]),
+            DescriptionFormat::Markdown,
+        )
+        .unwrap();
+        assert_eq!(rendered, "(Binary diff - 2 bytes)");
+    }
+
+    #[test]
+    fn test_template_env_trims_blocks() {
+        // Block tags on their own lines show trim_blocks and lstrip_blocks.
+        let dir = template_dir(&[(
+            "lintian-fixes.md",
+            "a\n    {% if true %}\nb\n    {% endif %}\nc\n",
+        )]);
+        let env = load_template_env(dir.path());
+        let rendered = render(
+            &env,
+            &serde_json::json!({}),
+            None,
+            None,
+            DescriptionFormat::Markdown,
+        )
+        .unwrap();
+        assert_eq!(rendered, "a\nb\nc");
+    }
+
+    #[test]
+    fn test_template_env_does_not_escape_markdown() {
+        let dir = template_dir(&[("lintian-fixes.md", "{{ value }}")]);
+        let env = load_template_env(dir.path());
+        let rendered = render(
+            &env,
+            &serde_json::json!({"value": "<a href='x'>&"}),
+            None,
+            None,
+            DescriptionFormat::Markdown,
+        )
+        .unwrap();
+        assert_eq!(rendered, "<a href='x'>&");
+    }
+
+    #[test]
+    fn test_template_env_escapes_other_suffixes() {
+        // render_proposal_description asks only for .md or .txt, so render directly.
+        let dir = template_dir(&[("page.html", "{{ value }}")]);
+        let env = load_template_env(dir.path());
+        let rendered = env
+            .get_template("page.html")
+            .unwrap()
+            .render(minijinja::context! { value => "<b>" })
+            .unwrap();
+        assert_eq!(rendered, "&lt;b&gt;");
+    }
+
+    #[test]
+    fn test_templates_are_not_html_escaped() {
+        let mut env = load_template_env(std::path::Path::new("."));
+        let context = serde_json::json!({"value": "debian/upstream & <b>"});
+        for name in ["title", "commit_message"] {
+            let rendered = env.render_named_str(name, "{{ value }}", &context).unwrap();
+            assert_eq!(rendered, "debian/upstream & <b>", "{}", name);
+        }
+        for name in ["lintian-fixes.md", "lintian-fixes.txt"] {
+            env.add_template(name, "{{ value }}").unwrap();
+            let rendered = env.get_template(name).unwrap().render(&context).unwrap();
+            assert_eq!(rendered, "debian/upstream & <b>", "{}", name);
+        }
+    }
+
+    #[test]
+    fn test_template_env_registers_markdownify_debdiff() {
+        let debdiff = "Files in second .changes but not in first\n-----------------------------------------\n-rw-r--r--  root/root   /usr/lib/somefile\n";
+        let dir = template_dir(&[("lintian-fixes.md", "{{ markdownify_debdiff(debdiff) }}")]);
+        let env = load_template_env(dir.path());
+        let rendered = render(
+            &env,
+            &serde_json::json!({}),
+            None,
+            Some(debdiff.as_bytes()),
+            DescriptionFormat::Markdown,
+        )
+        .unwrap();
+        assert_eq!(rendered, "### Files in second .changes but not in first\n    -rw-r--r--  root/root   /usr/lib/somefile");
+    }
+
+    #[test]
+    fn test_parseaddr_without_a_display_name() {
+        // Without a display name the first element is none.
+        let dir = template_dir(&[(
+            "lintian-fixes.md",
+            "{% if parseaddr('joe@example.com')[0] is none %}none{% endif %}{{ parseaddr('joe@example.com')[1] }}",
+        )]);
+        let env = load_template_env(dir.path());
+        let rendered = render(
+            &env,
+            &serde_json::json!({}),
+            None,
+            None,
+            DescriptionFormat::Markdown,
+        )
+        .unwrap();
+        assert_eq!(rendered, "nonejoe@example.com");
     }
 }
