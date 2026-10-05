@@ -12,7 +12,9 @@ use janitor_publish::web::{
     BlockerSuccessDetails, ReviewSummary,
 };
 use janitor_publish::{AppState, PublishWorker};
-use janitor_types::api::publish::{ErrorResponse, NotFoundResponse, SuccessWithUrlResponse};
+use janitor_types::api::publish::{
+    EmptyResponse, ErrorResponse, NotFoundResponse, SuccessWithUrlResponse,
+};
 use janitor_types::publish::MergeProposalStatus;
 use janitor_types::{Campaign, ChangeSetId, CodebaseName};
 use serde::de::DeserializeOwned;
@@ -1547,5 +1549,147 @@ test_with_database! {
             let resp = app.clone().oneshot(req).await.unwrap();
             assert_eq!(resp.status(), expected, "{}", url);
         }
+    }
+}
+
+async fn policy_request(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    body: Option<&serde_json::Value>,
+) -> (StatusCode, axum::body::Bytes) {
+    let req = Request::builder().method(method).uri(uri);
+    let req = match body {
+        Some(body) => req
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string())),
+        None => req.body(Body::empty()),
+    }
+    .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, bytes)
+}
+
+async fn policy_json<T: DeserializeOwned>(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    body: Option<&serde_json::Value>,
+) -> (StatusCode, T) {
+    let (status, bytes) = policy_request(app, method, uri, body).await;
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+test_with_database! {
+    schema = Core;
+    async fn policy_endpoints(test_db: TestDatabase) {
+        let app = build_app(test_db.pool().clone()).await;
+        let ok = (StatusCode::OK, EmptyResponse {});
+
+        let full = serde_json::json!({
+            "rate_limit_bucket": "bucket-a",
+            "per_branch": {
+                "main": {"mode": "propose", "max_frequency_days": 7},
+                "pristine-tar": {"mode": "push", "max_frequency_days": null},
+            },
+        });
+        let bucket_only = serde_json::json!({"rate_limit_bucket": "bucket-b", "per_branch": {}});
+        let no_entries = serde_json::json!({"rate_limit_bucket": null, "per_branch": {}});
+        assert_eq!(policy_json(&app, "PUT", "/policy/full", Some(&full)).await, ok);
+        assert_eq!(
+            policy_json(&app, "PUT", "/policy/bucket-only", Some(&bucket_only)).await,
+            ok
+        );
+        // PUT always stores an array, so a NULL column only comes from SQL.
+        sqlx::query(
+            "INSERT INTO named_publish_policy (name, per_branch_policy) VALUES ('null-column', NULL)",
+        )
+        .execute(test_db.pool())
+        .await
+        .unwrap();
+
+        for (name, policy) in [
+            ("full", &full),
+            ("bucket-only", &bucket_only),
+            ("null-column", &no_entries),
+        ] {
+            assert_eq!(
+                policy_json(&app, "GET", &format!("/policy/{name}"), None).await,
+                (StatusCode::OK, policy.clone())
+            );
+        }
+        assert_eq!(
+            policy_json(&app, "GET", "/policy/missing", None).await,
+            (
+                StatusCode::NOT_FOUND,
+                NotFoundResponse {
+                    reason: "Publish policy not found".to_string(),
+                    name: Some("missing".to_string()),
+                    ..Default::default()
+                },
+            )
+        );
+        assert_eq!(
+            policy_json(&app, "GET", "/policy", None).await,
+            (
+                StatusCode::OK,
+                serde_json::json!({
+                    "full": full,
+                    "bucket-only": bucket_only,
+                    "null-column": no_entries,
+                })
+            )
+        );
+
+        // PUT /policy replaces every policy and drops the ones it does not list.
+        let full = serde_json::json!({
+            "rate_limit_bucket": "bucket-a",
+            "per_branch": {"main": {"mode": "attempt-push", "max_frequency_days": null}},
+        });
+        let all = serde_json::json!({"full": full, "new": no_entries});
+        assert_eq!(policy_json(&app, "PUT", "/policy", Some(&all)).await, ok);
+        assert_eq!(
+            policy_json(&app, "GET", "/policy", None).await,
+            (StatusCode::OK, all)
+        );
+
+        // A policy that a candidate uses is not deleted.
+        seed_codebase_and_run(test_db.pool(), "cb-1", "lintian-fixes").await;
+        sqlx::query(
+            "INSERT INTO candidate (campaign, value, command, publish_policy, codebase)
+             VALUES ('lintian-fixes', 100, 'noop', 'full', 'cb-1')",
+        )
+        .execute(test_db.pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            policy_json(&app, "DELETE", "/policy/full", None).await,
+            (StatusCode::PRECONDITION_FAILED, EmptyResponse {})
+        );
+        assert_eq!(policy_json(&app, "DELETE", "/policy/new", None).await, ok);
+        assert_eq!(
+            policy_json(&app, "GET", "/policy", None).await,
+            (StatusCode::OK, serde_json::json!({"full": full}))
+        );
+
+        // An entry without a mode is an error: the listing stops there
+        // instead of leaving the entry out.
+        sqlx::query(
+            "INSERT INTO named_publish_policy (name, per_branch_policy)
+             VALUES ('without-mode', ARRAY[ROW('main', NULL, 7::int)::branch_publish_policy])",
+        )
+        .execute(test_db.pool())
+        .await
+        .unwrap();
+        let (status, bytes) = policy_request(&app, "GET", "/policy", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            std::str::from_utf8(&bytes).unwrap(),
+            r#"{"full":{"rate_limit_bucket":"bucket-a","per_branch":{"main":{"mode":"attempt-push","max_frequency_days":null}}}"#
+        );
     }
 }
