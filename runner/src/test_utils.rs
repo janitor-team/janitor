@@ -50,6 +50,7 @@ impl TestConfigBuilder {
         let mut campaign = janitor::config::Campaign::default();
         campaign.name = Some(name.to_string());
         campaign.command = Some(command.to_string());
+        campaign.set_generic_build(Default::default());
         self.campaigns.push(campaign);
         self
     }
@@ -105,6 +106,28 @@ impl TestConfigBuilder {
     /// Leave `committer` unset in the config.
     pub fn without_committer(mut self) -> Self {
         self.without_committer = true;
+        self
+    }
+
+    /// Register a campaign that builds Debian packages for
+    /// `distribution`, along with that distribution.
+    pub fn with_debian_campaign(
+        mut self,
+        name: &str,
+        command: &str,
+        distribution: janitor::config::Distribution,
+    ) -> Self {
+        let mut campaign = janitor::config::Campaign {
+            name: Some(name.to_string()),
+            command: Some(command.to_string()),
+            ..Default::default()
+        };
+        campaign.set_debian_build(janitor::config::DebianBuild {
+            base_distribution: distribution.name.clone(),
+            ..Default::default()
+        });
+        self.campaigns.push(campaign);
+        self.distributions.push(distribution);
         self
     }
 
