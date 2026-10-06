@@ -1985,6 +1985,10 @@ async fn post_candidates_records_unknowns() {
     assert_eq!(response.status(), StatusCode::OK);
     let response: UploadCandidatesResponse =
         serde_json::from_value(get_body(response).await).unwrap();
+    let queue_id: i32 = sqlx::query_scalar("SELECT id FROM queue WHERE codebase = 'cand-unk-a'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(
         response,
         UploadCandidatesResponse {
@@ -1995,7 +1999,7 @@ async fn post_candidates_records_unknowns() {
                 change_set: Some(ChangeSetId::new("cand-unk-known").unwrap()),
                 offset: 35000.0,
                 estimated_duration: 15,
-                queue_id: 1,
+                queue_id,
                 refresh: false,
             }],
             invalid_command: vec![],
@@ -3673,11 +3677,21 @@ async fn post_update_run_publishes_publish_status_event() {
             return;
         }
         let mut stream = pubsub_conn.on_message();
-        let payload = tokio::time::timeout(std::time::Duration::from_secs(3), stream.next())
-            .await
-            .ok()
-            .flatten()
-            .and_then(|msg| msg.get_payload::<String>().ok());
+        // Other tests publish on the same channel concurrently, so skip
+        // their messages.
+        let payload = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while let Some(msg) = stream.next().await {
+                let payload: String = msg.get_payload().ok()?;
+                let parsed: Value = serde_json::from_str(&payload).ok()?;
+                if parsed["run_id"] == "run-pubsub-1" {
+                    return Some(payload);
+                }
+            }
+            None
+        })
+        .await
+        .ok()
+        .flatten();
         let _ = tx.send(payload);
     });
 
