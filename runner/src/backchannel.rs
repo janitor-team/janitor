@@ -277,7 +277,7 @@ impl PollingBackchannel {
             .join("log-id")
             .expect("static relative \"log-id\" always joins onto a valid base URL");
         log::info!("Fetching log ID from URL {}", url);
-        let resp = session.get(url).send().await?;
+        let resp = session.get(url).send().await?.error_for_status()?;
         resp.text().await
     }
 
@@ -306,12 +306,29 @@ impl Backchannel for PollingBackchannel {
 
         log::info!("Killing worker at URL {}", url);
 
-        session
+        let response = session
             .post(url)
             .send()
             .await
             .map_err(Error::IntermediaryFailure)?;
-        Ok(())
+
+        let status = response.status();
+        if status.is_success() {
+            Ok(())
+        } else if status == reqwest::StatusCode::NOT_IMPLEMENTED {
+            Err(Error::FatalFailure(format!(
+                "kill not supported by worker at {}",
+                self.my_url
+            )))
+        } else if status == reqwest::StatusCode::GONE {
+            // The worker has no run in progress.
+            Err(Error::NotFound)
+        } else {
+            Err(Error::WorkerUnreachable(format!(
+                "kill request failed with status: {}",
+                status
+            )))
+        }
     }
 
     async fn terminate(&self, log_id: &RunId) -> Result<(), Error> {
@@ -398,6 +415,10 @@ impl Backchannel for PollingBackchannel {
 
         let log_id = match self.get_log_id(session).await {
             Ok(log_id) => log_id,
+            Err(e) if e.status() == Some(reqwest::StatusCode::NOT_FOUND) => {
+                return Err(Error::NotFound)
+            }
+            Err(e) if e.is_status() => return Err(Error::WorkerUnreachable(e.to_string())),
             Err(e) => {
                 // Connection errors should be IntermediaryFailure, other errors are timeouts
                 if e.is_connect() || e.is_timeout() || e.is_request() {
@@ -484,6 +505,14 @@ impl Backchannel for PollingBackchannel {
                     uptime: None,
                 })
             }
+            // A 404 means the worker is up but has no run in progress.
+            Err(e) if e.status() == Some(reqwest::StatusCode::NOT_FOUND) => Ok(HealthStatus {
+                alive: false,
+                current_run_id: None,
+                status: "not-found".to_string(),
+                last_ping: Some(Utc::now()),
+                uptime: None,
+            }),
             Err(_) => Ok(HealthStatus {
                 alive: false,
                 current_run_id: None,
@@ -501,8 +530,18 @@ mod tests {
     //! behavior (not just "unreachable server returns Err").
 
     use crate::backchannel::{Backchannel, HealthStatus, JenkinsBackchannel, PollingBackchannel};
+    use axum::http::StatusCode;
+    use axum::routing::{get, post};
     use chrono::Utc;
     use url::Url;
+
+    /// Serve `app` on a free local port. Return a polling backchannel to it and its base URL.
+    async fn polling_backchannel_for(app: axum::Router) -> (PollingBackchannel, String) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (PollingBackchannel::new(Url::parse(&base).unwrap()), base)
+    }
 
     /// Jenkins only exposes a single log file (`worker.log`) via the
     /// progressiveText endpoint. `list_log_files` should reflect that
@@ -558,5 +597,174 @@ mod tests {
             "ping took {}s, expected timeout under 90s",
             elapsed.as_secs()
         );
+    }
+
+    /// An idle worker's 404 body from `/log-id` is not a run id.
+    #[tokio::test]
+    async fn polling_health_status_idle_worker_is_not_found() {
+        let app = axum::Router::new().route(
+            "/log-id",
+            get(|| async { (StatusCode::NOT_FOUND, "no run in progress") }),
+        );
+        let (backchannel, _) = polling_backchannel_for(app).await;
+
+        let health = backchannel
+            .get_health_status(&janitor_types::RunId::new("run-1").unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            (health.alive, health.current_run_id, health.status),
+            (false, None, "not-found".to_string())
+        );
+
+        let result = backchannel
+            .ping(&janitor_types::RunId::new("run-1").unwrap())
+            .await
+            .map_err(|e| e.to_string());
+        assert_eq!(result, Err("Job not found".to_string()));
+    }
+
+    /// Any other error status from `/log-id` is not a run id either.
+    #[tokio::test]
+    async fn polling_health_status_server_error_is_unreachable() {
+        let app = axum::Router::new().route(
+            "/log-id",
+            get(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "oops") }),
+        );
+        let (backchannel, base) = polling_backchannel_for(app).await;
+
+        let health = backchannel
+            .get_health_status(&janitor_types::RunId::new("run-1").unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            (health.alive, health.current_run_id, health.status),
+            (false, None, "unreachable".to_string())
+        );
+
+        let result = backchannel
+            .ping(&janitor_types::RunId::new("run-1").unwrap())
+            .await
+            .map_err(|e| e.to_string());
+        assert_eq!(
+            result,
+            Err(format!(
+                "Worker unreachable: HTTP status server error (500 Internal Server Error) for url ({base}log-id)"
+            ))
+        );
+    }
+
+    /// A 200 from `/log-id` is still read as the worker's current run id.
+    #[tokio::test]
+    async fn polling_health_status_reads_log_id_on_success() {
+        let app = axum::Router::new().route("/log-id", get(|| async { "run-1" }));
+        let (backchannel, _) = polling_backchannel_for(app).await;
+
+        let health = backchannel
+            .get_health_status(&janitor_types::RunId::new("run-1").unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            (health.alive, health.current_run_id, health.status),
+            (true, Some("run-1".to_string()), "running".to_string())
+        );
+        backchannel
+            .ping(&janitor_types::RunId::new("run-1").unwrap())
+            .await
+            .unwrap();
+
+        let health = backchannel
+            .get_health_status(&janitor_types::RunId::new("run-2").unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            (health.alive, health.current_run_id, health.status),
+            (
+                false,
+                Some("run-1".to_string()),
+                "different-run".to_string()
+            )
+        );
+        let result = backchannel
+            .ping(&janitor_types::RunId::new("run-2").unwrap())
+            .await
+            .map_err(|e| e.to_string());
+        assert_eq!(
+            result,
+            Err(
+                "Fatal failure: Worker started processing new run run-1 rather than run-2"
+                    .to_string()
+            )
+        );
+    }
+
+    /// A 501 answer to `/kill` makes `kill` and `terminate` fail.
+    #[tokio::test]
+    async fn polling_kill_not_supported_is_error() {
+        let app = axum::Router::new().route(
+            "/kill",
+            post(|| async { (StatusCode::NOT_IMPLEMENTED, "kill is not yet supported") }),
+        );
+        let (backchannel, base) = polling_backchannel_for(app).await;
+        let expected = Err(format!(
+            "Fatal failure: kill not supported by worker at {base}"
+        ));
+
+        assert_eq!(
+            backchannel.kill().await.map_err(|e| e.to_string()),
+            expected
+        );
+        assert_eq!(
+            backchannel
+                .terminate(&janitor_types::RunId::new("run-1").unwrap())
+                .await
+                .map_err(|e| e.to_string()),
+            expected
+        );
+    }
+
+    /// A worker without a run answers `/kill` with 410.
+    #[tokio::test]
+    async fn polling_kill_without_run_is_not_found() {
+        let app = axum::Router::new().route(
+            "/kill",
+            post(|| async { (StatusCode::GONE, "no run in progress") }),
+        );
+        let (backchannel, _) = polling_backchannel_for(app).await;
+
+        let result = backchannel.kill().await.map_err(|e| e.to_string());
+        assert_eq!(result, Err("Job not found".to_string()));
+    }
+
+    /// Any other error status from `/kill` is an error too.
+    #[tokio::test]
+    async fn polling_kill_server_error_is_unreachable() {
+        let app = axum::Router::new().route(
+            "/kill",
+            post(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "oops") }),
+        );
+        let (backchannel, _) = polling_backchannel_for(app).await;
+
+        let result = backchannel.kill().await.map_err(|e| e.to_string());
+        assert_eq!(
+            result,
+            Err(
+                "Worker unreachable: kill request failed with status: 500 Internal Server Error"
+                    .to_string()
+            )
+        );
+    }
+
+    /// A 2xx answer from `/kill` is still a success.
+    #[tokio::test]
+    async fn polling_kill_success_is_ok() {
+        let app = axum::Router::new().route("/kill", post(|| async { "killed" }));
+        let (backchannel, _) = polling_backchannel_for(app).await;
+
+        backchannel.kill().await.unwrap();
+        backchannel
+            .terminate(&janitor_types::RunId::new("run-1").unwrap())
+            .await
+            .unwrap();
     }
 }
