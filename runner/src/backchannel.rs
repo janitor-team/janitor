@@ -277,7 +277,7 @@ impl PollingBackchannel {
             .join("log-id")
             .expect("static relative \"log-id\" always joins onto a valid base URL");
         log::info!("Fetching log ID from URL {}", url);
-        let resp = session.get(url).send().await?;
+        let resp = session.get(url).send().await?.error_for_status()?;
         resp.text().await
     }
 
@@ -306,12 +306,25 @@ impl Backchannel for PollingBackchannel {
 
         log::info!("Killing worker at URL {}", url);
 
-        session
+        let response = session
             .post(url)
             .send()
             .await
             .map_err(Error::IntermediaryFailure)?;
-        Ok(())
+
+        match response.status() {
+            status if status.is_success() => Ok(()),
+            reqwest::StatusCode::NOT_IMPLEMENTED => Err(Error::FatalFailure(format!(
+                "kill not supported by worker at {}",
+                self.my_url
+            ))),
+            // The worker has no run in progress.
+            reqwest::StatusCode::GONE => Err(Error::NotFound),
+            status => Err(Error::WorkerUnreachable(format!(
+                "kill request failed with status: {}",
+                status
+            ))),
+        }
     }
 
     async fn terminate(&self, log_id: &RunId) -> Result<(), Error> {
@@ -398,6 +411,10 @@ impl Backchannel for PollingBackchannel {
 
         let log_id = match self.get_log_id(session).await {
             Ok(log_id) => log_id,
+            Err(e) if e.status() == Some(reqwest::StatusCode::NOT_FOUND) => {
+                return Err(Error::NotFound)
+            }
+            Err(e) if e.is_status() => return Err(Error::WorkerUnreachable(e.to_string())),
             Err(e) => {
                 // Connection errors should be IntermediaryFailure, other errors are timeouts
                 if e.is_connect() || e.is_timeout() || e.is_request() {
@@ -484,6 +501,14 @@ impl Backchannel for PollingBackchannel {
                     uptime: None,
                 })
             }
+            // A 404 means the worker is up but has no run in progress.
+            Err(e) if e.status() == Some(reqwest::StatusCode::NOT_FOUND) => Ok(HealthStatus {
+                alive: false,
+                current_run_id: None,
+                status: "not-found".to_string(),
+                last_ping: Some(Utc::now()),
+                uptime: None,
+            }),
             Err(_) => Ok(HealthStatus {
                 alive: false,
                 current_run_id: None,
@@ -500,9 +525,21 @@ mod tests {
     //! Tests for the backchannel implementations that verify actual
     //! behavior (not just "unreachable server returns Err").
 
-    use crate::backchannel::{Backchannel, HealthStatus, JenkinsBackchannel, PollingBackchannel};
+    use crate::backchannel::{
+        Backchannel, Error, HealthStatus, JenkinsBackchannel, PollingBackchannel,
+    };
+    use axum::http::StatusCode;
     use chrono::Utc;
     use url::Url;
+
+    /// A polling backchannel to a local worker that answers every request with `status`.
+    async fn polling_backchannel_answering(status: StatusCode) -> PollingBackchannel {
+        let app = axum::Router::new().fallback(move || async move { status });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        PollingBackchannel::new(url)
+    }
 
     /// Jenkins only exposes a single log file (`worker.log`) via the
     /// progressiveText endpoint. `list_log_files` should reflect that
@@ -558,5 +595,42 @@ mod tests {
             "ping took {}s, expected timeout under 90s",
             elapsed.as_secs()
         );
+    }
+
+    /// An error status from `/log-id` is not a run id.
+    #[tokio::test]
+    async fn polling_log_id_error_status() {
+        let run_id = janitor_types::RunId::new("run-1").unwrap();
+        let idle = polling_backchannel_answering(StatusCode::NOT_FOUND).await;
+        assert_eq!(
+            idle.get_health_status(&run_id).await.unwrap().status,
+            "not-found"
+        );
+        assert!(matches!(idle.ping(&run_id).await, Err(Error::NotFound)));
+        let broken = polling_backchannel_answering(StatusCode::INTERNAL_SERVER_ERROR).await;
+        assert_eq!(
+            broken.get_health_status(&run_id).await.unwrap().status,
+            "unreachable"
+        );
+        assert!(matches!(
+            broken.ping(&run_id).await,
+            Err(Error::WorkerUnreachable(_))
+        ));
+    }
+
+    /// `kill` fails unless the worker answers `/kill` with a 2xx status.
+    #[tokio::test]
+    async fn polling_kill_status() {
+        let kill = |status| async move { polling_backchannel_answering(status).await.kill().await };
+        assert!(kill(StatusCode::OK).await.is_ok());
+        assert!(matches!(
+            kill(StatusCode::NOT_IMPLEMENTED).await,
+            Err(Error::FatalFailure(_))
+        ));
+        assert!(matches!(kill(StatusCode::GONE).await, Err(Error::NotFound)));
+        assert!(matches!(
+            kill(StatusCode::INTERNAL_SERVER_ERROR).await,
+            Err(Error::WorkerUnreachable(_))
+        ));
     }
 }
