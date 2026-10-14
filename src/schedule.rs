@@ -27,15 +27,15 @@ fn publish_mode_value(mode: &Mode) -> usize {
     }
 }
 
-#[derive(sqlx::FromRow)]
+#[derive(sqlx::FromRow, Debug, PartialEq)]
 pub struct ScheduleRequest {
     codebase: CodebaseName,
     #[allow(dead_code)]
-    branch_url: String,
+    branch_url: Option<String>,
     campaign: Campaign,
-    context: String,
-    value: i64,
-    success_chance: f64,
+    context: Option<String>,
+    value: Option<i64>,
+    success_chance: Option<f64>,
     command: String,
     change_set: Option<ChangeSetId>,
 }
@@ -44,7 +44,7 @@ pub struct ScheduleRequest {
 struct ScheduleRequestRow {
     #[sqlx(flatten)]
     request: ScheduleRequest,
-    publish_modes: Option<Vec<String>>,
+    publish_modes: Option<Vec<Mode>>,
 }
 
 pub async fn iter_schedule_requests_from_candidates(
@@ -65,7 +65,7 @@ SELECT
   candidate.value::bigint AS value,
   candidate.success_chance AS success_chance,
   (
-    SELECT array_agg(p.mode::text)
+    SELECT array_agg(p.mode)
     FROM unnest(named_publish_policy.per_branch_policy) p
   ) AS publish_modes,
   candidate.command AS command,
@@ -92,12 +92,13 @@ WHERE TRUE
     Ok(rows.into_iter().map(|row| {
         let mut req = row.request;
 
-        req.value += row
+        let publish_value = row
             .publish_modes
             .unwrap_or_default()
             .iter()
-            .map(|m| publish_mode_value(&m.parse().unwrap()))
+            .map(publish_mode_value)
             .sum::<usize>() as i64;
+        req.value = req.value.map(|v| v + publish_value);
 
         req
     }))
@@ -547,12 +548,12 @@ pub async fn bulk_add_to_queue(
             &req.codebase,
             &req.campaign,
             Some(&req.command),
-            Some(req.value as f64),
-            Some(req.success_chance),
+            req.value.map(|v| v as f64),
+            req.success_chance,
             Some(normalized_codebase_value),
             requester,
             default_offset,
-            Some(&req.context),
+            req.context.as_deref(),
             req.change_set.as_ref(),
             dry_run,
             refresh,
@@ -925,6 +926,32 @@ mod tests {
         Some(db)
     }
 
+    /// The schedule requests for `codebases` and `campaign`, sorted by
+    /// codebase, campaign and change set.
+    #[cfg(feature = "testing")]
+    async fn sorted_schedule_requests(
+        pool: &PgPool,
+        codebases: Option<&[&str]>,
+        campaign: Option<&str>,
+    ) -> Vec<ScheduleRequest> {
+        let codebases: Option<Vec<CodebaseName>> =
+            codebases.map(|c| c.iter().map(|c| CodebaseName::new(*c).unwrap()).collect());
+        let campaign = campaign.map(|c| Campaign::new(c).unwrap());
+        let mut requests: Vec<ScheduleRequest> =
+            iter_schedule_requests_from_candidates(pool, codebases.as_deref(), campaign.as_ref())
+                .await
+                .unwrap()
+                .collect();
+        requests.sort_by(|a, b| {
+            (&a.codebase, &a.campaign, &a.change_set).cmp(&(
+                &b.codebase,
+                &b.campaign,
+                &b.change_set,
+            ))
+        });
+        requests
+    }
+
     #[cfg(feature = "testing")]
     #[tokio::test]
     async fn test_iter_schedule_requests_from_candidates() {
@@ -932,32 +959,108 @@ mod tests {
             return;
         };
         let pool = db.pool();
+        // "bare" has no branch URL. "no-branches" has no per-branch policy.
         sqlx::raw_sql(
-            "INSERT INTO named_publish_policy (name, per_branch_policy) VALUES
-             ('default', ARRAY[ROW('main', 'propose', NULL)::branch_publish_policy]);
+            "INSERT INTO codebase (name) VALUES ('bare');
+             INSERT INTO named_publish_policy (name, per_branch_policy) VALUES
+             ('propose', ARRAY[ROW('main', 'propose', NULL)::branch_publish_policy]),
+             ('attempt-push-and-bts', ARRAY[ROW('main', 'attempt-push', NULL)::branch_publish_policy,
+                                            ROW('upstream', 'bts', NULL)::branch_publish_policy]),
+             ('no-branches', NULL);
              INSERT INTO candidate (campaign, command, codebase, value, context, success_chance,
-                                    publish_policy)
-             VALUES ('lintian-fixes', 'lintian-brush', 'cb', 5, 'ctx', 0.5, 'default')",
+                                    publish_policy, change_set) VALUES
+             ('lintian-fixes', 'lintian-brush', 'cb', 5, 'ctx', 0.5, 'propose', NULL),
+             ('lintian-fixes', 'lintian-brush', 'cb', 3, NULL, NULL, 'attempt-push-and-bts', 'cs'),
+             ('debianize', 'debianize', 'cb', 7, NULL, 0.25, 'no-branches', NULL),
+             ('lintian-fixes', 'lintian-brush', 'bare', NULL, NULL, NULL, 'propose', NULL)",
         )
         .execute(pool)
         .await
         .unwrap();
 
-        let requests: Vec<ScheduleRequest> =
-            iter_schedule_requests_from_candidates(pool, None, None)
+        // Each value is the candidate value plus the value of every
+        // publish mode in its policy: 400 for propose, 450 for attempt-push
+        // and 100 for bts. A candidate without a value keeps none.
+        let bare_lintian_fixes = ScheduleRequest {
+            codebase: CodebaseName::new("bare").unwrap(),
+            branch_url: None,
+            campaign: Campaign::new("lintian-fixes").unwrap(),
+            context: None,
+            value: None,
+            success_chance: None,
+            command: "lintian-brush".to_string(),
+            change_set: None,
+        };
+        let cb_debianize = ScheduleRequest {
+            codebase: CodebaseName::new("cb").unwrap(),
+            branch_url: Some("https://example.invalid/cb".to_string()),
+            campaign: Campaign::new("debianize").unwrap(),
+            context: None,
+            value: Some(7),
+            success_chance: Some(0.25),
+            command: "debianize".to_string(),
+            change_set: None,
+        };
+        let cb_lintian_fixes = ScheduleRequest {
+            codebase: CodebaseName::new("cb").unwrap(),
+            branch_url: Some("https://example.invalid/cb".to_string()),
+            campaign: Campaign::new("lintian-fixes").unwrap(),
+            context: Some("ctx".to_string()),
+            value: Some(405),
+            success_chance: Some(0.5),
+            command: "lintian-brush".to_string(),
+            change_set: None,
+        };
+        let cb_lintian_fixes_cs = ScheduleRequest {
+            codebase: CodebaseName::new("cb").unwrap(),
+            branch_url: Some("https://example.invalid/cb".to_string()),
+            campaign: Campaign::new("lintian-fixes").unwrap(),
+            context: None,
+            value: Some(553),
+            success_chance: None,
+            command: "lintian-brush".to_string(),
+            change_set: Some(ChangeSetId::new("cs").unwrap()),
+        };
+
+        assert_eq!(
+            sorted_schedule_requests(pool, None, None)
                 .await
-                .unwrap()
-                .collect();
-        assert_eq!(requests.len(), 1);
-        let req = &requests[0];
-        assert_eq!(req.codebase, "cb");
-        assert_eq!(req.campaign, "lintian-fixes");
-        assert_eq!(req.context, "ctx");
-        assert_eq!(req.command, "lintian-brush");
-        assert_eq!(req.success_chance, 0.5);
-        assert_eq!(req.change_set, None);
-        // Candidate value plus the value of the "propose" publish mode.
-        assert_eq!(req.value, 405);
+                .iter()
+                .collect::<Vec<_>>(),
+            [
+                &bare_lintian_fixes,
+                &cb_debianize,
+                &cb_lintian_fixes,
+                &cb_lintian_fixes_cs
+            ]
+        );
+        assert_eq!(
+            sorted_schedule_requests(pool, Some(&["bare"]), None)
+                .await
+                .iter()
+                .collect::<Vec<_>>(),
+            [&bare_lintian_fixes]
+        );
+        assert_eq!(
+            sorted_schedule_requests(pool, None, Some("lintian-fixes"))
+                .await
+                .iter()
+                .collect::<Vec<_>>(),
+            [&bare_lintian_fixes, &cb_lintian_fixes, &cb_lintian_fixes_cs]
+        );
+        assert_eq!(
+            sorted_schedule_requests(pool, Some(&["cb", "bare"]), Some("debianize"))
+                .await
+                .iter()
+                .collect::<Vec<_>>(),
+            [&cb_debianize]
+        );
+        assert!(sorted_schedule_requests(pool, Some(&["missing"]), None)
+            .await
+            .is_empty());
+        assert!(sorted_schedule_requests(pool, Some(&[]), None)
+            .await
+            .is_empty());
     }
 
     #[cfg(feature = "testing")]
