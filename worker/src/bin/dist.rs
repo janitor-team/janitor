@@ -26,7 +26,7 @@ struct Args {
     /// Path to packaging tree
     packaging: Option<PathBuf>,
 
-    #[clap(short, long, default_value = ".")]
+    #[clap(short, long, default_value = ".", value_parser = |p: &str| std::path::absolute(p))]
     /// Path to tree to create dist tarball for
     directory: PathBuf,
 
@@ -201,11 +201,7 @@ fn main() -> Result<(), i32> {
         (None, None)
     };
 
-    let target_dir = args
-        .directory
-        .join(&args.target_dir)
-        .canonicalize()
-        .unwrap();
+    let target_dir = args.directory.join(&args.target_dir);
 
     let mut log_manager: Box<dyn LogManager> = if let Some(log_directory) = args.log_directory {
         Box::new(DirectoryLogManager::new(
