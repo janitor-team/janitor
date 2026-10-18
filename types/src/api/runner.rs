@@ -962,15 +962,15 @@ pub struct AssignmentCodemod {
 }
 
 /// Debian build configuration in an assignment.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 pub struct DebianBuildAssignment {
     /// Distribution to label the build with.
     #[serde(rename = "build-distribution")]
     pub build_distribution: String,
-    /// Suffix for the build version.
-    #[serde(rename = "build-suffix")]
-    pub build_suffix: String,
+    /// Suffix for the build version; only sent when the campaign has one.
+    #[serde(rename = "build-suffix", skip_serializing_if = "Option::is_none")]
+    pub build_suffix: Option<String>,
     /// Build command; only sent when the campaign or the distribution
     /// defines one.
     #[serde(rename = "build-command", skip_serializing_if = "Option::is_none")]
