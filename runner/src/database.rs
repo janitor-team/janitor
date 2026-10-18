@@ -1370,7 +1370,11 @@ INSERT INTO run (
         for codebase in codebases {
             // TODO: split segment parameters out of branch_url (and join
             // them into it when only url and branch are given).
-            let url = codebase.branch_url.as_ref().or(codebase.url.as_ref());
+            let url = codebase
+                .branch_url
+                .as_ref()
+                .or(codebase.url.as_ref())
+                .map(url::Url::as_str);
             // A branch without a URL is meaningless; drop it.
             let branch = url.and(codebase.branch.as_ref());
 
@@ -1663,9 +1667,11 @@ pub struct CodebaseUpload {
     /// Name of the codebase.
     pub name: Option<CodebaseName>,
     /// URL of the branch, including any branch parameters.
-    pub branch_url: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_vcs_url")]
+    pub branch_url: Option<url::Url>,
     /// URL of the repository; used when `branch_url` is absent.
-    pub url: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_vcs_url")]
+    pub url: Option<url::Url>,
     /// Name of the branch.
     pub branch: Option<String>,
     /// Subpath within the repository.
@@ -1678,6 +1684,24 @@ pub struct CodebaseUpload {
     pub vcs_last_revision: Option<String>,
     /// Value of the codebase.
     pub value: Option<i64>,
+}
+
+/// Deserialize a VCS URL, refusing a user name or password so that none is
+/// stored. The error leaves the URL out.
+fn deserialize_vcs_url<'de, D>(deserializer: D) -> Result<Option<url::Url>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let Some(url) = Option::<String>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    let url = url::Url::parse(&url).map_err(serde::de::Error::custom)?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(serde::de::Error::custom(
+            "URL must not contain a user name or password",
+        ));
+    }
+    Ok(Some(url))
 }
 
 /// Row of the candidate table as served by `GET /candidates`.
