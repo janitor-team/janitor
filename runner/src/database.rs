@@ -1385,7 +1385,11 @@ INSERT INTO run (
         for codebase in codebases {
             // TODO: split segment parameters out of branch_url (and join
             // them into it when only url and branch are given).
-            let url = codebase.branch_url.as_ref().or(codebase.url.as_ref());
+            let url = codebase
+                .branch_url
+                .as_ref()
+                .or(codebase.url.as_ref())
+                .map(url::Url::as_str);
             // A branch without a URL is meaningless; drop it.
             let branch = url.and(codebase.branch.as_ref());
 
