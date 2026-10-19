@@ -3569,11 +3569,12 @@ async fn check_existing_mp(
                 .status
                 .parse::<janitor_types::publish::MergeProposalStatus>()
                 .unwrap_or(janitor_types::publish::MergeProposalStatus::Open);
-            return finish_check_existing_mp_no_action(
+            count_bucket(
+                mps_per_bucket,
                 effective_status,
                 rate_limit_bucket.as_deref(),
-                mps_per_bucket,
             );
+            return Ok(false);
         }
     }
 
@@ -3781,11 +3782,12 @@ async fn check_existing_mp(
                     mp_url
                 );
                 bump_last_scanned(conn, &mp_url).await?;
-                return finish_check_existing_mp_no_action(
+                count_bucket(
+                    mps_per_bucket,
                     effective_status,
                     rate_limit_bucket.as_deref(),
-                    mps_per_bucket,
                 );
+                return Ok(false);
             }
         };
         proposal_info_manager
@@ -3806,14 +3808,11 @@ async fn check_existing_mp(
         None
     };
 
-    // Update the bucket counter.
-    if let (Some(mps_per_bucket), Some(bucket)) = (mps_per_bucket, rate_limit_bucket.as_deref()) {
-        *mps_per_bucket
-            .entry(effective_status)
-            .or_default()
-            .entry(bucket.to_string())
-            .or_insert(0) += 1;
-    }
+    count_bucket(
+        mps_per_bucket,
+        effective_status,
+        rate_limit_bucket.as_deref(),
+    );
 
     if status != breezyshim::forge::MergeProposalStatus::Open {
         return Ok(false);
@@ -4667,22 +4666,22 @@ pub(crate) fn check_existing_mp_should_skip_per_mp_fetch(
     }
 }
 
-/// Count a proposal when there is no further action to take.
-fn finish_check_existing_mp_no_action(
-    effective_status: janitor_types::publish::MergeProposalStatus,
-    rate_limit_bucket: Option<&str>,
+/// Count a merge proposal with `status` towards the open/merged/...
+/// counts for its rate-limit bucket.
+fn count_bucket(
     mps_per_bucket: Option<
         &mut HashMap<janitor_types::publish::MergeProposalStatus, HashMap<String, usize>>,
     >,
-) -> Result<bool, CheckMpError> {
+    status: janitor_types::publish::MergeProposalStatus,
+    rate_limit_bucket: Option<&str>,
+) {
     if let (Some(mps_per_bucket), Some(bucket)) = (mps_per_bucket, rate_limit_bucket) {
         *mps_per_bucket
-            .entry(effective_status)
+            .entry(status)
             .or_default()
             .entry(bucket.to_string())
             .or_insert(0) += 1;
     }
-    Ok(false)
 }
 
 /// The merge-proposal statuses a scan walks when none are given.
@@ -4758,7 +4757,7 @@ pub fn iter_forge_mps(
 #[derive(Default)]
 struct ForgeScan {
     mps_per_bucket: HashMap<MergeProposalStatus, HashMap<String, usize>>,
-    status_count: HashMap<MergeProposalStatus, i32>,
+    scanned: usize,
     // Count MPs whose `revision` doesn't join to any `run` row and log
     // one summary warning at the end of the scan instead of ~1 warn per
     // MP. Production scans emitted >1300 such lines per 6h, drowning
@@ -4938,7 +4937,7 @@ fn scan_forge(
                 break;
             }
         };
-        *scan.status_count.entry(status.into()).or_insert(0) += 1;
+        scan.scanned += 1;
         let mut modification = modification_budget.map(ModificationBudget::attempt);
         let result = handle.block_on(check_existing_mp(
             conn,
@@ -5174,7 +5173,7 @@ async fn check_existing_forges(
         MergeProposalStatus::Abandoned => maplit::hashmap! {},
         MergeProposalStatus::Rejected => maplit::hashmap! {},
     };
-    let mut status_count: HashMap<MergeProposalStatus, i32> = HashMap::new();
+    let mut scanned_total = 0;
     let mut no_run_for_mp = 0;
     let mut no_run_first: Option<url::Url> = None;
     let mut was_forge_ratelimited = false;
@@ -5186,9 +5185,7 @@ async fn check_existing_forges(
                 *merged.entry(bucket).or_insert(0) += count;
             }
         }
-        for (status, count) in scan.status_count {
-            *status_count.entry(status).or_insert(0) += count;
-        }
+        scanned_total += scan.scanned;
         no_run_for_mp += scan.no_run_for_mp;
         if no_run_first.is_none() {
             no_run_first = scan.no_run_first;
@@ -5200,7 +5197,6 @@ async fn check_existing_forges(
         return false;
     }
 
-    let scanned_total: i32 = status_count.values().sum();
     log::info!(
         "Successfully scanned {} existing merge proposals ({} could not be checked)",
         scanned_total,
@@ -5450,7 +5446,7 @@ async fn consider_publish_run(
         return Ok(PublishRunOutcome::Skipped(SkipReason::NoRevision));
     }
 
-    let campaign_config = match config.campaign.iter().find(|c| c.name() == run.campaign) {
+    let campaign_config = match config.get_campaign(&run.campaign) {
         Some(c) => c,
         None => {
             log::warn!("No campaign configuration found for {}", run.campaign);

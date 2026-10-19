@@ -1664,12 +1664,7 @@ async fn publish(
         let role_owned = role.clone();
         let publish_id_owned = publish_id.clone();
         tokio::spawn(async move {
-            let campaign_config = match state
-                .config
-                .campaign
-                .iter()
-                .find(|c| c.name() == run.campaign)
-            {
+            let campaign_config = match state.config.get_campaign(&run.campaign) {
                 Some(c) => c,
                 None => {
                     log::warn!("publish handler: no campaign config for {}", run.campaign);
@@ -2796,19 +2791,14 @@ async fn render_proposal<T: Send + 'static>(
                 ..Default::default()
             })
         })?;
-    let campaign_config = state
-        .config
-        .campaign
-        .iter()
-        .find(|c| c.name() == run.campaign)
-        .ok_or_else(|| {
-            not_found(NotFoundResponse {
-                reason: "No such campaign".to_string(),
-                name: Some(run.campaign.to_string()),
-                run_id: Some(id.clone()),
-                ..Default::default()
-            })
-        })?;
+    let campaign_config = state.config.get_campaign(&run.campaign).ok_or_else(|| {
+        not_found(NotFoundResponse {
+            reason: "No such campaign".to_string(),
+            name: Some(run.campaign.to_string()),
+            run_id: Some(id.clone()),
+            ..Default::default()
+        })
+    })?;
     let role = query
         .role
         .map_or_else(|| "main".to_string(), Role::into_string);
