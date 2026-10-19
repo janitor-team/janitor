@@ -2277,7 +2277,6 @@ mod tests {
             queue_id,
             log_id: janitor_types::RunId::new(log_id).unwrap(),
             start_time: chrono::Utc::now(),
-            finish_time: None,
             estimated_duration: None,
             campaign: janitor_types::Campaign::new("lintian-fixes").unwrap(),
             change_set: None,
