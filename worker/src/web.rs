@@ -106,6 +106,15 @@ async fn health() -> String {
 
 #[utoipa::path(
     get,
+    path = "/ready",
+    responses((status = 200, description = "Worker is ready", body = String, content_type = "text/plain"))
+)]
+async fn ready() -> String {
+    "ok".to_string()
+}
+
+#[utoipa::path(
+    get,
     path = "/assignment",
     responses((status = 200, description = "The current assignment; null when there is none", body = Option<Assignment>))
 )]
@@ -359,6 +368,7 @@ fn routes() -> OpenApiRouter<Arc<RwLock<AppState>>> {
     OpenApiRouter::with_openapi(<WorkerApi as utoipa::OpenApi>::openapi())
         .routes(routes!(index))
         .routes(routes!(health))
+        .routes(routes!(ready))
         .routes(routes!(kill))
         .routes(routes!(assignment))
         .routes(routes!(get_logs))
@@ -465,6 +475,18 @@ mod tests {
 
         let body = get_body(response).await;
         assert_eq!(body, "ok");
+    }
+
+    #[tokio::test]
+    async fn test_ready() {
+        let app = app(Arc::new(RwLock::new(AppState::default())));
+        let request = Request::builder()
+            .uri("/ready")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(get_body(response).await, "ok");
     }
 
     #[tokio::test]
