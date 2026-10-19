@@ -342,36 +342,35 @@ pub enum DebdiffError {
 impl DebdiffError {
     pub(crate) fn into_publish_error(self, log_id: &RunId) -> PublishError {
         match self {
-            DebdiffError::Unavailable(e) => PublishError::Failure {
-                description: format!("Unable to contact differ for build diff: {}", e),
-                code: "differ-unreachable".to_string(),
-            },
+            DebdiffError::Unavailable(e) => PublishError::failure(
+                "differ-unreachable",
+                format!("Unable to contact differ for build diff: {}", e),
+            ),
             DebdiffError::MissingRun(missing_run_id) if missing_run_id == *log_id => {
-                PublishError::Failure {
-                    description: format!(
+                PublishError::failure(
+                    "missing-build-diff-self",
+                    format!(
                         "Build diff is not available. Run ({}) not yet published?",
                         log_id
                     ),
-                    code: "missing-build-diff-self".to_string(),
-                }
+                )
             }
-            DebdiffError::MissingRun(missing_run_id) => PublishError::Failure {
-                description: format!(
+            DebdiffError::MissingRun(missing_run_id) => PublishError::failure(
+                "missing-build-diff-control",
+                format!(
                     "Binary debdiff is not available. Control run ({}) not published?",
                     missing_run_id
                 ),
-                code: "missing-build-diff-control".to_string(),
-            },
-            DebdiffError::NoUnchangedRun => PublishError::Failure {
-                description: "Binary debdiff is not available: no earlier run exists yet \
-                         to compare against."
-                    .to_string(),
-                code: "missing-build-diff-control".to_string(),
-            },
-            DebdiffError::Http(e) => PublishError::Failure {
-                description: format!("Error from differ for build diff: HTTP {}", e),
-                code: "differ-http-error".to_string(),
-            },
+            ),
+            DebdiffError::NoUnchangedRun => PublishError::failure(
+                "missing-build-diff-control",
+                "Binary debdiff is not available: no earlier run exists yet \
+                         to compare against.",
+            ),
+            DebdiffError::Http(e) => PublishError::failure(
+                "differ-http-error",
+                format!("Error from differ for build diff: HTTP {}", e),
+            ),
         }
     }
 }
@@ -535,6 +534,14 @@ pub enum PublishError {
 }
 
 impl PublishError {
+    /// Construct a [`PublishError::Failure`].
+    pub fn failure(code: impl Into<String>, description: impl Into<String>) -> Self {
+        PublishError::Failure {
+            code: code.into(),
+            description: description.into(),
+        }
+    }
+
     /// Get the error code.
     ///
     /// # Returns
@@ -569,38 +576,15 @@ impl serde::Serialize for PublishError {
     where
         S: serde::Serializer,
     {
-        match self {
-            PublishError::Failure { code, description } => {
-                let mut state = serializer.serialize_struct("PublishError", 2)?;
-                state.serialize_field("code", code)?;
-                state.serialize_field("description", description)?;
-                state.end()
-            }
-            PublishError::NothingToDo(description) => {
-                let mut state = serializer.serialize_struct("PublishError", 2)?;
-                state.serialize_field("code", "nothing-to-do")?;
-                state.serialize_field("description", description)?;
-                state.end()
-            }
-            PublishError::BranchBusy(url) => {
-                let mut state = serializer.serialize_struct("PublishError", 2)?;
-                state.serialize_field("code", "branch-busy")?;
-                state.serialize_field("description", &format!("Branch is busy: {}", url))?;
-                state.end()
-            }
-            PublishError::DatabaseError(e) => {
-                let mut state = serializer.serialize_struct("PublishError", 2)?;
-                state.serialize_field("code", "database-error")?;
-                state.serialize_field("description", &e.to_string())?;
-                state.end()
-            }
-            PublishError::ServiceUnavailable(msg) => {
-                let mut state = serializer.serialize_struct("PublishError", 2)?;
-                state.serialize_field("code", "service-unavailable")?;
-                state.serialize_field("description", msg)?;
-                state.end()
-            }
-        }
+        let description = match self {
+            PublishError::BranchBusy(url) => format!("Branch is busy: {}", url),
+            PublishError::DatabaseError(e) => e.to_string(),
+            _ => self.description().to_string(),
+        };
+        let mut state = serializer.serialize_struct("PublishError", 2)?;
+        state.serialize_field("code", self.code())?;
+        state.serialize_field("description", &description)?;
+        state.end()
     }
 }
 
@@ -1374,10 +1358,7 @@ mod tests {
 
     #[test]
     fn test_publish_error_failure_code() {
-        let err = PublishError::Failure {
-            code: "merge-conflict".to_string(),
-            description: "Could not merge".to_string(),
-        };
+        let err = PublishError::failure("merge-conflict", "Could not merge");
         assert_eq!(err.code(), "merge-conflict");
         assert_eq!(err.description(), "Could not merge");
     }
@@ -1399,10 +1380,7 @@ mod tests {
 
     #[test]
     fn test_publish_error_display() {
-        let err = PublishError::Failure {
-            code: "merge-conflict".to_string(),
-            description: "Could not merge".to_string(),
-        };
+        let err = PublishError::failure("merge-conflict", "Could not merge");
         assert_eq!(
             err.to_string(),
             "PublishError::Failure: merge-conflict: Could not merge"
@@ -1424,10 +1402,7 @@ mod tests {
 
     #[test]
     fn test_publish_error_serialize() {
-        let err = PublishError::Failure {
-            code: "merge-conflict".to_string(),
-            description: "Could not merge".to_string(),
-        };
+        let err = PublishError::failure("merge-conflict", "Could not merge");
         assert_eq!(
             serde_json::to_string(&err).unwrap(),
             r#"{"code":"merge-conflict","description":"Could not merge"}"#
@@ -2164,10 +2139,7 @@ mod tests {
 
         #[test]
         fn test_publish_error_code() {
-            let err = PublishError::Failure {
-                code: "test-code".to_string(),
-                description: "Test description".to_string(),
-            };
+            let err = PublishError::failure("test-code", "Test description");
             assert_eq!(err.code(), "test-code");
 
             let err = PublishError::NothingToDo("Nothing to do".to_string());
@@ -2182,10 +2154,7 @@ mod tests {
 
         #[test]
         fn test_publish_error_description() {
-            let err = PublishError::Failure {
-                code: "test-code".to_string(),
-                description: "Test description".to_string(),
-            };
+            let err = PublishError::failure("test-code", "Test description");
             assert_eq!(err.description(), "Test description");
 
             let err = PublishError::NothingToDo("Nothing to do".to_string());
@@ -2200,10 +2169,7 @@ mod tests {
 
         #[test]
         fn test_publish_error_display() {
-            let err = PublishError::Failure {
-                code: "test-code".to_string(),
-                description: "Test description".to_string(),
-            };
+            let err = PublishError::failure("test-code", "Test description");
             assert_eq!(
                 err.to_string(),
                 "PublishError::Failure: test-code: Test description"
