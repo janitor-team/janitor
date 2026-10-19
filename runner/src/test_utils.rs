@@ -6,7 +6,6 @@
 use crate::database::RunnerDatabase;
 use crate::{
     auth::{SecurityService, WorkerAuthService},
-    metrics::MetricsCollector,
     upload::UploadProcessor,
     vcs::RunnerVcsManager,
     AppState,
@@ -257,7 +256,6 @@ fn assemble_app_state(
         .unwrap_or_else(|| Arc::new(RunnerVcsManager::new(std::collections::HashMap::new())));
     let config = Arc::new(config_builder.build_janitor_config());
     crate::metrics::install();
-    let metrics = Arc::new(MetricsCollector);
 
     let upload_processor = Arc::new(UploadProcessor::new());
 
@@ -292,7 +290,6 @@ fn assemble_app_state(
         artifact_manager,
         backup_log_manager: None,
         backup_artifact_manager,
-        metrics,
         config,
         upload_processor,
         auth_service,
