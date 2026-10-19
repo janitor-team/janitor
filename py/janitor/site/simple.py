@@ -421,6 +421,11 @@ async def handle_repo_list(request):
         return {"vcs": vcs_name, "repositories": await resp.json()}
 
 
+@private_routes.get("/ready", name="ready")
+async def handle_ready(request):
+    return web.Response(text="ok")
+
+
 @private_routes.get("/health", name="health")
 async def handle_health(request):
     return web.Response(text="ok")
