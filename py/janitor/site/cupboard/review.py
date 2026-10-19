@@ -11,6 +11,7 @@ from yarl import URL
 
 from janitor import state, tracing
 
+from ...vcs import RevisionInfoUnavailable
 from ..common import render_template_for_request
 from . import iter_needs_review
 
@@ -201,14 +202,8 @@ async def generate_evaluate(
             return await vcs_managers[run["vcs_type"]].get_revision_info(
                 run["codebase"], old_revid, new_revid
             )
-        except ClientResponseError as e:
-            logging.warning("Unable to retrieve commit info; error code %d", e.status)
-            return []
-        except ClientConnectorError as e:
-            logging.warning("Unable to retrieve diff; error %s", e)
-            return []
-        except TimeoutError:
-            logging.warning("Timeout while retrieving commit info")
+        except RevisionInfoUnavailable as e:
+            logging.warning("Unable to retrieve commit info: %s", e)
             return []
 
     return {
