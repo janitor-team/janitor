@@ -37,7 +37,7 @@ from janitor.site import (
     template_loader,
     worker_link_is_global,
 )
-from janitor.site.common import page_links
+from janitor.site.common import MAX_PSQL_BIGINT, page_links
 from janitor.site.cupboard import (
     create_app,
     generate_codebase,
@@ -332,6 +332,19 @@ async def test_publish_history(aiohttp_client, aiohttp_server, db):
     client = await create_client(aiohttp_client, db, publisher_url=publisher_url)
     resp = await client.get("/cupboard/publish")
     assert resp.status == 200
+    resp = await client.get("/cupboard/publish/", params={"limit": ""})
+    assert resp.status == 422
+    assert await resp.json() == {"limit": ["Not a valid integer."]}
+    resp = await client.get(
+        "/cupboard/publish/", params={"limit": str(MAX_PSQL_BIGINT + 1)}
+    )
+    assert resp.status == 422
+    assert await resp.json() == {
+        "limit": [
+            "Must be greater than or equal to 0 and less than or equal to "
+            f"{MAX_PSQL_BIGINT}."
+        ]
+    }
 
 
 ADMIN_GROUP_CONFIG = 'oauth2_provider { admin_group: "admins" }\n'
