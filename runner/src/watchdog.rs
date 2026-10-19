@@ -952,7 +952,6 @@ mod tests {
             queue_id: 1,
             log_id: rid("fresh-run"),
             start_time: now - Duration::minutes(19),
-            finish_time: None,
             estimated_duration: None,
             campaign: janitor_types::Campaign::new("test").unwrap(),
             change_set: None,
