@@ -713,6 +713,28 @@ mod tests {
             "https://vcs.example.com/api/bzr/pkg",
         );
     }
+
+    #[test]
+    fn test_revision_info_decodes_git_store_entry() {
+        let sha = "2282dc9d1e5e2c0b95c1a8e1f1e6a5f2b3c4d5e6";
+        let entry = janitor_types::api::git_store::RevisionInfoEntry {
+            commit_id: sha.to_string(),
+            revision_id: format!("git-v1:{sha}"),
+            link: format!("/git/foo/commit/{sha}/"),
+            message: "Add a thing\n".to_string(),
+        };
+        let info: RevisionInfo =
+            serde_json::from_value(serde_json::to_value(entry).unwrap()).unwrap();
+        assert_eq!(
+            info,
+            RevisionInfo {
+                commit_id: Some(sha.to_string()),
+                revision_id: RevisionId::from(format!("git-v1:{sha}").into_bytes()),
+                message: "Add a thing\n".to_string(),
+                link: Some(format!("/git/foo/commit/{sha}/")),
+            }
+        );
+    }
 }
 
 /// Add a `,branch=` segment parameter for a colocated git branch. The
@@ -864,12 +886,13 @@ fn convert_branch_exception(vcs_url: &Url, e: BranchOpenError) -> BranchOpenFail
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub struct RevisionInfo {
-    pub commit_id: Option<Vec<u8>>,
+    pub commit_id: Option<String>,
     pub revision_id: RevisionId,
     pub message: String,
-    pub link: Option<Url>,
+    pub link: Option<String>,
 }
 
 pub const EMPTY_GIT_TREE: &[u8] = b"4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -1075,10 +1098,11 @@ impl VcsManager for LocalGitVcsManager {
             .filter(|line| !line.is_empty())
             .map(|line| {
                 let (commit_hex, message) = line.split_once('\0').unwrap();
-                let commit_id = commit_hex.as_bytes().to_vec();
-                let revision_id = repo.lookup_foreign_revision_id(&commit_id).unwrap();
+                let revision_id = repo
+                    .lookup_foreign_revision_id(commit_hex.as_bytes())
+                    .unwrap();
                 RevisionInfo {
-                    commit_id: Some(commit_id),
+                    commit_id: Some(commit_hex.to_string()),
                     revision_id,
                     message: message.to_string(),
                     link: None,

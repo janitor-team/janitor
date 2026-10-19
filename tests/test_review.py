@@ -1,6 +1,7 @@
 from datetime import timedelta
 
 import aiohttp_jinja2
+import pytest
 from aiohttp import web
 from aiohttp.test_utils import unused_port
 from bs4 import BeautifulSoup
@@ -19,14 +20,15 @@ from janitor.site.cupboard import (
 from janitor.site.cupboard.review import VERDICT_LABELS, needs_review_url, reviewed_run
 
 from .test_cupboard import _insert_codebase, _insert_run, _user_middleware
+from .test_vcs import BZR_REVISION, GIT_REVISION, OLD_REVID, start_vcs_store
 
 REVIEWER_EMAIL = "reviewer@example.com"
 REVIEWER = {"email": REVIEWER_EMAIL, "name": "Reviewer", "groups": []}
 
 
-async def create_publishable_client(aiohttp_client, db):
+async def create_publishable_client(aiohttp_client, db, extra_config=""):
     app = create_app(
-        config=read_config_string("oauth2_provider {}\n"),
+        config=read_config_string("oauth2_provider {}\n" + extra_config),
         publisher_url=None,
         runner_url=None,
         differ_url=None,
@@ -365,3 +367,44 @@ async def test_review_ignores_host_header(aiohttp_client, aiohttp_server, db):
     command = soup.select_one("#evaluate #command")
     assert command is not None
     assert command.get_text() == "true"
+
+
+@pytest.mark.parametrize(
+    "vcs_type,store_revision",
+    [("git", GIT_REVISION), ("bzr", BZR_REVISION)],
+)
+async def test_evaluate_lists_revisions(
+    aiohttp_client, aiohttp_server, db, vcs_type, store_revision
+):
+    store_url = await start_vcs_store(aiohttp_server, [store_revision])
+    client = await create_publishable_client(
+        aiohttp_client, db, f'{vcs_type}_location: "{store_url}"\n'
+    )
+    async with db.acquire() as conn:
+        await _insert_codebase(conn, "foo")
+        now = utcnow()
+        await _insert_run(
+            conn,
+            run_id="run1",
+            codebase="foo",
+            start_time=now - timedelta(minutes=30),
+            finish_time=now,
+        )
+        await conn.execute("UPDATE run SET vcs_type = $1 WHERE id = 'run1'", vcs_type)
+        await conn.execute(
+            "INSERT INTO new_result_branch (run_id, role, remote_name, base_revision, "
+            "revision) VALUES ('run1', 'main', 'main', $1, $2)",
+            OLD_REVID.decode(),
+            store_revision["revision-id"],
+        )
+
+    resp = await client.get("/cupboard/evaluate/run1")
+    assert resp.status == 200
+    soup = BeautifulSoup(await resp.text(), "html.parser")
+    revision = soup.select_one("#revisions-main li")
+    link = revision.a["href"] if revision.a else None
+    assert link == store_revision.get("link")
+    message = store_revision["message"].strip()
+    assert " ".join(revision.get_text(" ").split()) == (
+        f"{store_revision['revision-id']} : {message}"
+    )

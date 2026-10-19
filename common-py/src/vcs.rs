@@ -17,7 +17,10 @@ pub struct RevisionInfo(pub(crate) janitor::vcs::RevisionInfo);
 impl RevisionInfo {
     #[getter]
     fn commit_id<'a>(&self, py: Python<'a>) -> Option<Bound<'a, PyBytes>> {
-        self.0.commit_id.as_ref().map(|x| PyBytes::new(py, x))
+        self.0
+            .commit_id
+            .as_ref()
+            .map(|x| PyBytes::new(py, x.as_bytes()))
     }
 
     #[getter]

@@ -14,6 +14,8 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+import pytest
+from aiohttp import web
 from breezy import controldir, urlutils
 from breezy.bzr import BzrProber
 from breezy.git import LocalGitProber
@@ -130,3 +132,80 @@ def test_get_vcs_managers():
         "bzr": RemoteBzrVcsManager("https://example.com/bzr"),
         "git": RemoteGitVcsManager("https://example.com/git/"),
     } == get_vcs_managers("git=https://example.com/git/,bzr=https://example.com/bzr")
+
+
+SHA = "2282dc9d1e5e2c0b95c1a8e1f1e6a5f2b3c4d5e6"
+OLD_REVID = b"git-v1:9a3f5c1e7b2d4f6a8c0e1b3d5f7a9c2e4b6d8f0a"
+NEW_REVID = f"git-v1:{SHA}".encode()
+
+# One revision as each store sends it.
+GIT_REVISION = {
+    "commit-id": SHA,
+    "revision-id": f"git-v1:{SHA}",
+    "link": f"/git/foo/commit/{SHA}/",
+    "message": "Add a thing\n",
+}
+BZR_REVISION = {
+    "revision-id": "jané@example.com-20250101000000-abcdef",
+    "message": "Add a bzr thing\n",
+    "committer": "Jane <jane@example.com>",
+    "timestamp": "1735689600.0",
+}
+
+
+async def start_vcs_store(aiohttp_server, revisions):
+    """Start a VCS store that answers revision-info with `revisions`.
+
+    Diff requests get an empty diff.
+    """
+
+    async def revision_info(request):
+        return web.json_response(revisions)
+
+    async def diff(request):
+        return web.Response(body=b"", content_type="text/x-diff")
+
+    app = web.Application()
+    app.router.add_get("/{codebase}/revision-info", revision_info)
+    app.router.add_get("/{codebase}/diff", diff)
+    server = await aiohttp_server(app)
+    return str(server.make_url("/"))
+
+
+@pytest.mark.parametrize(
+    "manager_class,revision,expected",
+    [
+        (
+            RemoteGitVcsManager,
+            GIT_REVISION,
+            {
+                "commit_id": SHA.encode(),
+                "revision_id": f"git-v1:{SHA}".encode(),
+                "message": "Add a thing\n",
+                "link": f"/git/foo/commit/{SHA}/",
+            },
+        ),
+        (
+            RemoteBzrVcsManager,
+            BZR_REVISION,
+            {
+                "commit_id": None,
+                "revision_id": "jané@example.com-20250101000000-abcdef".encode(),
+                "message": "Add a bzr thing\n",
+                "link": None,
+            },
+        ),
+    ],
+)
+async def test_get_revision_info(aiohttp_server, manager_class, revision, expected):
+    url = await start_vcs_store(aiohttp_server, [revision])
+    infos = await manager_class(url).get_revision_info("foo", OLD_REVID, NEW_REVID)
+    assert [
+        {
+            "commit_id": info.commit_id,
+            "revision_id": info.revision_id,
+            "message": info.message,
+            "link": info.link,
+        }
+        for info in infos
+    ] == [expected]
