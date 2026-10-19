@@ -1,3 +1,4 @@
+import logging
 from datetime import timedelta
 
 import aiohttp_jinja2
@@ -9,10 +10,12 @@ from yarl import URL
 
 from janitor import utcnow
 from janitor.config import read_string as read_config_string
-from janitor.site import TEMPLATE_ENV
+from janitor.site import TEMPLATE_ENV, cupboard
 from janitor.site.cupboard import create_app, parse_review_form
+from janitor.vcs import RevisionInfoUnavailable
 
 from .test_cupboard import _insert_codebase, _insert_run, _user_middleware
+from .test_vcs import NEW_REVID, OLD_REVID
 
 REVIEWER = {"email": "reviewer@example.com", "name": "Reviewer", "groups": []}
 
@@ -189,3 +192,39 @@ async def test_review_ignores_host_header(aiohttp_client, aiohttp_server, db):
     command = soup.select_one("#evaluate #command")
     assert command is not None
     assert command.get_text() == "true"
+
+
+async def test_evaluate_without_revision_info(aiohttp_client, db, caplog, monkeypatch):
+    class Store:
+        async def get_diff(self, codebase, old_revid, new_revid):
+            return b""
+
+        async def get_revision_info(self, codebase, old_revid, new_revid):
+            raise RevisionInfoUnavailable("store answered 500")
+
+    monkeypatch.setattr(
+        cupboard, "get_vcs_managers_from_config", lambda config: {"git": Store()}
+    )
+    client = await create_publishable_client(aiohttp_client, db)
+    async with db.acquire() as conn:
+        await _insert_codebase(conn, "foo")
+        now = utcnow()
+        await _insert_run(
+            conn,
+            run_id="run1",
+            codebase="foo",
+            start_time=now - timedelta(minutes=30),
+            finish_time=now,
+        )
+        await conn.execute("UPDATE run SET vcs_type = 'git' WHERE id = 'run1'")
+        await conn.execute(
+            "INSERT INTO new_result_branch (run_id, role, remote_name, base_revision, "
+            "revision) VALUES ('run1', 'main', 'main', $1, $2)",
+            OLD_REVID.decode(),
+            NEW_REVID.decode(),
+        )
+
+    with caplog.at_level(logging.WARNING):
+        resp = await client.get("/cupboard/evaluate/run1")
+    assert resp.status == 200
+    assert "Unable to retrieve commit info: store answered 500" in caplog.text

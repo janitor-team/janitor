@@ -521,6 +521,52 @@ mod tests {
             "https://vcs.example.com/api/bzr/pkg",
         );
     }
+
+    #[test]
+    fn test_revision_info_decodes_store_answers() {
+        // What janitor-git-store sends for one commit.
+        let git: Vec<RevisionInfo> = serde_json::from_str(
+            r#"[{
+                "commit-id": "2282dc9d1e5e2c0b95c1a8e1f1e6a5f2b3c4d5e6",
+                "revision-id": "git-v1:2282dc9d1e5e2c0b95c1a8e1f1e6a5f2b3c4d5e6",
+                "link": "/git/foo/commit/2282dc9d1e5e2c0b95c1a8e1f1e6a5f2b3c4d5e6/",
+                "message": "Add a thing\n"
+            }]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            git,
+            vec![RevisionInfo {
+                commit_id: Some("2282dc9d1e5e2c0b95c1a8e1f1e6a5f2b3c4d5e6".to_string()),
+                revision_id: RevisionId::from(
+                    b"git-v1:2282dc9d1e5e2c0b95c1a8e1f1e6a5f2b3c4d5e6".to_vec()
+                ),
+                message: "Add a thing\n".to_string(),
+                link: Some("/git/foo/commit/2282dc9d1e5e2c0b95c1a8e1f1e6a5f2b3c4d5e6/".to_string()),
+            }]
+        );
+
+        // What janitor-bzr-store sends: no commit id or link, and a
+        // committer and timestamp that are not used here.
+        let bzr: Vec<RevisionInfo> = serde_json::from_str(
+            r#"[{
+                "revision-id": "jane@example.com-20250101000000-abcdef",
+                "message": "Add a bzr thing\n",
+                "committer": "Jane <jane@example.com>",
+                "timestamp": "1735689600.0"
+            }]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            bzr,
+            vec![RevisionInfo {
+                commit_id: None,
+                revision_id: RevisionId::from(b"jane@example.com-20250101000000-abcdef".to_vec()),
+                message: "Add a bzr thing\n".to_string(),
+                link: None,
+            }]
+        );
+    }
 }
 
 /// Add a `,branch=` segment parameter for a colocated git branch. The
@@ -672,12 +718,28 @@ fn convert_branch_exception(vcs_url: &Url, e: BranchOpenError) -> BranchOpenFail
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub struct RevisionInfo {
-    pub commit_id: Option<Vec<u8>>,
+    pub commit_id: Option<String>,
     pub revision_id: RevisionId,
     pub message: String,
-    pub link: Option<Url>,
+    pub link: Option<String>,
+}
+
+/// How long a VCS store gets to answer a revision info request.
+const REVISION_INFO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Send a revision info request to a VCS store and decode its answer.
+async fn fetch_revision_info(
+    request: reqwest::RequestBuilder,
+) -> Result<Vec<RevisionInfo>, reqwest::Error> {
+    let resp = request
+        .timeout(REVISION_INFO_TIMEOUT)
+        .send()
+        .await?
+        .error_for_status()?;
+    resp.json().await
 }
 
 pub const EMPTY_GIT_TREE: &[u8] = b"4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -725,7 +787,7 @@ pub trait VcsManager: Send + Sync {
         codebase: &CodebaseName,
         old_revid: &RevisionId,
         new_revid: &RevisionId,
-    ) -> Vec<RevisionInfo>;
+    ) -> Result<Vec<RevisionInfo>, reqwest::Error>;
 }
 
 fn local_repository_url(base_path: &Path, codebase: &CodebaseName) -> Url {
@@ -846,7 +908,7 @@ impl VcsManager for LocalGitVcsManager {
         codebase: &CodebaseName,
         old_revid: &RevisionId,
         new_revid: &RevisionId,
-    ) -> Vec<RevisionInfo> {
+    ) -> Result<Vec<RevisionInfo>, reqwest::Error> {
         let repo = self.get_repository(codebase).unwrap().unwrap();
         let old_sha = repo.lookup_bzr_revision_id(old_revid).unwrap().0;
         let new_sha = repo.lookup_bzr_revision_id(new_revid).unwrap().0;
@@ -878,10 +940,11 @@ impl VcsManager for LocalGitVcsManager {
             .filter(|line| !line.is_empty())
             .map(|line| {
                 let (commit_hex, message) = line.split_once('\0').unwrap();
-                let commit_id = commit_hex.as_bytes().to_vec();
-                let revision_id = repo.lookup_foreign_revision_id(&commit_id).unwrap();
+                let revision_id = repo
+                    .lookup_foreign_revision_id(commit_hex.as_bytes())
+                    .unwrap();
                 RevisionInfo {
-                    commit_id: Some(commit_id),
+                    commit_id: Some(commit_hex.to_string()),
                     revision_id,
                     message: message.to_string(),
                     link: None,
@@ -889,7 +952,7 @@ impl VcsManager for LocalGitVcsManager {
             })
             .collect();
         std::mem::drop(lock);
-        ret
+        Ok(ret)
     }
 }
 
@@ -966,7 +1029,7 @@ impl VcsManager for LocalBzrVcsManager {
         codebase: &CodebaseName,
         old_revid: &RevisionId,
         new_revid: &RevisionId,
-    ) -> Vec<RevisionInfo> {
+    ) -> Result<Vec<RevisionInfo>, reqwest::Error> {
         let repo = self.get_repository(codebase).unwrap().unwrap();
 
         let lock = repo.lock_read().unwrap();
@@ -990,7 +1053,7 @@ impl VcsManager for LocalBzrVcsManager {
         }
 
         std::mem::drop(lock);
-        ret
+        Ok(ret)
     }
 }
 
@@ -1102,7 +1165,7 @@ impl VcsManager for RemoteGitVcsManager {
         codebase: &CodebaseName,
         old_revid: &RevisionId,
         new_revid: &RevisionId,
-    ) -> Vec<RevisionInfo> {
+    ) -> Result<Vec<RevisionInfo>, reqwest::Error> {
         let url = self
             .base_url
             .join(&format!(
@@ -1120,9 +1183,7 @@ impl VcsManager for RemoteGitVcsManager {
                 .unwrap()
             ))
             .unwrap();
-        let client = reqwest::Client::new();
-        let resp = client.get(url).send().await.unwrap();
-        resp.json().await.unwrap()
+        fetch_revision_info(reqwest::Client::new().get(url)).await
     }
 
     fn get_branch_url(&self, codebase: &CodebaseName, branch_name: &str) -> Url {
@@ -1231,7 +1292,7 @@ impl VcsManager for RemoteBzrVcsManager {
         codebase: &CodebaseName,
         old_revid: &RevisionId,
         new_revid: &RevisionId,
-    ) -> Vec<RevisionInfo> {
+    ) -> Result<Vec<RevisionInfo>, reqwest::Error> {
         let url = self
             .base_url
             .join(&format!(
@@ -1247,8 +1308,7 @@ impl VcsManager for RemoteBzrVcsManager {
             request = request.header("x-trace-span-id", format!("{:?}", trace_id));
         }
 
-        let resp = request.send().await.unwrap();
-        resp.json().await.unwrap()
+        fetch_revision_info(request).await
     }
 
     fn get_branch_url(&self, codebase: &CodebaseName, branch_name: &str) -> Url {

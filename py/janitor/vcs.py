@@ -25,6 +25,7 @@ __all__ = [
     "LocalBzrVcsManager",
     "RemoteGitVcsManager",
     "RemoteBzrVcsManager",
+    "RevisionInfoUnavailable",
     "get_run_diff",
     "get_vcs_managers_from_config",
     "get_branch_vcs_type",
@@ -65,6 +66,7 @@ get_vcs_managers = _vcs_rs.get_vcs_managers
 BranchOpenFailure = _vcs_rs.BranchOpenFailure
 open_branch_ext = _vcs_rs.open_branch_ext
 UnsupportedVcs = _vcs_rs.UnsupportedVcs
+RevisionInfoUnavailable = _vcs_rs.RevisionInfoUnavailable
 
 
 def get_run_diff(vcs_manager: VcsManager, run, role) -> bytes:  # type: ignore
