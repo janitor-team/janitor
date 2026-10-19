@@ -1078,50 +1078,7 @@ pub fn get_merged_by_user_url(url: &url::Url, user: &str) -> Result<Option<url::
     Ok(Some(forge.get_user_url(user)?))
 }
 
-/// Process the publish queue in a loop.
-///
-/// # Arguments
-/// * `state` - The application state
-/// * `interval` - The interval at which to process the queue
-/// * `auto_publish` - Whether to automatically publish changes
-/// * `push_limit` - Optional limit on the number of pushes
-/// * `modify_mp_limit` - Optional limit on the number of merge proposals to modify
-/// * `require_binary_diff` - Whether to require binary diffs
-pub async fn process_queue_loop(
-    state: Arc<AppState>,
-    interval: chrono::Duration,
-    auto_publish: bool,
-    push_limit: Option<usize>,
-    modify_mp_limit: Option<i32>,
-    require_binary_diff: bool,
-) {
-    queue::process_queue_loop(
-        state,
-        interval,
-        auto_publish,
-        push_limit,
-        modify_mp_limit,
-        require_binary_diff,
-    )
-    .await;
-}
-
-/// Publish all pending ready changes.
-///
-/// # Arguments
-/// * `state` - The application state
-/// * `push_limit` - Optional limit on the number of pushes
-/// * `require_binary_diff` - Whether to require binary diffs
-///
-/// # Returns
-/// Ok(()) if successful, or a PublishError
-pub async fn publish_pending_ready(
-    state: Arc<AppState>,
-    push_limit: Option<usize>,
-    require_binary_diff: bool,
-) -> Result<(), PublishError> {
-    queue::publish_pending_ready(state, push_limit, require_binary_diff).await
-}
+pub use queue::{process_queue_loop, publish_pending_ready};
 
 /// Refresh the counts of merge proposals per bucket.
 ///
@@ -5047,32 +5004,20 @@ fn scan_forge(
     scan
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn check_existing(
-    conn: sqlx::PgPool,
-    redis: Option<RedisConnectionManager>,
-    config: &janitor::config::Config,
-    publish_worker: &crate::PublishWorker,
-    bucket_rate_limiter: &Mutex<Box<dyn crate::rate_limiter::RateLimiter>>,
-    forge_rate_limiter: Arc<RwLock<HashMap<String, chrono::DateTime<Utc>>>>,
-    vcs_managers: &HashMap<VcsType, Box<dyn VcsManager>>,
-    modify_limit: Option<i32>,
-    unexpected_limit: Option<i32>,
-    http_client: &reqwest_middleware::ClientWithMiddleware,
-) -> bool {
+async fn check_existing(state: &AppState) -> bool {
     let forges: Vec<Forge> = breezyshim::forge::iter_forge_instances().collect();
     check_existing_forges(
         forges,
-        conn,
-        redis,
-        config,
-        publish_worker,
-        bucket_rate_limiter,
-        forge_rate_limiter,
-        vcs_managers,
-        modify_limit,
-        unexpected_limit,
-        http_client,
+        state.conn.clone(),
+        state.redis.clone(),
+        state.config,
+        &state.publish_worker,
+        &state.bucket_rate_limiter,
+        state.forge_rate_limiter.clone(),
+        &state.vcs_managers,
+        state.modify_mp_limit,
+        state.unexpected_mp_limit,
+        &state.http_client,
     )
     .await
 }
@@ -5417,20 +5362,16 @@ pub(crate) enum PublishRunOutcome {
 /// Returns [`PublishRunOutcome::Published`] with a `role -> Option<mode>`
 /// map once the branches were considered, or [`PublishRunOutcome::Skipped`]
 /// when a pre-flight check stopped the run before that.
-#[allow(clippy::too_many_arguments)]
 async fn consider_publish_run(
-    conn: &sqlx::PgPool,
-    config: &janitor::config::Config,
-    publish_worker: &crate::PublishWorker,
-    vcs_managers: &HashMap<VcsType, Box<dyn VcsManager>>,
-    bucket_rate_limiter: &Mutex<Box<dyn crate::rate_limiter::RateLimiter>>,
+    state: &AppState,
     run: &janitor::state::Run,
     rate_limit_bucket: Option<&str>,
     unpublished_branches: &[crate::state::UnpublishedBranch],
     command: &str,
     push_limit: Option<usize>,
-    require_binary_diff: bool,
 ) -> Result<PublishRunOutcome, PublishError> {
+    let conn = &state.conn;
+    let publish_worker = &state.publish_worker;
     log::info!(
         "Considering publish for run {} (campaign: {}, codebase: {})",
         run.id,
@@ -5446,7 +5387,7 @@ async fn consider_publish_run(
         return Ok(PublishRunOutcome::Skipped(SkipReason::NoRevision));
     }
 
-    let campaign_config = match config.get_campaign(&run.campaign) {
+    let campaign_config = match state.config.get_campaign(&run.campaign) {
         Some(c) => c,
         None => {
             log::warn!("No campaign configuration found for {}", run.campaign);
@@ -5599,8 +5540,8 @@ async fn consider_publish_run(
             publish_worker.redis_manager.as_ref(),
             campaign_config,
             publish_worker,
-            bucket_rate_limiter,
-            vcs_managers,
+            &state.bucket_rate_limiter,
+            &state.vcs_managers,
             run,
             role,
             rate_limit_bucket,
@@ -5608,7 +5549,7 @@ async fn consider_publish_run(
             policy_mode,
             branch.max_frequency_days,
             command,
-            require_binary_diff,
+            state.require_binary_diff,
             false, // force: main queue loop is not an override
             Some("publisher (publish pending)"),
         )
