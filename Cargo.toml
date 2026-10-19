@@ -29,6 +29,7 @@ lazy-regex = "3.2.0"
 fancy-regex = ">=0.17,<0.20"
 askama = { workspace = true }
 futures = "0.3.30"
+git2 = { version = "0.18", default-features = false }
 sqlx = { workspace = true, features = ["chrono"] }
 sqlx-core = { workspace = true, features = ["chrono"] }
 sqlx-postgres = { workspace = true, features = ["chrono"] }
@@ -62,6 +63,7 @@ utoipa = { workspace = true, optional = true }
 [dev-dependencies]
 # Self-reference so `cargo test -p janitor` runs the `testing`-gated tests, as in runner/Cargo.toml.
 janitor = { path = ".", features = ["testing"] }
+axum = { workspace = true }
 
 [workspace.dependencies]
 rslock = { default-features = false, version = "0.7" }
