@@ -8,6 +8,7 @@ use axum::{
     response::Response,
 };
 use futures_util::StreamExt;
+use janitor::vcs::is_valid_hexsha;
 use janitor_types::api::git_store::{GitPerson, LogEntry, LogResponse, RevisionInfoEntry};
 use janitor_types::CodebaseName;
 use serde::Deserialize;
@@ -184,12 +185,6 @@ fn write_diff(
         let _ = tx.blocking_send(Ok(buf.into()));
     }
     Ok(())
-}
-
-/// True for a 40-char lowercase or uppercase hex string. Matches
-/// dulwich's `valid_hexsha` semantics used by Python.
-fn is_valid_hexsha(s: &str) -> bool {
-    s.len() == 40 && s.chars().all(|c| c.is_ascii_hexdigit())
 }
 
 /// Run blocking git2 work on the blocking pool, bounded by `timeout_secs`.
@@ -1043,15 +1038,6 @@ mod tests {
         ));
         assert!(!is_git_http_subpath(&get, "config", None));
         assert!(!is_git_http_subpath(&get, "", None));
-    }
-
-    #[test]
-    fn test_is_valid_hexsha() {
-        assert!(is_valid_hexsha("0123456789abcdef0123456789abcdef01234567"));
-        assert!(is_valid_hexsha("ABCDEF0123456789ABCDEF0123456789ABCDEF01"));
-        assert!(!is_valid_hexsha("tooshort"));
-        assert!(!is_valid_hexsha("0123456789abcdef0123456789abcdef0123456g"));
-        assert!(!is_valid_hexsha(""));
     }
 
     fn writer_ctx() -> AuthContext {

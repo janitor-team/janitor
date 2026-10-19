@@ -321,10 +321,10 @@ create_exception!(
 );
 create_exception!(janitor.vcs, UnsupportedVcs, pyo3::exceptions::PyException);
 
-/// Raised when a remote VCS store request fails.
+/// Raised when a diff or revision information cannot be retrieved.
 ///
-/// `status` is the HTTP status the store answered with, or None if it
-/// could not be reached or its response could not be read.
+/// `status` is the HTTP status a remote store answered with, or None for
+/// a failure without one.
 #[pyclass(extends=pyo3::exceptions::PyException, module = "janitor.vcs")]
 pub struct VcsRequestFailed {
     #[pyo3(get)]

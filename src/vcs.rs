@@ -35,7 +35,7 @@ impl std::fmt::Display for VcsConfigError {
 
 impl std::error::Error for VcsConfigError {}
 
-/// Error retrieving a diff or revision information from a remote VCS store.
+/// Error retrieving a diff or revision information from a VCS store.
 #[derive(Debug)]
 pub enum VcsRequestError {
     /// The store answered with a non-success status.
@@ -45,6 +45,10 @@ pub enum VcsRequestError {
     },
     /// The request failed, or its response could not be read or decoded.
     Request(reqwest_middleware::Error),
+    /// The revision id does not map to a full hex git sha.
+    InvalidRevision(RevisionId),
+    /// Breezy could not look up the revision id in a local repository.
+    Breezy(BrzError),
 }
 
 impl VcsRequestError {
@@ -53,6 +57,7 @@ impl VcsRequestError {
         match self {
             VcsRequestError::Status { status, .. } => Some(*status),
             VcsRequestError::Request(e) => e.status(),
+            VcsRequestError::InvalidRevision(_) | VcsRequestError::Breezy(_) => None,
         }
     }
 }
@@ -64,6 +69,10 @@ impl std::fmt::Display for VcsRequestError {
                 write!(f, "{} returned {}", sanitise_for_log(url), status)
             }
             VcsRequestError::Request(e) => write!(f, "VCS store request failed: {}", e),
+            VcsRequestError::InvalidRevision(revid) => {
+                write!(f, "Invalid git revision id: {}", revid)
+            }
+            VcsRequestError::Breezy(e) => write!(f, "{}", e),
         }
     }
 }
@@ -524,6 +533,15 @@ mod tests {
     }
 
     #[test]
+    fn test_is_valid_hexsha() {
+        assert!(is_valid_hexsha("0123456789abcdef0123456789abcdef01234567"));
+        assert!(is_valid_hexsha("ABCDEF0123456789ABCDEF0123456789ABCDEF01"));
+        assert!(!is_valid_hexsha("tooshort"));
+        assert!(!is_valid_hexsha("0123456789abcdef0123456789abcdef0123456g"));
+        assert!(!is_valid_hexsha(""));
+    }
+
+    #[test]
     fn test_local_git_vcs_manager_branch_url_with_slash() {
         breezyshim::init();
         let td = tempfile::tempdir().unwrap();
@@ -622,6 +640,39 @@ mod tests {
             ),
             vec!["Only on main.", "Initial packaging."]
         );
+        assert_eq!(
+            mgr.get_diff(&codebase, &old_revid, &new_revid)
+                .await
+                .unwrap(),
+            b""
+        );
+
+        let revid = |s: &str| RevisionId::from(s.as_bytes().to_vec());
+        for (old, new) in [
+            (revid("git-v1:--"), new_revid.clone()),
+            (RevisionId::null(), revid("git-v1:--")),
+            (revid("git-v1:"), new_revid.clone()),
+            (RevisionId::null(), revid("git-v1:HEAD")),
+            (RevisionId::null(), revid("git-v1:--output=out")),
+        ] {
+            let diff = mgr.get_diff(&codebase, &old, &new).await;
+            assert!(
+                matches!(diff, Err(VcsRequestError::InvalidRevision(_))),
+                "{:?}",
+                diff
+            );
+            let info = mgr.get_revision_info(&codebase, &old, &new).await;
+            assert!(
+                matches!(info, Err(VcsRequestError::InvalidRevision(_))),
+                "{:?}",
+                info
+            );
+        }
+        assert!(matches!(
+            mgr.get_diff(&codebase, &revid("not-a-git-revid"), &new_revid)
+                .await,
+            Err(VcsRequestError::Breezy(_))
+        ));
     }
 
     /// Serve a single HTTP response with `status` and `body`, returning the base URL.
@@ -951,6 +1002,27 @@ fn open_local_branch(
     }
 }
 
+/// True for a 40-char lowercase or uppercase hex string. Matches
+/// dulwich's `valid_hexsha` semantics used by Python.
+pub fn is_valid_hexsha(s: &str) -> bool {
+    s.len() == 40 && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Look up the git sha of `revid`, refusing anything but a full hex sha.
+fn lookup_git_sha(
+    repo: &GenericRepository,
+    revid: &RevisionId,
+) -> Result<Vec<u8>, VcsRequestError> {
+    let (sha,) = repo
+        .lookup_bzr_revision_id(revid)
+        .map_err(VcsRequestError::Breezy)?;
+    if std::str::from_utf8(&sha).is_ok_and(is_valid_hexsha) {
+        Ok(sha)
+    } else {
+        Err(VcsRequestError::InvalidRevision(revid.clone()))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalGitVcsManager {
     base_path: PathBuf,
@@ -1007,12 +1079,12 @@ impl VcsManager for LocalGitVcsManager {
         let old_sha = if old_revid.is_null() {
             EMPTY_GIT_TREE.to_vec()
         } else {
-            repo.lookup_bzr_revision_id(old_revid).unwrap().0
+            lookup_git_sha(&repo, old_revid)?
         };
         let new_sha = if new_revid.is_null() {
             EMPTY_GIT_TREE.to_vec()
         } else {
-            repo.lookup_bzr_revision_id(new_revid).unwrap().0
+            lookup_git_sha(&repo, new_revid)?
         };
         let current_dir = repo.user_transport().local_abspath(Path::new(".")).unwrap();
         drop(repo); // Drop repo before await
@@ -1020,6 +1092,7 @@ impl VcsManager for LocalGitVcsManager {
             .arg("diff")
             .arg(std::str::from_utf8(&old_sha).unwrap())
             .arg(std::str::from_utf8(&new_sha).unwrap())
+            .arg("--")
             .current_dir(current_dir)
             .output()
             .await
@@ -1040,12 +1113,12 @@ impl VcsManager for LocalGitVcsManager {
         new_revid: &RevisionId,
     ) -> Result<Vec<RevisionInfo>, VcsRequestError> {
         let repo = self.get_repository(codebase).unwrap().unwrap();
-        let new_sha = repo.lookup_bzr_revision_id(new_revid).unwrap().0;
+        let new_sha = lookup_git_sha(&repo, new_revid)?;
         let new_sha_str = std::str::from_utf8(&new_sha).unwrap();
         let range = if old_revid.is_null() {
             new_sha_str.to_string()
         } else {
-            let old_sha = repo.lookup_bzr_revision_id(old_revid).unwrap().0;
+            let old_sha = lookup_git_sha(&repo, old_revid)?;
             let old_sha_str = std::str::from_utf8(&old_sha).unwrap();
             format!("{}..{}", old_sha_str, new_sha_str)
         };
@@ -1056,6 +1129,7 @@ impl VcsManager for LocalGitVcsManager {
             .arg("log")
             .arg("--format=%H%x00%s")
             .arg(&range)
+            .arg("--")
             .current_dir(&repo_path)
             .output()
             .await
