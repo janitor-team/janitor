@@ -302,10 +302,11 @@ def check_logged_in(request: web.Request) -> None:
                 url = (request.config_dict["external_url"] or request.url).join(
                     request.rel_url
                 )
-                login = login.with_query(url=str(url))
-            elif "Referer" in request.headers:
+                raise web.HTTPFound(login.with_query(url=str(url)))
+            if "Referer" in request.headers:
                 login = login.with_query(url=request.headers["Referer"])
-            raise web.HTTPFound(login)
+            # 303, so the browser fetches the login page with a GET.
+            raise web.HTTPSeeOther(login)
         raise web.HTTPUnauthorized()
 
 

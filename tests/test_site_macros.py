@@ -488,3 +488,30 @@ def test_display_reviewer(config, user, expected):
         "html.parser",
     )
     assert (soup.get_text(), [a["href"] for a in soup.find_all("a")]) == expected
+
+
+def test_schedule_buttons_are_forms():
+    # Without JavaScript the buttons post their form to the API route.
+    src = (
+        '{% from "run_util.html" import reschedule_button, schedule_control_button'
+        " with context %}"
+        '{{ reschedule_button("mycampaign", "foo", data={"refresh": "1"}) }}'
+        '({{ schedule_control_button("r1") }})'
+    )
+    html = env.from_string(src).render(url_for=lambda name: "/" + name)
+    forms = [
+        (
+            form["method"],
+            form["action"],
+            {i["name"]: i["value"] for i in form.find_all("input")},
+            [b["id"] for b in form.find_all("button")],
+        )
+        for form in BeautifulSoup(html, "html.parser").find_all("form")
+    ]
+    assert forms == [
+        ("post", "/api/mycampaign/c/foo/schedule", {"refresh": "1"}, ["reschedule"]),
+        ("post", "/api/run/r1/schedule-control", {}, ["schedule-control"]),
+    ]
+    # The control button sits in parentheses in the text, with no space added.
+    assert '(<form class="schedule"' in html
+    assert html.endswith("</form>)")

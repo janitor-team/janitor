@@ -17,14 +17,20 @@
 import json
 from datetime import timedelta
 
+import aiohttp_jinja2
 import aiozipkin
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from bs4 import BeautifulSoup
+from jinja2 import select_autoescape
+from marshmallow import ValidationError
+from yarl import URL
 
 from janitor import utcnow
 from janitor.config import read_string as read_config_string
-from janitor.site.api import create_app, request_backend
+from janitor.site import TEMPLATE_ENV, template_loader
+from janitor.site.api import ScheduleRequestSchema, create_app, request_backend
 
 from .conftest import _insert_codebase, _insert_run
 
@@ -58,6 +64,14 @@ async def create_client(
         db=db,
     )
     app.middlewares.insert(0, _user_middleware(user))
+    # In production the templates come from janitor.site.simple, the parent app.
+    aiohttp_jinja2.setup(
+        app,
+        loader=template_loader,
+        enable_async=True,
+        autoescape=select_autoescape(["html", "xml"]),
+    )
+    aiohttp_jinja2.get_env(app).globals.update(TEMPLATE_ENV)
     # In production this app is mounted as a subapp of janitor.site.simple,
     # which is what calls aiozipkin.setup() - do the same here since these
     # handlers use aiozipkin.request_span(request).
@@ -722,3 +736,291 @@ async def test_runner_log_index(aiohttp_client, db):
     resp = await client.get("/active-runs/r2/log/")
     assert resp.status == 404
     assert await resp.json() == {"reason": "No such run: r2"}
+
+
+async def _runner_client(aiohttp_client, received, responses):
+    """Start a runner that records POST bodies and answers from `responses`."""
+    runner_app = web.Application()
+
+    async def _handle(request):
+        received.append((request.path, await request.json()))
+        # A response object can be sent only once, so send a copy.
+        resp = responses[request.path]
+        return web.Response(
+            body=resp.body,
+            status=resp.status,
+            content_type=resp.content_type,
+            charset=resp.charset,
+        )
+
+    async def _queue_position(request):
+        return web.json_response({"position": 3, "wait_time": 60.0})
+
+    for path in responses:
+        runner_app.router.add_post(path, _handle)
+    runner_app.router.add_get("/queue/position", _queue_position)
+    return await aiohttp_client(runner_app)
+
+
+async def _schedule_client(aiohttp_client, db, received, responses, user=True):
+    runner_client = await _runner_client(aiohttp_client, received, responses)
+    return await create_client(
+        aiohttp_client,
+        db,
+        runner_url=str(runner_client.make_url("/")),
+        user={"email": "alice@example.com", "groups": []} if user else None,
+    )
+
+
+async def test_codebase_schedule_forwards_to_runner(aiohttp_client, db):
+    received: list[tuple[str, dict]] = []
+    body = {"campaign": "mycampaign", "codebase": "foo", "queue_position": 1}
+    client = await _schedule_client(
+        aiohttp_client, db, received, {"/schedule": web.json_response(body)}
+    )
+
+    resp = await client.post(
+        "/mycampaign/c/foo/schedule", data={"refresh": "1", "offset": "5"}
+    )
+    assert resp.status == 200
+    assert await resp.json() == body
+    assert received == [
+        (
+            "/schedule",
+            {
+                "campaign": "mycampaign",
+                "codebase": "foo",
+                "refresh": True,
+                "requester": "alice@example.com",
+                "bucket": "manual",
+                "offset": 5.0,
+            },
+        )
+    ]
+
+
+async def test_codebase_schedule_needs_login(aiohttp_client, db):
+    received: list[tuple[str, dict]] = []
+    client = await _schedule_client(
+        aiohttp_client,
+        db,
+        received,
+        {"/schedule": web.json_response({})},
+        user=False,
+    )
+
+    resp = await client.post("/mycampaign/c/foo/schedule")
+    assert resp.status == 401
+    assert received == []
+
+
+async def test_schedule_bad_input(aiohttp_client, db):
+    received: list[tuple[str, dict]] = []
+    client = await _schedule_client(
+        aiohttp_client, db, received, {"/schedule": web.json_response({})}
+    )
+
+    resp = await client.post(
+        "/mycampaign/c/foo/schedule", data={"offset": "x", "refresh": "x"}
+    )
+    assert resp.status == 400
+    assert await resp.json() == {
+        "offset": ["Not a valid number."],
+        "refresh": ["Not a valid boolean."],
+    }
+    assert received == []
+
+
+def test_schedule_request_rejects_nan_and_inf():
+    for value in ["nan", "inf"]:
+        with pytest.raises(ValidationError) as e:
+            ScheduleRequestSchema().load({"offset": value})
+        assert e.value.messages == {
+            "offset": ["Special numeric values (nan or infinity) are not permitted."]
+        }
+
+
+async def test_run_schedule_sends_offset_as_number(aiohttp_client, db):
+    received: list[tuple[str, dict]] = []
+    scheduled = {"campaign": "mycampaign", "codebase": "foo", "offset": 5.0}
+    client = await _schedule_client(
+        aiohttp_client,
+        db,
+        received,
+        {
+            "/schedule": web.json_response(scheduled),
+            "/schedule-control": web.json_response(scheduled),
+        },
+    )
+
+    resp = await client.post("/run/1/reschedule", data={"offset": "5"})
+    assert resp.status == 200
+    assert await resp.json() == scheduled
+    resp = await client.post("/run/1/schedule-control", data={"offset": "5"})
+    assert resp.status == 200
+    assert await resp.json() == {
+        **scheduled,
+        "queue_position": 3,
+        "queue_wait_time": 60.0,
+    }
+    common = {"run_id": "1", "refresh": False, "requester": "alice@example.com"}
+    assert received == [
+        ("/schedule", {**common, "bucket": "manual", "offset": 5.0}),
+        ("/schedule-control", {**common, "offset": 5.0}),
+    ]
+
+
+async def test_schedule_passes_through_runner_rejection(aiohttp_client, db):
+    received: list[tuple[str, dict]] = []
+    rejection = "Failed to deserialize the JSON body into the target type"
+    client = await _schedule_client(
+        aiohttp_client,
+        db,
+        received,
+        {
+            "/schedule": web.Response(text=rejection, status=422),
+            "/schedule-control": web.json_response(
+                {"reason": "Run not found"}, status=404
+            ),
+        },
+    )
+
+    resp = await client.post("/mycampaign/c/foo/schedule")
+    assert resp.status == 422
+    assert resp.content_type == "text/plain"
+    assert await resp.text() == rejection
+    resp = await client.post("/run/nonexistent/schedule-control")
+    assert resp.status == 404
+    assert await resp.json() == {"reason": "Run not found"}
+
+
+SCHEDULE_PATHS = [
+    "/mycampaign/c/foo/schedule",
+    "/run/r1/reschedule",
+    "/run/r1/schedule-control",
+]
+NAVIGATE = {"Sec-Fetch-Mode": "navigate"}
+
+
+async def test_schedule_form_without_javascript_goes_back(aiohttp_client, db):
+    received: list[tuple[str, dict]] = []
+    scheduled = {"campaign": "mycampaign", "codebase": "foo"}
+    client = await _schedule_client(
+        aiohttp_client,
+        db,
+        received,
+        {
+            "/schedule": web.json_response(scheduled),
+            "/schedule-control": web.json_response(scheduled),
+        },
+    )
+    page = str(client.make_url("/cupboard/c/foo/r1/"))
+    referrers = [
+        page,
+        "https://elsewhere.example/cupboard/c/foo/r1/",
+        str(client.make_url("/")) + "/elsewhere.example/",
+        None,
+    ]
+    locations: dict[str, list[str]] = {}
+    script_answers = {}
+    for path in SCHEDULE_PATHS:
+        for referrer in referrers:
+            headers = dict(NAVIGATE, **({"Referer": referrer} if referrer else {}))
+            resp = await client.post(
+                path, data={"refresh": "1"}, headers=headers, allow_redirects=False
+            )
+            assert resp.status == 303
+            locations.setdefault(path, []).append(resp.headers["Location"])
+        # The page's script posts with fetch mode cors and gets the JSON.
+        resp = await client.post(path, headers={"Sec-Fetch-Mode": "cors"})
+        script_answers[path] = (resp.status, await resp.json())
+    assert script_answers == {
+        "/mycampaign/c/foo/schedule": (200, scheduled),
+        "/run/r1/reschedule": (200, scheduled),
+        "/run/r1/schedule-control": (
+            200,
+            {**scheduled, "queue_position": 3, "queue_wait_time": 60.0},
+        ),
+    }
+    assert locations == {
+        "/mycampaign/c/foo/schedule": ["/cupboard/c/foo/r1/"]
+        + ["/mycampaign/c/foo/"] * 3,
+        "/run/r1/reschedule": ["/cupboard/c/foo/r1/"] + ["/cupboard/run/r1/"] * 3,
+        "/run/r1/schedule-control": ["/cupboard/c/foo/r1/"] + ["/cupboard/run/r1/"] * 3,
+    }
+    assert [(path, body["refresh"]) for path, body in received] == (
+        [("/schedule", True)] * 4
+        + [("/schedule", False)]
+        + [("/schedule", True)] * 4
+        + [("/schedule", False)]
+        + [("/schedule-control", True)] * 4
+        + [("/schedule-control", False)]
+    )
+
+
+async def test_schedule_form_without_javascript_shows_error(aiohttp_client, db):
+    received: list[tuple[str, dict]] = []
+    client = await _schedule_client(
+        aiohttp_client,
+        db,
+        received,
+        {
+            "/schedule": web.Response(text="Unknown codebase <foo>", status=422),
+            "/schedule-control": web.json_response(
+                {"reason": "Run not found"}, status=404
+            ),
+        },
+    )
+    page = str(client.make_url("/cupboard/c/foo/r1/"))
+    pages = {}
+    for path, data in [
+        ("/mycampaign/c/foo/schedule", {}),
+        ("/run/r1/reschedule", {"offset": "x"}),
+        ("/run/r1/schedule-control", {}),
+    ]:
+        resp = await client.post(path, data=data, headers=dict(NAVIGATE, Referer=page))
+        assert resp.content_type == "text/html"
+        section = BeautifulSoup(await resp.text(), "html.parser").find(
+            id="schedule-failed"
+        )
+        assert section is not None
+        message = section.p
+        assert message is not None
+        pages[path] = (
+            resp.status,
+            message.get_text(),
+            [a["href"] for a in section.find_all("a")],
+        )
+    assert pages == {
+        "/mycampaign/c/foo/schedule": (
+            422,
+            "Failed to schedule new run: Unknown codebase <foo>",
+            ["/cupboard/c/foo/r1/"],
+        ),
+        "/run/r1/reschedule": (
+            400,
+            'Failed to schedule new run: {"offset": ["Not a valid number."]}',
+            ["/cupboard/c/foo/r1/"],
+        ),
+        "/run/r1/schedule-control": (
+            404,
+            'Failed to schedule control run: {"reason": "Run not found"}',
+            ["/cupboard/c/foo/r1/"],
+        ),
+    }
+    assert [path for path, body in received] == ["/schedule", "/schedule-control"]
+
+
+async def test_schedule_form_without_javascript_needs_login(aiohttp_client, db):
+    received: list[tuple[str, dict]] = []
+    client = await _schedule_client(
+        aiohttp_client, db, received, {"/schedule": web.json_response({})}, user=False
+    )
+    page = str(client.make_url("/cupboard/c/foo/r1/"))
+    for path in SCHEDULE_PATHS:
+        resp = await client.post(
+            path, headers=dict(NAVIGATE, Referer=page), allow_redirects=False
+        )
+        assert resp.status == 303
+        assert resp.headers["Location"] == str(URL("/login").with_query(url=page))
+    assert received == []
