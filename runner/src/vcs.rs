@@ -146,11 +146,11 @@ impl RunnerVcsManager {
         MetricsCollector::record_vcs_operation_duration(
             &vcs_type.to_string(),
             "get_revision_info",
-            "success",
+            if result.is_ok() { "success" } else { "error" },
             duration,
         );
 
-        Ok(result)
+        result.map_err(Into::into)
     }
 
     /// List repositories for a VCS type
@@ -226,7 +226,7 @@ pub enum VcsError {
 
     /// Network-related error.
     #[error("Network error: {0}")]
-    NetworkError(String),
+    NetworkError(#[from] reqwest_middleware::Error),
 
     /// Operation timed out.
     #[error("Timeout after {0:?}")]
