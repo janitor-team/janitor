@@ -30,6 +30,7 @@ use testcontainers_modules::{
     postgres::Postgres as PostgresImage,
     testcontainers::{runners::AsyncRunner, ContainerAsync, ImageExt},
 };
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::OnceCell;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -211,7 +212,7 @@ async fn build_state(tmp: &TempDir, test_db: &TestDatabase, role: AppRole) -> Ap
     }
 }
 
-/// Only for tests driving the `git` CLI; everything else uses [`call`].
+/// Only for tests that need a real socket, such as the `git` CLI; everything else uses [`call`].
 async fn spawn(app: Router) -> (SocketAddr, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -813,6 +814,64 @@ db_test! {
             resp.headers().get("content-type").unwrap(),
             janitor_service::metrics::CONTENT_TYPE
         );
+    }
+}
+
+/// POST `body` to the `service` of codebase `trunc` with a `Content-Length`
+/// of `length`, close the sending side and read the whole answer.
+async fn post_with_length(addr: SocketAddr, service: &str, length: usize, body: &str) {
+    let mut sock = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let request = format!(
+        "POST /trunc/{service} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\
+         Content-Type: application/x-{service}-request\r\n\
+         Content-Length: {length}\r\n\r\n{body}"
+    );
+    sock.write_all(request.as_bytes()).await.unwrap();
+    sock.shutdown().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(60), sock.read_to_end(&mut Vec::new()))
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+/// The `git_incomplete_request_bodies_total` lines of `/metrics`, sorted.
+async fn incomplete_request_body_counts(app: &Router) -> Vec<String> {
+    let mut lines: Vec<String> = body_text(get(app, "/metrics").await)
+        .await
+        .lines()
+        .filter(|line| line.starts_with("git_incomplete_request_bodies_total{"))
+        .map(str::to_owned)
+        .collect();
+    lines.sort();
+    lines
+}
+
+db_test! {
+    async fn test_admin_counts_incomplete_request_bodies(test_db: TestDatabase) {
+        janitor_git_store::web_utils::install_metrics();
+        seed_codebase(test_db.pool(), "trunc").await;
+        let tmp = TempDir::new().unwrap();
+        let state = build_state(&tmp, &test_db, AppRole::Admin).await;
+        let app = web::create_admin_app(state, 0);
+        let (addr, handle) = spawn(app.clone()).await;
+
+        // A body that arrives in full is not counted, whatever git makes of it.
+        post_with_length(addr, "git-receive-pack", 4, "0000").await;
+        assert_eq!(incomplete_request_body_counts(&app).await, Vec::<String>::new());
+
+        // A pkt-line header promising 0x78 bytes, then the client goes away.
+        for service in ["git-receive-pack", "git-upload-pack"] {
+            post_with_length(addr, service, 4096, "0078").await;
+        }
+        assert_eq!(
+            incomplete_request_body_counts(&app).await,
+            vec![
+                r#"git_incomplete_request_bodies_total{service="git-receive-pack"} 1"#,
+                r#"git_incomplete_request_bodies_total{service="git-upload-pack"} 1"#,
+            ]
+        );
+
+        handle.abort();
     }
 }
 
