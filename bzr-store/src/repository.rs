@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use breezyshim::branch::Branch;
 use breezyshim::repository::Repository;
 use breezyshim::revisionid::RevisionId;
-use janitor_types::CodebaseName;
+use janitor_types::{CodebaseName, Role};
 use serde::{Deserialize, Serialize};
 use tokio::fs;
 use tracing::{debug, info, warn};
@@ -37,13 +37,13 @@ pub struct RepositoryPath {
     /// Optional campaign name (transport sub-path).
     pub campaign: Option<String>,
     /// Optional role name (transport sub-path below campaign).
-    pub role: Option<String>,
+    pub role: Option<Role>,
 }
 
 impl RepositoryPath {
     /// Create a new repository path for a codebase, with optional
     /// campaign/role.
-    pub fn new(codebase: CodebaseName, campaign: Option<String>, role: Option<String>) -> Self {
+    pub fn new(codebase: CodebaseName, campaign: Option<String>, role: Option<Role>) -> Self {
         Self {
             codebase,
             campaign,
@@ -204,7 +204,10 @@ impl BreezyRepositoryManager {
 
 fn branch_path(base_path: &Path, path: &RepositoryPath) -> Result<PathBuf> {
     let mut p = base_path.join(&path.codebase);
-    for component in [&path.campaign, &path.role].into_iter().flatten() {
+    for component in [path.campaign.as_deref(), path.role.as_deref()]
+        .into_iter()
+        .flatten()
+    {
         if component.is_empty() || component == "." || component == ".." || component.contains('/')
         {
             return Err(BzrError::invalid_request(format!(
@@ -454,7 +457,7 @@ mod tests {
         let p = RepositoryPath::new(
             CodebaseName::new("foo").unwrap(),
             Some("c".into()),
-            Some("r".into()),
+            Some(Role::new("r").unwrap()),
         );
         assert_eq!(p.relative_path(), "foo/c/r");
     }
@@ -464,7 +467,7 @@ mod tests {
         let p = RepositoryPath::new(
             CodebaseName::new("foo").unwrap(),
             Some("c".into()),
-            Some("r".into()),
+            Some(Role::new("r").unwrap()),
         );
         assert_eq!(
             branch_path(Path::new("/base"), &p).unwrap(),
