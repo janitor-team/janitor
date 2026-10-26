@@ -327,11 +327,21 @@ mod tests {
             "pristine-lfs",
             "patch-queue",
             "upstream",
+            "a",
         ] {
             assert_eq!(Role::new(role).unwrap().as_str(), role);
         }
-        for role in ["", ".", "..", "a/b", "a\\b", "a%b", "Main", "-x", "1abc"] {
-            assert!(Role::new(role).is_err(), "{:?}", role);
+        for role in [
+            "", ".", "..", "a/b", "a\\b", "a%b", "Main", "-x", "1abc", "-main", "main1", "a_b",
+            "a.b", "../x", "a b",
+        ] {
+            assert_eq!(
+                Role::new(role),
+                Err(InvalidIdentifier {
+                    kind: "role",
+                    value: role.to_string()
+                })
+            );
         }
     }
 
