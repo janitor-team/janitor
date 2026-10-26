@@ -907,15 +907,15 @@ fn is_linkable_url(url: &url::Url) -> bool {
 }
 
 /// `POST /codebases` -- bulk upsert codebases. Returns 200 with an
-/// empty object on success, 400 for a `web_url` the site cannot link to, or
-/// 409 for a branch that another codebase already has.
+/// empty object on success, 400 with a reason for an invalid entry, or 409
+/// for a branch that another codebase already has.
 #[utoipa::path(
     post,
     path = "/codebases",
     request_body = Vec<CodebaseUpload>,
     responses(
         (status = 200, description = "Codebases were stored", body = EmptyResponse),
-        (status = 400, description = "A `web_url` the site cannot link to, or a codebase with no name and no URL", body = ReasonResponse),
+        (status = 400, description = "Invalid codebase entry", body = ReasonResponse),
         (status = 409, description = "Another codebase has the same branch URL and subpath", body = ReasonResponse),
         (status = 500, description = "Database error", body = ErrorResponse),
     )
@@ -948,6 +948,7 @@ async fn update_codebases(
 
     match state.database.upload_codebases(&codebases).await {
         Ok(()) => Json(EmptyResponse {}).into_response(),
+        Err(UploadCodebasesError::Invalid(r)) => reason(StatusCode::BAD_REQUEST, r),
         Err(e @ UploadCodebasesError::DuplicateBranch(_)) => {
             reason(StatusCode::CONFLICT, e.to_string())
         }
