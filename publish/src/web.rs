@@ -11,7 +11,7 @@ use janitor_types::api::publish::{
     AutopublishResponse, EmptyResponse, ErrorResponse, NotFoundResponse, PublishNothingResponse,
     PublishRequestMode, PublishStartedResponse, SuccessWithUrlResponse,
 };
-use janitor_types::{Campaign, ChangeSetId, CodebaseName, PublishId, RunId};
+use janitor_types::{Campaign, ChangeSetId, CodebaseName, PublishId, Role, RunId};
 use log::error;
 use sequoia_openpgp::armor;
 use sqlx::PgPool;
@@ -1411,7 +1411,7 @@ struct PublishForm {
 #[derive(serde::Deserialize, Default, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 struct PublishQuery {
-    role: Option<String>,
+    role: Option<Role>,
 }
 
 /// `POST /{campaign}/{codebase}/publish`: operator-initiated publish of
@@ -1498,7 +1498,7 @@ async fn publish(
     // Role selection: one specific role via ?role=..., or all of
     // the run's result branches.
     let roles: Vec<String> = if let Some(r) = query.role {
-        vec![r]
+        vec![r.into_string()]
     } else {
         run.result_branches
             .as_ref()
