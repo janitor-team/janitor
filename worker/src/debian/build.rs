@@ -29,6 +29,7 @@ fn build_failure(e: IterateBuildError) -> WorkerFailure {
         ),
         IterateBuildError::Persistent(phase, e) => {
             WorkerFailure::new(e.kind().to_string(), e.to_string(), phase_stage(phase))
+                .with_details(e.json())
         }
         IterateBuildError::MissingPhase => {
             WorkerFailure::new("missing-phase", "Missing phase", Vec::<String>::new())
@@ -49,6 +50,22 @@ fn build_failure(e: IterateBuildError) -> WorkerFailure {
         } => WorkerFailure::new(
             "unidentified",
             format!("Unidentified error: {}", lines.join("\n")),
+            phase.map(phase_stage).unwrap_or_default(),
+        ),
+    }
+}
+
+/// Failures of `build_once`, which runs no fixers.
+fn build_once_failure(e: BuildOnceError) -> WorkerFailure {
+    match e {
+        BuildOnceError::Detailed { phase, error, .. } => {
+            build_failure(IterateBuildError::Persistent(phase.unwrap(), error))
+        }
+        BuildOnceError::Unidentified {
+            phase, description, ..
+        } => WorkerFailure::new(
+            "unidentified",
+            description,
             phase.map(phase_stage).unwrap_or_default(),
         ),
     }
@@ -116,7 +133,7 @@ pub(crate) fn build(
                 })?;
         }
 
-        let result: Result<BuildOnceResult, IterateBuildError> = if let Some(suffix) =
+        let result: Result<BuildOnceResult, WorkerFailure> = if let Some(suffix) =
             config.build_suffix.as_ref()
         {
             let packaging_context = ognibuild::debian::context::DebianPackagingContext::new(
@@ -154,6 +171,7 @@ pub(crate) fn build(
                     .map(|m| m.iter().map(|r| r.as_str()).collect::<Vec<_>>()),
                 update_changelog == crate::debian::DebUpdateChangelog::Leave,
             )
+            .map_err(build_failure)
         } else {
             ognibuild::debian::build::build_once(
                 local_tree,
@@ -170,31 +188,10 @@ pub(crate) fn build(
                     .map(|m| m.iter().map(|r| r.as_str()).collect::<Vec<_>>())
                     .as_ref(),
             )
-            .map_err(|e| match e {
-                BuildOnceError::Detailed {
-                    stage: _,
-                    phase,
-                    retcode: _,
-                    command: _,
-                    error,
-                    description: _,
-                } => IterateBuildError::Persistent(phase.unwrap(), error),
-                BuildOnceError::Unidentified {
-                    stage: _,
-                    phase,
-                    retcode,
-                    command: _,
-                    description: _,
-                } => IterateBuildError::Unidentified {
-                    retcode,
-                    lines: Vec::new(),
-                    secondary: None,
-                    phase,
-                },
-            })
+            .map_err(build_once_failure)
         };
 
-        let build_result = result.map_err(build_failure)?;
+        let build_result = result?;
         log::info!("Built {:?}.", build_result.changes_names);
 
         let lintian_result = crate::debian::lintian::run_lintian(
@@ -237,10 +234,48 @@ pub struct DebianBuildResult {
 mod tests {
     use super::*;
     use buildlog_consultant::problems::debian::UnsatisfiedAptDependencies;
+    use buildlog_consultant::Problem;
 
     fn failure(e: IterateBuildError) -> (String, String, Vec<String>) {
         let f = build_failure(e);
         (f.code, f.description, f.stage)
+    }
+
+    #[test]
+    fn test_build_once_failure() {
+        let missing = || {
+            Box::new(UnsatisfiedAptDependencies {
+                relations: "no-such-package".to_string(),
+            })
+        };
+        assert_eq!(
+            build_once_failure(BuildOnceError::Detailed {
+                stage: Some("build".to_string()),
+                phase: Some(Phase::Build),
+                retcode: 1,
+                command: vec!["sbuild".to_string()],
+                error: missing(),
+                description: "unsatisfied apt dependencies: no-such-package".to_string(),
+            }),
+            WorkerFailure::new(
+                "unsatisfied-apt-dependencies",
+                "unsatisfied apt dependencies: no-such-package",
+                ["build"],
+            )
+            .with_details(missing().json())
+        );
+        for (phase, stage) in [(Some(Phase::Build), vec!["build"]), (None, vec![])] {
+            assert_eq!(
+                build_once_failure(BuildOnceError::Unidentified {
+                    stage: None,
+                    phase,
+                    retcode: 2,
+                    command: vec!["sbuild".to_string()],
+                    description: "Build failed with exit code 2".to_string(),
+                }),
+                WorkerFailure::new("unidentified", "Build failed with exit code 2", stage)
+            );
+        }
     }
 
     #[test]
