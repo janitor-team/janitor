@@ -28,7 +28,7 @@ check:: check-format
 check-format:: check-ruff-format
 
 check-ruff-format:
-	ruff format --check py tests
+	ruff format --check py tests container-tests
 
 check-format:: check-cargo-format
 
@@ -36,7 +36,7 @@ check-cargo-format:
 	cargo fmt --check --all
 
 ruff:
-	ruff check py tests
+	ruff check py tests container-tests
 
 fix:: ruff-fix
 
@@ -51,7 +51,7 @@ ruff-fix:
 	ruff check --fix .
 
 reformat-ruff:
-	ruff format py tests
+	ruff format py tests container-tests
 
 reformat:: reformat-ruff
 
