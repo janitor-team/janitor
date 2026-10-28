@@ -231,7 +231,8 @@ pub struct PublishStartedResponse {
     pub run_id: RunId,
     /// Mode that was requested, if any.
     pub mode: Option<PublishRequestMode>,
-    /// Publish id for each branch role.
+    /// Publish id for each branch role being published. Roles whose
+    /// mode is skip or build-only have no entry.
     pub publish_ids: BTreeMap<String, PublishId>,
 }
 

@@ -12,9 +12,12 @@ use janitor_publish::web::{
     BlockerSuccessDetails, ReviewSummary,
 };
 use janitor_publish::{AppState, PublishWorker};
-use janitor_types::api::publish::{ErrorResponse, NotFoundResponse, SuccessWithUrlResponse};
+use janitor_types::api::publish::{
+    ErrorResponse, NotFoundResponse, PublishNothingResponse, PublishStartedResponse,
+    SuccessWithUrlResponse,
+};
 use janitor_types::publish::MergeProposalStatus;
-use janitor_types::{Campaign, ChangeSetId, CodebaseName};
+use janitor_types::{Campaign, ChangeSetId, CodebaseName, RunId};
 use serde::de::DeserializeOwned;
 use sqlx::PgPool;
 use tower::ServiceExt;
@@ -316,6 +319,88 @@ test_with_database! {
             .unwrap();
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+}
+
+/// Give run-1 one result branch per role, publish it with a policy that
+/// sets each role's mode, and return the status and body of the
+/// `POST /lintian-fixes/cb-1/publish` response.
+async fn publish_with_policy(pool: &PgPool, modes: &[(&str, &str)]) -> (StatusCode, Vec<u8>) {
+    seed_codebase_and_run(pool, "cb-1", "lintian-fixes").await;
+    let (roles, modes): (Vec<&str>, Vec<&str>) = modes.iter().copied().unzip();
+    sqlx::query(
+        "INSERT INTO new_result_branch (run_id, role, remote_name)
+         SELECT 'run-1', role, role FROM unnest($1::text[]) AS role",
+    )
+    .bind(&roles)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO named_publish_policy (name, per_branch_policy)
+         SELECT 'policy', array_agg(
+             ROW(role, mode::publish_mode, NULL::int)::branch_publish_policy)
+         FROM unnest($1::text[], $2::text[]) AS p(role, mode)",
+    )
+    .bind(&roles)
+    .bind(&modes)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO candidate (campaign, value, command, publish_policy, codebase)
+         VALUES ('lintian-fixes', 100, 'noop', 'policy', 'cb-1')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let app = build_app(pool.clone()).await;
+    let req = Request::builder()
+        .method("POST")
+        .uri("/lintian-fixes/cb-1/publish")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from(""))
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, bytes.to_vec())
+}
+
+test_with_database! {
+    schema = Core;
+    async fn publish_endpoint_only_returns_ids_for_published_roles(test_db: TestDatabase) {
+        let (status, bytes) = publish_with_policy(
+            test_db.pool(),
+            &[("main", "propose"), ("extra", "skip"), ("build", "build-only")],
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+
+        let body: PublishStartedResponse = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body.run_id, RunId::new("run-1").unwrap());
+        assert!(body.mode.is_none());
+        let roles: Vec<&str> = body.publish_ids.keys().map(String::as_str).collect();
+        assert_eq!(roles, ["main"]);
+        let id = body.publish_ids["main"].as_str();
+        assert!(uuid::Uuid::parse_str(id).is_ok(), "not a UUID: {:?}", id);
+    }
+}
+
+test_with_database! {
+    schema = Core;
+    async fn publish_endpoint_has_nothing_to_do_when_every_role_is_skipped(test_db: TestDatabase) {
+        let (status, bytes) =
+            publish_with_policy(test_db.pool(), &[("main", "skip"), ("extra", "build-only")]).await;
+        assert_eq!(status, StatusCode::OK);
+
+        let body: PublishNothingResponse = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body.run_id, RunId::new("run-1").unwrap());
+        assert_eq!(body.code, "done");
+        assert_eq!(body.description, "Nothing to do");
     }
 }
 

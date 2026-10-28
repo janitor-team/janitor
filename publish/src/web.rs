@@ -1417,8 +1417,8 @@ struct PublishQuery {
 /// `POST /{campaign}/{codebase}/publish`: operator-initiated publish of
 /// the latest effective run. Loads the last effective run, resolves a
 /// mode per role from either the `mode` form field or the configured
-/// publish policy, and spawns one `publish_and_store` call per role in
-/// the background.
+/// publish policy, and spawns, in the background, one `publish_and_store`
+/// call per role whose mode is not skip or build-only.
 ///
 /// Returns 400 if there's no effective run, 200 + `{run_id, code,
 /// description}` if nothing ends up being published, or 202 +
@@ -1510,8 +1510,7 @@ async fn publish(
     // to every role, or the per-role policy mode with MODE_SKIP as
     // the fallback. The form mode is already typed; policy modes come
     // out of the database as strings. None means skip/build-only (or
-    // an unparsable policy entry): the role gets a publish_id but no
-    // work.
+    // an unparsable policy entry).
     let branches: Vec<(String, Option<crate::Mode>)> = if let Some(m) = form.mode {
         let mode: crate::Mode = m.into();
         roles.into_iter().map(|r| (r, Some(mode))).collect()
@@ -1538,16 +1537,14 @@ async fn publish(
     };
 
     // Spawn one publish_and_store per active (role, mode) pair.
-    // Skip/build-only roles get recorded in publish_ids without
-    // queuing any work.
     let mut publish_ids: BTreeMap<String, PublishId> = BTreeMap::new();
     for (role, mode) in branches {
-        let publish_id = crate::new_publish_id();
-        publish_ids.insert(role.clone(), publish_id.clone());
-
         let Some(mode) = mode else { continue };
 
         log::info!(".. publishing for role {}: {}", role, mode);
+
+        let publish_id = crate::new_publish_id();
+        publish_ids.insert(role.clone(), publish_id.clone());
 
         let state = state.clone();
         let run = run.clone();
