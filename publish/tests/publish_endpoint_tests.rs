@@ -787,14 +787,19 @@ test_with_database! {
     }
 }
 
-async fn get_json(app: axum::Router, uri: &str) -> (StatusCode, serde_json::Value) {
+async fn get_typed<T: DeserializeOwned>(app: &axum::Router, uri: &str) -> (StatusCode, T) {
     let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
-    let resp = app.oneshot(req).await.unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
         .await
         .unwrap();
     (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+#[deprecated(note = "use get_typed")]
+async fn get_json(app: axum::Router, uri: &str) -> (StatusCode, serde_json::Value) {
+    get_typed(&app, uri).await
 }
 
 async fn get_absorbed(app: axum::Router, query: &str) -> (StatusCode, serde_json::Value) {
@@ -803,7 +808,7 @@ async fn get_absorbed(app: axum::Router, query: &str) -> (StatusCode, serde_json
     } else {
         format!("/absorbed?{}", query)
     };
-    get_json(app, &uri).await
+    get_typed(&app, &uri).await
 }
 
 /// Seed the full `merge_proposal + run(codebase, campaign)` fixture
@@ -1081,6 +1086,78 @@ test_with_database! {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["publishes"].as_array().unwrap().len(), 1);
         assert_eq!(body["publishes"][0]["id"], "p-late");
+    }
+}
+
+/// The branch URLs of a `GET /publish/{id}` response or of one
+/// `GET /publish` entry.
+#[derive(Debug, PartialEq, serde::Deserialize)]
+struct PublishBranchUrls {
+    id: String,
+    codebase_web_url: Option<String>,
+    target_branch_web_url: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct PublishBranchUrlsList {
+    publishes: Vec<PublishBranchUrls>,
+}
+
+test_with_database! {
+    schema = Core;
+    async fn publish_details_and_list_return_the_target_branch_web_url(test_db: TestDatabase) {
+        use chrono::{TimeZone, Utc};
+        let early = Utc.with_ymd_and_hms(2026, 1, 10, 12, 0, 0).unwrap();
+        let late = Utc.with_ymd_and_hms(2026, 2, 10, 12, 0, 0).unwrap();
+        seed_publish(test_db.pool(), "p-push", "alpha", None, "push",
+                     "success", "pushed", Some("rev-1"), early).await;
+        seed_publish(test_db.pool(), "p-failed", "alpha", None, "push",
+                     "publish-failed", "retry", Some("rev-2"), late).await;
+        sqlx::query(
+            "UPDATE publish SET target_branch_url = 'https://example.invalid/alpha',
+                target_branch_web_url = 'https://browse.invalid/alpha/tree/fix'
+             WHERE id = 'p-push'",
+        )
+        .execute(test_db.pool())
+        .await
+        .unwrap();
+
+        let app = build_app(test_db.pool().clone()).await;
+
+        let (status, details) = get_typed::<PublishBranchUrls>(&app, "/publish/p-push").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            details,
+            PublishBranchUrls {
+                id: "p-push".to_string(),
+                codebase_web_url: Some("https://browse.invalid/alpha".to_string()),
+                target_branch_web_url: Some("https://browse.invalid/alpha/tree/fix".to_string()),
+            }
+        );
+
+        let (status, details) = get_typed::<PublishBranchUrls>(&app, "/publish/p-failed").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(details.target_branch_web_url, None);
+
+        let (status, list) = get_typed::<PublishBranchUrlsList>(&app, "/publish").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            list.publishes,
+            [
+                PublishBranchUrls {
+                    id: "p-failed".to_string(),
+                    codebase_web_url: Some("https://browse.invalid/alpha".to_string()),
+                    target_branch_web_url: None,
+                },
+                PublishBranchUrls {
+                    id: "p-push".to_string(),
+                    codebase_web_url: Some("https://browse.invalid/alpha".to_string()),
+                    target_branch_web_url: Some(
+                        "https://browse.invalid/alpha/tree/fix".to_string()
+                    ),
+                },
+            ]
+        );
     }
 }
 

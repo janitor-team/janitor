@@ -1217,6 +1217,8 @@ pub struct PublishDetails {
     /// browsable VCS URL without a second query.
     codebase_web_url: Option<String>,
     target_branch_url: Option<String>,
+    /// Browsable URL of the branch that was pushed to or proposed against.
+    target_branch_web_url: Option<String>,
     branch_name: Option<String>,
     main_branch_revision: Option<String>,
     revision: Option<String>,
@@ -1233,9 +1235,10 @@ pub struct PublishListEntry {
     timestamp: Option<chrono::DateTime<chrono::Utc>>,
     codebase: Option<CodebaseName>,
     /// `codebase.web_url` for the codebase the publish was attempted
-    /// against; used by the cupboard history view to link to a
-    /// browsable VCS URL.
+    /// against.
     codebase_web_url: Option<String>,
+    /// Browsable URL of the branch that was pushed to or proposed against.
+    target_branch_web_url: Option<String>,
     branch_name: Option<String>,
     mode: String,
     merge_proposal_url: Option<String>,
@@ -1287,6 +1290,7 @@ async fn list_publishes(
             (publish.timestamp AT TIME ZONE 'UTC') AS timestamp, \
             publish.codebase AS codebase, \
             codebase.web_url AS codebase_web_url, \
+            publish.target_branch_web_url AS target_branch_web_url, \
             publish.branch_name AS branch_name, \
             publish.mode::text AS mode, \
             publish.merge_proposal_url AS merge_proposal_url, \
@@ -1364,6 +1368,7 @@ SELECT
   mode::text AS mode,
   merge_proposal_url,
   target_branch_url,
+  target_branch_web_url,
   result_code,
   description
 FROM publish
