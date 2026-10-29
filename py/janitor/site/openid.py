@@ -17,6 +17,8 @@
 """OpenID support."""
 
 import asyncio
+import contextlib
+import json
 import logging
 import os
 import uuid
@@ -24,10 +26,43 @@ from typing import Optional
 
 import aiohttp
 from aiohttp import web
+from aiohttp_openmetrics import Gauge
+from marshmallow import EXCLUDE, Schema, ValidationError, fields
 from yarl import URL
+
+from . import create_background_task
 
 # Seconds a user has to log in at the provider before the state cookie is gone.
 LOGIN_STATE_MAX_AGE = 10 * 60
+
+# Module level, so every site app in the process shares it: with more than one
+# app, it shows what the last app to change it set.
+openid_discovery_pending = Gauge(
+    "openid_discovery_pending", "Whether the OpenID discovery has yet to succeed"
+)
+
+
+class OpenIDConfigurationSchema(Schema):
+    """The parts of the provider's OpenID configuration that login uses."""
+
+    class Meta:
+        """Ignore the many fields a provider sends that login does not read."""
+
+        unknown = EXCLUDE
+
+    authorization_endpoint = fields.String(required=True)
+    token_endpoint = fields.String(required=True)
+    userinfo_endpoint = fields.String(required=True)
+
+
+def _require_openid_config(request):
+    """Return the provider's configuration, or raise if login cannot work now."""
+    config = request.app["openid_config"]
+    if config is None:
+        raise web.HTTPNotFound(text="login is disabled on this instance")
+    if not config:
+        raise web.HTTPServiceUnavailable(text="openid discovery pending")
+    return config
 
 
 @web.middleware
@@ -72,9 +107,8 @@ async def handle_oauth_callback(request):
     state_code = request.query.get("state")
     if not state_code or request.cookies.get("state") != state_code:
         return web.Response(status=400, text="state variable mismatch")
-    if not request.app["openid_config"]:
-        raise web.HTTPNotFound(text="login disabled")
-    token_url = URL(request.app["openid_config"]["token_endpoint"])
+    openid_config = _require_openid_config(request)
+    token_url = URL(openid_config["token_endpoint"])
     redirect_uri = (request.app["external_url"] or request.url).join(
         request.app.router["oauth2-callback"].url_for()
     )
@@ -107,7 +141,7 @@ async def handle_oauth_callback(request):
     back_url = await _site_path(request, request.cookies.get("back_url", "/")) or "/"
 
     async with request.app["http_client_session"].get(
-        request.app["openid_config"]["userinfo_endpoint"],
+        openid_config["userinfo_endpoint"],
         headers={"Authorization": f"Bearer {access_token}"},
         raise_for_status=True,
     ) as resp:
@@ -138,24 +172,57 @@ INSERT INTO site_session (id, userinfo) VALUES ($1, $2)
 
 
 async def discover_openid_config(app, oauth2_provider_base_url):
+    """Fill in app["openid_config"] from the provider, and return whether it worked."""
     url = URL(oauth2_provider_base_url) / ".well-known" / "openid-configuration"
     try:
         async with app["http_client_session"].get(url) as resp:
             if resp.status != 200:
-                # TODO(jelmer): Fail? Set flag?
                 logging.warning(
                     "Unable to find openid configuration (%s): %s",
                     resp.status,
                     await resp.read(),
                 )
-                return
-            app["openid_config"] = await resp.json()
+                return False
+            try:
+                body = await resp.json()
+            except (
+                aiohttp.ContentTypeError,
+                json.JSONDecodeError,
+                UnicodeDecodeError,
+            ):
+                logging.warning(
+                    "Invalid openid configuration at %s", url, exc_info=True
+                )
+                return False
     except (aiohttp.ClientError, asyncio.TimeoutError):
-        # Unlike a non-200 response, a connection failure raises instead
-        # of returning - uncaught, it would abort the whole site's startup.
         logging.warning(
             "Unable to reach openid configuration at %s", url, exc_info=True
         )
+        return False
+    try:
+        config = OpenIDConfigurationSchema().load(body)
+    except ValidationError as e:
+        logging.warning("Invalid openid configuration at %s: %s", url, e.messages)
+        return False
+    app["openid_config"].update(config)
+    openid_discovery_pending.set(0)
+    app["openid_ready"].set()
+    return True
+
+
+def openid_retry_delays():
+    """Seconds to wait between discovery attempts: 1, doubling up to 5 minutes."""
+    delay = 1
+    while True:
+        yield delay
+        delay = min(delay * 2, 5 * 60)
+
+
+async def retry_openid_discovery(app, oauth2_provider_base_url, delays):
+    for delay in delays:
+        if await discover_openid_config(app, oauth2_provider_base_url):
+            return
+        await asyncio.sleep(delay)
 
 
 async def handle_logout(request):
@@ -171,9 +238,9 @@ async def handle_logout(request):
 async def handle_login(request):
     state = str(uuid.uuid4())
     callback_path = request.app.router["oauth2-callback"].url_for()
-    if not request.app["openid_config"]:
-        raise web.HTTPNotFound(text="login is disabled on this instance")
-    location = URL(request.app["openid_config"]["authorization_endpoint"]).with_query(
+    location = URL(
+        _require_openid_config(request)["authorization_endpoint"]
+    ).with_query(
         {
             "client_id": request.app["config"].oauth2_provider.client_id
             or os.environ["OAUTH2_CLIENT_ID"],
@@ -207,8 +274,29 @@ def setup_openid(app, oauth2_provider_base_url: Optional[str]):
     app.router.add_get("/login", handle_login, name="login")
     app.router.add_post("/logout", handle_logout, name="logout")
     app.router.add_get("/oauth/callback", handle_oauth_callback, name="oauth2-callback")
+    # None when login is disabled, empty until discovery works.
     app["openid_config"] = None
-    if oauth2_provider_base_url:
-        app.on_startup.append(
-            lambda app: discover_openid_config(app, oauth2_provider_base_url)
+    # Set once login works, or right away when login is disabled.
+    app["openid_ready"] = asyncio.Event()
+    if not oauth2_provider_base_url:
+        openid_discovery_pending.set(0)
+        app["openid_ready"].set()
+        return
+    # Filled in place, since the app is frozen once it has started.
+    app["openid_config"] = {}
+
+    async def openid_discovery(app):
+        openid_discovery_pending.set(1)
+        task = create_background_task(
+            retry_openid_discovery(
+                app, oauth2_provider_base_url, openid_retry_delays()
+            ),
+            "openid discovery",
         )
+        yield
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        openid_discovery_pending.set(0)
+
+    app.cleanup_ctx.append(openid_discovery)

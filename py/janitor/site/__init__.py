@@ -14,6 +14,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+import asyncio
 import html
 import logging
 from typing import Optional
@@ -67,6 +68,24 @@ TRANSIENT_ERROR_RESULT_CODES = [
     "run-disappeared",
     "branch-temporarily-unavailable",
 ]
+
+
+def create_background_task(fn, title):
+    loop = asyncio.get_running_loop()
+    task = loop.create_task(fn)
+
+    def log_result(future):
+        try:
+            future.result()
+        except asyncio.CancelledError:
+            logging.debug("%s cancelled", title)
+        except BaseException:
+            logging.exception("%s failed", title)
+        else:
+            logging.debug("%s succeeded", title)
+
+    task.add_done_callback(log_result)
+    return task
 
 
 def json_chart_data(max_age=None):
