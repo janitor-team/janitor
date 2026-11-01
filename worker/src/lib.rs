@@ -9,6 +9,7 @@ use reqwest::header::{HeaderMap, HeaderValue};
 use std::collections::HashMap;
 
 use dns_lookup::{getaddrinfo, LookupErrorKind};
+use tokio_util::sync::CancellationToken;
 
 use janitor_service::metrics::push_to_gateway;
 use janitor_types::api::worker::{Metadata, TargetDetails, WorkerFailure};
@@ -37,6 +38,7 @@ pub struct AppState {
     pub output_directory: Option<std::path::PathBuf>,
     pub assignment: Option<janitor_types::api::worker::Assignment>,
     pub metadata: Option<Metadata>,
+    pub kill: Option<CancellationToken>,
 }
 
 pub fn is_gce_instance() -> std::io::Result<bool> {
@@ -172,6 +174,21 @@ pub(crate) fn detailed_codemod_failure(
     failure
 }
 
+fn killed_failure(stage: Vec<String>) -> WorkerFailure {
+    WorkerFailure::new("killed", "Run was manually terminated", stage).with_transient(false)
+}
+
+/// Send SIGTERM to the worker's process group, which holds the codemod or build.
+fn terminate_process_group() -> nix::Result<()> {
+    use nix::sys::signal::{killpg, sigaction, SaFlags, SigAction, SigHandler, SigSet, Signal};
+    let ignore = SigAction::new(SigHandler::SigIgn, SaFlags::empty(), SigSet::empty());
+    // SAFETY: SIG_IGN installs no handler, and the old action is put back unchanged.
+    let previous = unsafe { sigaction(Signal::SIGTERM, &ignore) }?;
+    let result = killpg(nix::unistd::Pid::from_raw(0), Signal::SIGTERM);
+    unsafe { sigaction(Signal::SIGTERM, &previous) }?;
+    result
+}
+
 pub fn convert_codemod_script_failed(i: i32, command: &str) -> WorkerFailure {
     match i {
         127 => WorkerFailure::new(
@@ -255,6 +272,7 @@ pub fn run_worker(
     additional_colocated_branches: Option<HashMap<String, String>>,
     skip_setup_validation: Option<bool>,
     default_empty: Option<bool>,
+    kill: &CancellationToken,
 ) -> Result<(), WorkerFailure> {
     let force_build = force_build.unwrap_or(false);
     let tee = tee.unwrap_or(false);
@@ -729,6 +747,10 @@ pub fn run_worker(
         metadata.add_remote("origin".to_string(), main_branch.get_user_url());
     }
 
+    if kill.is_cancelled() {
+        return Err(killed_failure(vec!["codemod".to_owned()]));
+    }
+
     let r = build_target.make_changes(
         ws.local_tree(),
         subpath,
@@ -876,6 +898,9 @@ pub fn run_worker(
     };
 
     let target_details = if should_build {
+        if kill.is_cancelled() {
+            return Err(killed_failure(vec!["build".to_owned()]));
+        }
         build_target.build(ws.local_tree(), subpath, output_directory, build_config)?
     } else {
         serde_json::Value::Null
@@ -1001,7 +1026,13 @@ pub async fn process_single_item(
         .get_assignment(my_url, node_name, jenkins_build_url, codebase, campaign)
         .await?;
 
-    state.write().unwrap().assignment = Some(assignment.clone());
+    let kill = CancellationToken::new();
+    {
+        let mut state = state.write().unwrap();
+        state.assignment = Some(assignment.clone());
+        // Only a worker that leads its process group can signal it without hitting its parent.
+        state.kill = (nix::unistd::getpgrp() == nix::unistd::getpid()).then(|| kill.clone());
+    }
 
     log::debug!("Got back assignment: {:?}", &assignment);
 
@@ -1052,7 +1083,8 @@ pub async fn process_single_item(
 
     let output_directory_ = output_directory.path().to_path_buf();
 
-    let metadata = match tokio::task::spawn_blocking(move || {
+    let kill_ = kill.clone();
+    let mut job = tokio::task::spawn_blocking(move || {
         let mut metadata = Metadata {
             queue_id: Some(assignment.queue_id),
             start_time: Some(start_time),
@@ -1099,7 +1131,15 @@ pub async fn process_single_item(
             }),
             Some(assignment_.skip_setup_validation),
             Some(assignment_.branch.default_empty),
-        );
+            &kill_,
+        )
+        .map_err(|e| {
+            if kill_.is_cancelled() {
+                killed_failure(e.stage)
+            } else {
+                e
+            }
+        });
 
         match result {
             Ok(_) => {
@@ -1129,9 +1169,18 @@ pub async fn process_single_item(
         log::info!("Elapsed time: {}", finish_time - start_time);
 
         metadata
-    })
-    .await
-    {
+    });
+
+    let metadata = match tokio::select! {
+        result = &mut job => result,
+        _ = kill.cancelled() => {
+            log::info!("Kill requested, sending SIGTERM to the run's processes");
+            if let Err(e) = terminate_process_group() {
+                log::error!("Unable to signal the run's processes: {}", e);
+            }
+            job.await
+        }
+    } {
         Ok(metadata) => metadata,
         Err(e) => {
             // The build task panicked. Report the run as a worker failure;
@@ -1259,6 +1308,159 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::str::FromStr;
     use test_log::test;
+
+    #[tokio::test]
+    async fn test_kill_stops_the_codemod() {
+        use axum::{body::Body, extract::Multipart, http::Request, routing::post, Json, Router};
+        use std::os::unix::process::CommandExt;
+        use tower::ServiceExt;
+
+        // `/kill` signals the worker's whole process group, so run this test
+        // alone, in a new process group, where the signal cannot reach the
+        // children of other tests.
+        const ALONE: &str = "JANITOR_WORKER_KILL_TEST_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::test_kill_stops_the_codemod",
+                    "--test-threads=1",
+                ])
+                .env(ALONE, "1")
+                .process_group(0)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        assert_eq!(nix::unistd::getpgrp(), nix::unistd::getpid());
+
+        let dir = tempfile::tempdir().unwrap();
+        let started = dir.path().join("started");
+        nix::unistd::mkfifo(&started, nix::sys::stat::Mode::S_IRWXU).unwrap();
+        let assignment = Assignment {
+            id: RunId::new("test-run").unwrap(),
+            queue_id: 1,
+            campaign: Campaign::new("mycampaign").unwrap(),
+            codebase: CodebaseName::new("mycodebase").unwrap(),
+            force_build: false,
+            branch: janitor_types::api::worker::Branch {
+                cached_url: None,
+                vcs_type: VcsType::Git,
+                url: None,
+                subpath: PathBuf::new(),
+                additional_colocated_branches: None,
+                default_empty: true,
+            },
+            resume: None,
+            target_repository: TargetRepository {
+                url: "https://example.com/".parse().unwrap(),
+            },
+            skip_setup_validation: false,
+            codemod: Codemod {
+                command: format!("sh -c 'echo $$ > {}; exec sleep 60'", started.display()),
+                environment: HashMap::new(),
+            },
+            env: HashMap::new(),
+            build: Build {
+                config: serde_json::Value::Null,
+                environment: HashMap::new(),
+                target: "generic".to_string(),
+            },
+        };
+        let (uploaded_tx, uploaded) = tokio::sync::oneshot::channel::<Metadata>();
+        let uploaded_tx = std::sync::Arc::new(std::sync::Mutex::new(Some(uploaded_tx)));
+        let runner = Router::new()
+            .route(
+                "/active-runs",
+                post(move || async move { (axum::http::StatusCode::CREATED, Json(assignment)) }),
+            )
+            .route(
+                "/active-runs/{run_id}/finish",
+                post(move |mut multipart: Multipart| async move {
+                    while let Some(field) = multipart.next_field().await.unwrap() {
+                        if field.name() == Some("metadata") {
+                            let metadata = serde_json::from_slice(&field.bytes().await.unwrap());
+                            let tx = uploaded_tx.lock().unwrap().take().unwrap();
+                            tx.send(metadata.unwrap()).unwrap();
+                        }
+                    }
+                    Json(janitor_types::api::runner::FinishResponse {
+                        id: RunId::new("test-run").unwrap(),
+                        filenames: vec![],
+                        logs: vec![],
+                        artifacts: Some(vec![]),
+                        result: serde_json::Value::Null,
+                    })
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let runner_url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, runner).await.unwrap() });
+        let client = client::Client::new(
+            runner_url.parse().unwrap(),
+            client::Credentials::None,
+            "test",
+        )
+        .unwrap();
+
+        let state = std::sync::Arc::new(std::sync::RwLock::new(AppState::default()));
+        let output_directory = tempfile::tempdir().unwrap();
+        // Fail rather than hang if the codemod never starts or never stops.
+        let (result, pid) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            tokio::join!(
+                process_single_item(
+                    &client,
+                    None,
+                    "node",
+                    None,
+                    None,
+                    None,
+                    None,
+                    false,
+                    Some(output_directory.path()),
+                    state.clone(),
+                ),
+                async {
+                    // Opened read-write, the FIFO neither blocks on open nor
+                    // ends before the codemod has written its pid.
+                    let fifo = tokio::net::unix::pipe::OpenOptions::new()
+                        .read_write(true)
+                        .open_receiver(&started)
+                        .unwrap();
+                    let mut pid = String::new();
+                    tokio::io::AsyncBufReadExt::read_line(
+                        &mut tokio::io::BufReader::new(fifo),
+                        &mut pid,
+                    )
+                    .await
+                    .unwrap();
+                    let kill = Request::builder()
+                        .method(axum::http::Method::POST)
+                        .uri("/kill")
+                        .body(Body::empty())
+                        .unwrap();
+                    let response = crate::web::app(state.clone()).oneshot(kill).await.unwrap();
+                    assert_eq!(response.status(), 202);
+                    nix::unistd::Pid::from_raw(pid.trim().parse().unwrap())
+                }
+            )
+        })
+        .await
+        .expect("the codemod did not start or stop within 30 seconds");
+        assert!(result.is_ok());
+        assert_eq!(
+            nix::sys::signal::kill(pid, None),
+            Err(nix::errno::Errno::ESRCH)
+        );
+        let metadata = uploaded.await.unwrap();
+        assert_eq!(metadata.code.as_deref(), Some("killed"));
+        assert_eq!(
+            metadata.description.as_deref(),
+            Some("Run was manually terminated")
+        );
+        assert_eq!(metadata.stage.as_deref(), Some("codemod"));
+    }
 
     #[test]
     fn test_session_failure() {
@@ -1459,6 +1661,7 @@ check:
             None,
             None,
             None,
+            &CancellationToken::new(),
         )
         .unwrap();
         let found_logfiles = std::fs::read_dir(&output_dir)
@@ -1602,6 +1805,7 @@ check:
             None,
             None,
             None,
+            &CancellationToken::new(),
         )
         .unwrap_err();
         assert_eq!(failure.code, "unexpected-error");
