@@ -29,6 +29,7 @@ fn main() {
         &args.output_directory,
         &config,
         &std::env::vars().collect::<std::collections::HashMap<_, _>>(),
+        &tokio_util::sync::CancellationToken::new(),
     ) {
         Ok(result) => serde_json::to_writer(std::io::stdout(), &result).unwrap(),
         Err(e) => {
