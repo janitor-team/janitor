@@ -115,6 +115,7 @@ pub fn build_from_config(
     output_directory: &std::path::Path,
     config: &GenericBuildConfig,
     _env: &HashMap<String, String>,
+    kill: &tokio_util::sync::CancellationToken,
 ) -> Result<GenericBuildResult, WorkerFailure> {
     build(
         local_tree,
@@ -122,6 +123,7 @@ pub fn build_from_config(
         output_directory,
         config.chroot.as_deref(),
         config.dep_server_url.as_ref(),
+        kill,
     )
 }
 
@@ -131,6 +133,7 @@ fn build(
     output_directory: &Path,
     schroot: Option<&str>,
     dep_server_url: Option<&url::Url>,
+    kill: &tokio_util::sync::CancellationToken,
 ) -> Result<GenericBuildResult, WorkerFailure> {
     use ognibuild::session::Session;
     #[cfg(target_os = "linux")]
@@ -282,6 +285,8 @@ fn build(
         }
     }
 
+    crate::check_killed(kill, "test")?;
+
     let mut log_manager = ognibuild::logs::DirectoryLogManager::new(
         output_directory.join("test.log"),
         ognibuild::logs::LogMode::Redirect,
@@ -397,10 +402,18 @@ impl crate::Target for GenericTarget {
         subpath: &std::path::Path,
         output_directory: &std::path::Path,
         config: &crate::BuildConfig,
+        kill: &tokio_util::sync::CancellationToken,
     ) -> Result<serde_json::Value, WorkerFailure> {
         let config: GenericBuildConfig = crate::parse_build_config(config, "build")?;
-        build_from_config(local_tree, subpath, output_directory, &config, &self.env)
-            .map(|r| serde_json::to_value(r).unwrap())
+        build_from_config(
+            local_tree,
+            subpath,
+            output_directory,
+            &config,
+            &self.env,
+            kill,
+        )
+        .map(|r| serde_json::to_value(r).unwrap())
     }
 
     fn validate(
