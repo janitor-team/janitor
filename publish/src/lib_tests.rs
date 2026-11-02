@@ -219,7 +219,49 @@ async fn test_branches_match_different_http_branches() {
     let old = url::Url::parse(&format!("{}/old", base)).unwrap();
     let other = url::Url::parse(&format!("{}/other", base)).unwrap();
     let client = http_client().unwrap();
-    assert!(!branches_match(Some(&old), Some(&other), None, &client).await);
+    assert!(!branches_match(Some(&old), Some(&other), None, &client)
+        .await
+        .unwrap());
+}
+
+// Port 1 refuses connections, so opening these fails at once.
+fn branch_url(rest: &str) -> url::Url {
+    url::Url::parse(&format!("http://127.0.0.1:1/repo{}", rest)).unwrap()
+}
+
+#[tokio::test]
+async fn test_branches_match_same_url_needs_no_open() {
+    let a = branch_url(",branch=a");
+    let client = http_client().unwrap();
+    assert!(branches_match(Some(&a), Some(&a), None, &client)
+        .await
+        .unwrap());
+    assert!(branches_match(None, None, None, &client).await.unwrap());
+    assert!(!branches_match(Some(&a), None, None, &client).await.unwrap());
+}
+
+#[tokio::test]
+async fn test_branches_match_different_repo_needs_no_open() {
+    let a = branch_url(",branch=a");
+    let b = branch_url("-other,branch=a");
+    let client = http_client().unwrap();
+    assert!(!branches_match(Some(&a), Some(&b), None, &client)
+        .await
+        .unwrap());
+}
+
+#[tokio::test]
+async fn test_branches_match_open_failure_is_an_error_not_a_panic() {
+    let a = branch_url(",branch=a");
+    let b = branch_url(",branch=b");
+    let client = http_client().unwrap();
+    match branches_match(Some(&a), Some(&b), None, &client).await {
+        Err(silver_platter::vcs::BranchOpenError::Unavailable { url, description }) => {
+            assert_eq!(url.as_str(), "http://127.0.0.1:1/repo");
+            assert!(description.contains("/repo/info/refs"), "{}", description);
+        }
+        other => panic!("expected Unavailable, got {other:?}"),
+    }
 }
 
 // Skip get_merged_by_user_url tests as they require breezyshim forge operations
