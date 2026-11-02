@@ -23,13 +23,10 @@ fn merge_proposal_list_entry_serializes_with_codebase_and_campaign() {
         codebase: Some("owner-repo".parse().unwrap()),
         campaign: Some("lintian-fixes".parse().unwrap()),
     };
-    let json = serde_json::to_value(&entry).unwrap();
-    let obj = json.as_object().expect("JSON object");
-    assert_eq!(obj.len(), 4);
-    assert_eq!(json["url"], "https://github.com/owner/repo/pull/1");
-    assert_eq!(json["status"], "open");
-    assert_eq!(json["codebase"], "owner-repo");
-    assert_eq!(json["campaign"], "lintian-fixes");
+    assert_eq!(
+        serde_json::to_string(&entry).unwrap(),
+        r#"{"url":"https://github.com/owner/repo/pull/1","status":"open","codebase":"owner-repo","campaign":"lintian-fixes"}"#
+    );
 }
 
 #[test]

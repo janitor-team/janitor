@@ -147,12 +147,12 @@ impl super::PubSubMessage for PublishStatusMessage {
 }
 
 /// Empty JSON object, returned by endpoints that have nothing to report.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 pub struct EmptyResponse {}
 
 /// Success response with URL
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 pub struct SuccessWithUrlResponse {
     /// Status message indicating success
@@ -162,7 +162,7 @@ pub struct SuccessWithUrlResponse {
 }
 
 /// Not found response with reason
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 pub struct NotFoundResponse {
     /// Reason why the resource was not found
@@ -246,7 +246,7 @@ pub struct AutopublishResponse {
 }
 
 /// Simple error response, matching the shape used across janitor services.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 pub struct ErrorResponse {
     /// Human-readable error message.
