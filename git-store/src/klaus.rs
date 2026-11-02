@@ -8,10 +8,14 @@ use axum::body::{to_bytes, Body};
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::Response;
+use lru::LruCache;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBytes, PyDict};
-use std::path::Path;
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
+use tokio::sync::Semaphore;
 use tracing::{debug, warn};
 
 use crate::error::{GitStoreError, Result};
@@ -82,7 +86,13 @@ pub async fn handle_klaus(
     let query_string = parts.uri.query().unwrap_or("").to_string();
     let headers = parts.headers;
 
+    let permit = KLAUS_CALLS
+        .acquire()
+        .await
+        .expect("klaus semaphore is never closed");
     let (status, response_headers, body_out) = tokio::task::spawn_blocking(move || {
+        // Held until the call ends, also when the client goes away.
+        let _permit = permit;
         invoke_klaus(
             &codebase,
             &repo_path,
@@ -123,12 +133,10 @@ fn invoke_klaus(
     headers: &HeaderMap,
     body: &[u8],
 ) -> Result<KlausResponse> {
-    Python::attach(|py| -> Result<_> {
-        let (klaus_app, fancy_repo) = KLAUS.get_or_try_init(py, || build_klaus_app(py))?;
-        let repo = fancy_repo
-            .bind(py)
-            .call1((repo_path.to_string_lossy().as_ref(), py.None()))
-            .map_err(py_err)?;
+    let klaus_repo = Python::attach(|py| open_repo(py, repo_path))?;
+    let response = Python::attach(|py| -> Result<_> {
+        let (klaus_app, _) = KLAUS.get_or_try_init(py, || build_klaus_app(py))?;
+        let repo = klaus_repo.bind(py).clone();
 
         // Build a WSGI environ dict.
         let io = py
@@ -253,15 +261,19 @@ fn invoke_klaus(
             .call1((environ, start_response))
             .map_err(py_err)?;
 
-        let mut body_out: Vec<u8> = Vec::new();
-        for chunk in iterable.try_iter().map_err(py_err)? {
-            let chunk = chunk.map_err(py_err)?;
-            let bytes: &[u8] = chunk
-                .cast::<PyBytes>()
-                .map_err(|_| GitStoreError::HttpError("klaus yielded non-bytes chunk".to_string()))?
-                .as_bytes();
-            body_out.extend_from_slice(bytes);
-        }
+        let body_out = read_body(&iterable);
+        // PEP 3333: close the result if it has a close method, also after an error.
+        let closed = iterable
+            .hasattr("close")
+            .and_then(|has_close| {
+                if has_close {
+                    iterable.call_method0("close").map(|_| ())
+                } else {
+                    Ok(())
+                }
+            })
+            .map_err(py_err);
+        let body_out = with_cleanup(body_out, closed, "closing the klaus response")?;
 
         let status_holder_bound = status_holder.bind(py);
         let status_item = status_holder_bound
@@ -297,7 +309,80 @@ fn invoke_klaus(
         }
 
         Ok((status, response_headers, body_out))
-    })
+    });
+    let released = Python::attach(|py| release_repo(py, klaus_repo));
+    with_cleanup(response, released, "releasing the klaus repository")
+}
+
+/// Read the body from the WSGI result `iterable`.
+fn read_body(iterable: &Bound<'_, PyAny>) -> Result<Vec<u8>> {
+    let mut body_out: Vec<u8> = Vec::new();
+    for chunk in iterable.try_iter().map_err(py_err)? {
+        let chunk = chunk.map_err(py_err)?;
+        let bytes: &[u8] = chunk
+            .cast::<PyBytes>()
+            .map_err(|e| GitStoreError::HttpError(format!("klaus yielded non-bytes chunk: {}", e)))?
+            .as_bytes();
+        body_out.extend_from_slice(bytes);
+    }
+    Ok(body_out)
+}
+
+/// Return `result`, or the `cleanup` error if only the cleanup failed. When
+/// both failed, return the first error and log the cleanup one.
+fn with_cleanup<T>(result: Result<T>, cleanup: Result<()>, what: &str) -> Result<T> {
+    match (result, cleanup) {
+        (Err(e), Err(cleanup_err)) => {
+            warn!("{} failed too: {}", what, cleanup_err);
+            Err(e)
+        }
+        (Err(e), Ok(())) | (Ok(_), Err(e)) => Err(e),
+        (Ok(value), Ok(())) => Ok(value),
+    }
+}
+
+/// Most klaus repositories kept open at once. Small, as each keeps all its
+/// pack files open and the calls in flight can hold as many again.
+const MAX_OPEN_REPOS: NonZeroUsize = NonZeroUsize::new(4).unwrap();
+
+/// Most klaus calls at once, so cached plus in-use repositories stay bounded.
+static KLAUS_CALLS: Semaphore = Semaphore::const_new(MAX_OPEN_REPOS.get());
+
+/// Open klaus repositories by path, as klaus keeps one per path, but bounded.
+static REPOS: LazyLock<Mutex<LruCache<PathBuf, Arc<Py<PyAny>>>>> =
+    LazyLock::new(|| Mutex::new(LruCache::new(MAX_OPEN_REPOS)));
+
+/// Return the open klaus repository for `repo_path`, opening it if needed.
+fn open_repo(py: Python<'_>, repo_path: &Path) -> Result<Arc<Py<PyAny>>> {
+    if let Some(repo) = REPOS.lock().unwrap().get(repo_path) {
+        return Ok(repo.clone());
+    }
+    let (_, fancy_repo) = KLAUS.get_or_try_init(py, || build_klaus_app(py))?;
+    let repo = Arc::new(
+        fancy_repo
+            .bind(py)
+            .call1((repo_path.to_string_lossy().as_ref(), py.None()))
+            .map_err(py_err)?
+            .unbind(),
+    );
+    let evicted = REPOS
+        .lock()
+        .unwrap()
+        .push(repo_path.to_path_buf(), repo.clone());
+    if let Some((_, old)) = evicted {
+        if let Err(e) = release_repo(py, old) {
+            warn!("closing an evicted klaus repository failed: {}", e);
+        }
+    }
+    Ok(repo)
+}
+
+/// Close `repo` once neither the cache nor a request still holds it.
+fn release_repo(py: Python<'_>, repo: Arc<Py<PyAny>>) -> Result<()> {
+    if let Some(repo) = Arc::into_inner(repo) {
+        repo.call_method0(py, "close").map_err(py_err)?;
+    }
+    Ok(())
 }
 
 /// Locate klaus's bundled `static/` directory so axum can serve it
@@ -482,5 +567,116 @@ mod tests {
     fn test_is_not_git_client_no_ua() {
         let req = build_req("/git/example/tree/main/", None);
         assert!(!is_git_client_request(&req));
+    }
+
+    #[test]
+    fn test_open_repos_are_reused_and_bounded() {
+        if Python::attach(|py| py.import("klaus").is_err()) {
+            assert!(
+                std::env::var_os("TEST_REQUIRE_KLAUS").is_none(),
+                "klaus is not importable and TEST_REQUIRE_KLAUS is set"
+            );
+            eprintln!("skipping: klaus not importable");
+            return;
+        }
+        let tmp = tempfile::TempDir::new().unwrap();
+        let paths: Vec<PathBuf> = (0..=MAX_OPEN_REPOS.get())
+            .map(|i| {
+                let path = tmp.path().join(format!("repo{}", i));
+                let repo = git2::Repository::init_bare(&path).unwrap();
+                let sig = git2::Signature::now("Test", "test@example.com").unwrap();
+                let tree = repo.treebuilder(None).unwrap().write().unwrap();
+                let tree = repo.find_tree(tree).unwrap();
+                repo.commit(Some("refs/heads/main"), &sig, &sig, "c", &tree, &[])
+                    .unwrap();
+                path.canonicalize().unwrap()
+            })
+            .collect();
+        let codebase = CodebaseName::new("repos").unwrap();
+        for path in &paths {
+            let (status, _, _) = invoke_klaus(
+                &codebase,
+                path,
+                "GET",
+                "/tree/main/",
+                "",
+                &HeaderMap::new(),
+                b"",
+            )
+            .unwrap();
+            assert_eq!(status, StatusCode::OK);
+        }
+
+        // The requests leave the most recently used repositories open, the
+        // least recently used one is closed.
+        let cached: Vec<PathBuf> = REPOS
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(p, _)| p.clone())
+            .collect();
+        assert_eq!(cached, paths[1..].iter().rev().cloned().collect::<Vec<_>>());
+        let last = paths.last().unwrap();
+        Python::attach(|py| {
+            let repo = open_repo(py, last).unwrap();
+            assert!(Arc::ptr_eq(
+                &repo,
+                REPOS.lock().unwrap().peek(last).unwrap()
+            ));
+            release_repo(py, repo).unwrap();
+        });
+
+        // Leave no repository in the process-wide cache.
+        let cached: Vec<_> = std::iter::from_fn(|| REPOS.lock().unwrap().pop_lru()).collect();
+        Python::attach(|py| {
+            for (_, repo) in cached {
+                release_repo(py, repo).unwrap();
+            }
+        });
+    }
+
+    fn http_error(msg: &str) -> Result<()> {
+        Err(GitStoreError::HttpError(msg.to_string()))
+    }
+
+    fn error_text<T>(result: Result<T>) -> String {
+        match result {
+            Err(GitStoreError::HttpError(msg)) => msg,
+            Err(e) => panic!("unexpected error: {}", e),
+            Ok(_) => panic!("expected an error"),
+        }
+    }
+
+    #[test]
+    fn test_read_body() {
+        Python::attach(|py| {
+            let chunks = pyo3::types::PyList::new(py, [&b"ab"[..], b"c"]).unwrap();
+            assert_eq!(read_body(chunks.as_any()).unwrap(), b"abc");
+            let chunks = pyo3::types::PyList::new(py, ["text"]).unwrap();
+            assert!(error_text(read_body(chunks.as_any()))
+                .starts_with("klaus yielded non-bytes chunk: "));
+        });
+    }
+
+    #[test]
+    fn test_with_cleanup() {
+        assert_eq!(with_cleanup(Ok(1), Ok(()), "cleanup").unwrap(), 1);
+        assert_eq!(
+            error_text(with_cleanup(Ok(1), http_error("cleanup"), "cleanup")),
+            "cleanup"
+        );
+        assert_eq!(
+            error_text(with_cleanup(http_error("result"), Ok(()), "cleanup")),
+            "result"
+        );
+        // The cleanup error is logged, the first one returned.
+        assert_eq!(
+            error_text(with_cleanup(
+                http_error("result"),
+                http_error("cleanup"),
+                "cleanup"
+            )),
+            "result"
+        );
     }
 }
