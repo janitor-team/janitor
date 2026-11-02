@@ -73,11 +73,36 @@ transient" for transient failures.
 
 ## Review and publishing
 
-A QA reviewer approves or rejects a successful run on the run's page or
-on the `/cupboard/review` page.
+The publisher publishes a successful run once its publish status is
+`approved`. Each new run starts as `unknown`, even when an earlier run of
+the same candidate was approved. The run's page shows the status. A service
+outside the janitor can set the status on the runner's private port, with
+`POST /runs/<run id>` and a body such as `{"publish_status": "approved"}`.
+Without such a service, a successful run stays `unknown` until a QA
+reviewer approves it on its page.
+
+The `/cupboard/review` page shows the runs whose publish status is
+`needs-manual-review` one at a time, and any logged-in user can review
+them there. A QA reviewer (see [Web UI login](production.md#web-ui-login))
+can also review a successful run on its page. The verdicts are:
+
+- *Approve*: the publish status becomes `approved`.
+- *Reject*: the publish status becomes `rejected`.
+- *Reschedule* (only on the `/cupboard/review` page): a new run is
+  scheduled, and the run is rejected.
+- *Abstain*: the review is recorded, and the publish status stays as it
+  was.
+
+A verdict from a user who is not a QA reviewer is recorded, but the publish
+status stays as it was.
 
 Once a run is approved, the publisher pushes the change or opens a merge
 proposal, as the candidate's publish policy says.
 With a `build-only` or `skip` publish mode, or with no
 policy, the run is not published. If a merge proposal later has a merge
 conflict, the publisher triggers a rerun of the candidate.
+If a merge proposal from an earlier run of the candidate is still open, the
+publisher updates it with the candidate's latest run if that run succeeded,
+whatever its publish status. A logged-in user can also press "Publish now"
+on the codebase page, which publishes the latest run straight away, as the
+candidate's publish policy says.
