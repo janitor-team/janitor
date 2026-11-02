@@ -1117,26 +1117,26 @@ async fn resolve_redirects(
 /// * `client` - The HTTP client to follow redirects with
 ///
 /// # Returns
-/// `true` if the branches match, `false` otherwise
+/// `Ok(true)` if the branches match, `Ok(false)` if not or one is missing, else the open error
 pub async fn branches_match(
     url_a: Option<&url::Url>,
     url_b: Option<&url::Url>,
     mut possible_transports: Option<&mut Vec<breezyshim::transport::Transport>>,
     client: &reqwest_middleware::ClientWithMiddleware,
-) -> bool {
+) -> Result<bool, silver_platter::vcs::BranchOpenError> {
     use silver_platter::vcs::{open_branch, BranchOpenError};
     if url_a == url_b {
-        return true;
+        return Ok(true);
     }
     let (url_a, url_b) = match (url_a, url_b) {
         (Some(a), Some(b)) => (a, b),
-        _ => return false,
+        _ => return Ok(false),
     };
     let (Some((base_url_a, _)), Some((base_url_b, _))) = (
         split_segment_parameters(url_a),
         split_segment_parameters(url_b),
     ) else {
-        return false;
+        return Ok(false);
     };
     // Support following redirects by normalizing URLs
     let normalized_url_a = resolve_redirects(client, &base_url_a).await;
@@ -1145,19 +1145,19 @@ pub async fn branches_match(
     if normalized_url_a.to_string().trim_end_matches('/')
         != normalized_url_b.to_string().trim_end_matches('/')
     {
-        return false;
+        return Ok(false);
     }
     let branch_a = match open_branch(url_a, possible_transports.as_deref_mut(), None, None) {
         Ok(branch) => branch,
-        Err(BranchOpenError::Missing { .. }) => return false,
-        Err(e) => panic!("Unexpected error: {:?}", e),
+        Err(BranchOpenError::Missing { .. }) => return Ok(false),
+        Err(e) => return Err(e),
     };
     let branch_b = match open_branch(url_b, possible_transports, None, None) {
         Ok(branch) => branch,
-        Err(BranchOpenError::Missing { .. }) => return false,
-        Err(e) => panic!("Unexpected error: {:?}", e),
+        Err(BranchOpenError::Missing { .. }) => return Ok(false),
+        Err(e) => return Err(e),
     };
-    branch_a.name() == branch_b.name()
+    Ok(branch_a.name() == branch_b.name())
 }
 
 /// Get the URL for a user who merged a branch.
@@ -2422,7 +2422,21 @@ mod tests {
             let old = url::Url::parse(&format!("{}/old", base)).unwrap();
             let other = url::Url::parse(&format!("{}/other", base)).unwrap();
             let client = http_client().unwrap();
-            assert!(!branches_match(Some(&old), Some(&other), None, &client).await);
+            assert!(!branches_match(Some(&old), Some(&other), None, &client)
+                .await
+                .unwrap());
+        }
+
+        #[tokio::test]
+        async fn test_branches_match_open_error() {
+            // Port 1 refuses connections, so opening the branches fails.
+            let a = url::Url::parse("http://127.0.0.1:1/repo,branch=a").unwrap();
+            let b = url::Url::parse("http://127.0.0.1:1/repo,branch=b").unwrap();
+            let client = http_client().unwrap();
+            assert!(matches!(
+                branches_match(Some(&a), Some(&b), None, &client).await,
+                Err(silver_platter::vcs::BranchOpenError::Unavailable { .. })
+            ));
         }
 
         // Skip get_merged_by_user_url tests as they require breezyshim forge operations
@@ -4159,7 +4173,7 @@ async fn check_existing_mp(
         u.parse::<url::Url>()
             .expect("run has an invalid branch URL")
     });
-    if !branches_match(
+    let same_branch = match branches_match(
         mp_branch.as_ref(),
         last_run_branch.as_ref(),
         possible_transports.as_deref_mut(),
@@ -4167,6 +4181,24 @@ async fn check_existing_mp(
     )
     .await
     {
+        Ok(same_branch) => same_branch,
+        Err(silver_platter::vcs::BranchOpenError::RateLimited {
+            url, retry_after, ..
+        }) => {
+            return Err(CheckMpError::BranchRateLimited { url, retry_after });
+        }
+        Err(e) => {
+            log::warn!(
+                "{}: unable to compare branches {:?} and {:?}, skipping: {}",
+                mp_url,
+                mp_run.branch_url,
+                last_run.branch_url,
+                e,
+            );
+            return Ok(false);
+        }
+    };
+    if !same_branch {
         log::warn!(
             "{}: Remote branch URL appears to have moved: {:?} -> {:?}",
             mp_url,
