@@ -28,9 +28,16 @@
                     Rate limiting hosts:
                     <ul>
                         {% for host, until in rate_limit_hosts.items() %}
-                            <li>{{ host }} until {{ until.isoformat() }} ({{ format_duration(until - utcnow() ) }} more)</li>
+                            <li>
+                                {{ host }} until <time datetime="{{ until.isoformat(timespec="seconds") }}Z">{{ format_timestamp(until) }} UTC</time> ({{ format_duration(until - utcnow() ) }} more)
+                            </li>
                         {% endfor %}
                     </ul>
+                    <script>
+                        $("div[name=restrictions] time").text(function() {
+                            return new Date(this.dateTime).toLocaleString();
+                        });
+                    </script>
                 {% endif %}
             </div>
         {% endif %}
