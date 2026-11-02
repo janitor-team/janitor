@@ -921,22 +921,23 @@ pub fn run_worker(
                 Some(Box::new(tag_selector)),
                 possible_transports,
             ) {
-                Err(
-                    e @ BrzError::InvalidHttpResponse(..)
-                    | e @ BrzError::IncompleteRead(..)
-                    | e @ BrzError::UnexpectedHttpStatus { .. }
-                    | e @ BrzError::TransportError(..)
-                    | e @ BrzError::TransportNotPossible(..)
-                    | e @ BrzError::RemoteGitError(..),
-                ) => {
-                    log::warn!("unable to push to cache URL {}: {}", cached_branch_url, e);
-                }
-                Err(e) => {
-                    panic!(
-                        "Unexpected error pushing to cache URL {}: {}",
-                        cached_branch_url, e
-                    );
-                }
+                Err(e) => match sort_cache_push_error(e) {
+                    Ok(backoff::Error::Transient { err, .. }) => {
+                        log::warn!("unable to push to cache URL {}: {}", cached_branch_url, err);
+                    }
+                    Ok(backoff::Error::Permanent(err)) => {
+                        return Err(push_error_to_worker_failure(
+                            err,
+                            vec!["result-cache".to_owned()],
+                        ));
+                    }
+                    Err(e) => {
+                        panic!(
+                            "Unexpected error pushing to cache URL {}: {}",
+                            cached_branch_url, e
+                        );
+                    }
+                },
                 Ok(_) => {
                     log::info!("Pushed packaging branch cache to {}", cached_branch_url);
                 }
@@ -1178,6 +1179,23 @@ pub async fn process_single_item(
     Ok(())
 }
 
+/// Sorts a cache push error into transient and permanent, and gives back
+/// errors of a kind not seen before.
+fn sort_cache_push_error(e: BrzError) -> Result<backoff::Error<BrzError>, BrzError> {
+    match e {
+        BrzError::InvalidHttpResponse(..)
+        | BrzError::IncompleteRead(..)
+        | BrzError::UnexpectedHttpStatus { .. }
+        | BrzError::TransportError(..)
+        | BrzError::TransportNotPossible(..)
+        | BrzError::RemoteGitError(..)
+        | BrzError::ConnectionError(..) => Ok(backoff::Error::transient(e)),
+        // e.g. a TLS failure
+        BrzError::Socket(..) => Ok(backoff::Error::permanent(e)),
+        e => Err(e),
+    }
+}
+
 fn push_error_to_worker_failure(e: BrzError, stage: Vec<String>) -> WorkerFailure {
     match e {
         BrzError::UnexpectedHttpStatus {
@@ -1389,6 +1407,52 @@ mod tests {
                 ["codemod"]
             )
         );
+    }
+
+    #[test]
+    fn test_sort_cache_push_error() {
+        let url = Url::parse("https://cache.example/pkg").unwrap();
+        let transient = [
+            BrzError::InvalidHttpResponse(
+                url.to_string(),
+                "bad status line".to_string(),
+                None,
+                HashMap::new(),
+            ),
+            BrzError::IncompleteRead(b"partial".to_vec(), Some(100)),
+            BrzError::UnexpectedHttpStatus {
+                url,
+                code: 502,
+                extra: None,
+                headers: HashMap::new(),
+            },
+            BrzError::TransportError("Broken pipe".to_string()),
+            BrzError::TransportNotPossible("read-only transport".to_string()),
+            BrzError::RemoteGitError("pack-objects died".to_string()),
+            BrzError::ConnectionError("Connection refused".to_string()),
+        ];
+        for e in transient {
+            let name = format!("{:?}", e);
+            assert!(
+                matches!(
+                    sort_cache_push_error(e),
+                    Ok(backoff::Error::Transient {
+                        retry_after: None,
+                        ..
+                    })
+                ),
+                "{} should be transient",
+                name
+            );
+        }
+        assert!(matches!(
+            sort_cache_push_error(BrzError::Socket(std::io::Error::from_raw_os_error(1), None)),
+            Ok(backoff::Error::Permanent(BrzError::Socket(..)))
+        ));
+        assert!(matches!(
+            sort_cache_push_error(BrzError::NoSuchFile(PathBuf::from("/srv/cache"))),
+            Err(BrzError::NoSuchFile(path)) if path == Path::new("/srv/cache")
+        ));
     }
 
     #[serial]
