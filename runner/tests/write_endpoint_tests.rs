@@ -3202,9 +3202,10 @@ async fn post_active_runs_honours_client_exclude_hosts() {
 async fn finish_with_artifact(
     app: axum::Router,
     state: &Arc<AppState>,
-    run_id: &str,
-    codebase: &str,
+    run_id: &janitor_types::RunId,
+    codebase: &CodebaseName,
     worker: &str,
+    change_set: Option<&ChangeSetId>,
 ) -> (StatusCode, Value) {
     let pool = state.database.pool().clone();
     insert_codebase(&pool, codebase).await;
@@ -3219,14 +3220,14 @@ async fn finish_with_artifact(
             worker_name: worker.to_string(),
             worker_link: None,
             queue_id: 1,
-            log_id: janitor_types::RunId::new(run_id).unwrap(),
+            log_id: run_id.clone(),
             start_time: Utc::now(),
             finish_time: None,
             estimated_duration: None,
             campaign: janitor_types::Campaign::new("test-campaign").unwrap(),
-            change_set: None,
+            change_set: change_set.cloned(),
             command: "true".to_string(),
-            codebase: janitor_types::CodebaseName::new(codebase).unwrap(),
+            codebase: codebase.clone(),
             backchannel: Backchannel::None {},
             vcs_info: VcsInfo::default(),
             instigated_context: None,
@@ -3289,12 +3290,14 @@ async fn finish_marks_artifact_upload_failed() {
         return;
     };
 
+    let run_id = janitor_types::RunId::new("run-upload-fails").unwrap();
     let (status, body) = finish_with_artifact(
         app,
         &state,
-        "run-upload-fails",
-        "upload-fails-cb",
+        &run_id,
+        &CodebaseName::new("upload-fails-cb").unwrap(),
         "uf-worker",
+        None,
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "body: {body}");
@@ -3302,11 +3305,325 @@ async fn finish_marks_artifact_upload_failed() {
     assert_eq!(body["result"]["code"], "artifact-upload-failed");
 
     let result_code: String = sqlx::query_scalar("SELECT result_code FROM run WHERE id = $1")
-        .bind("run-upload-fails")
+        .bind(&run_id)
         .fetch_one(state.database.pool())
         .await
         .expect("run row must exist after finish");
     assert_eq!(result_code, "artifact-upload-failed");
+}
+
+/// The `change_set_state` SQL enum.
+#[derive(Debug, PartialEq, Eq, sqlx::Type)]
+#[sqlx(type_name = "change_set_state", rename_all = "lowercase")]
+enum ChangeSetState {
+    Created,
+    Working,
+    Ready,
+    Publishing,
+    Done,
+}
+
+/// A database with only the core schema, for the trigger tests.
+async fn setup_db() -> Option<janitor::test_utils::TestDatabase> {
+    use janitor::test_utils::{TestDatabase, TestSchema};
+    TestDatabase::new_optional_with_schema(TestSchema::Core)
+        .await
+        .expect("test database setup should either succeed or return None cleanly")
+}
+
+/// Add a `test-campaign` candidate for `codebase` to `change_set`,
+/// creating the change set if needed.
+async fn insert_change_set_candidate(
+    pool: &sqlx::PgPool,
+    change_set: &ChangeSetId,
+    codebase: &CodebaseName,
+) {
+    insert_codebase(pool, codebase).await;
+    sqlx::query(
+        "INSERT INTO change_set (id, campaign) VALUES ($1, 'test-campaign')
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(change_set)
+    .execute(pool)
+    .await
+    .expect("insert change_set");
+    sqlx::query(
+        "INSERT INTO candidate (codebase, campaign, command, change_set)
+         VALUES ($1, 'test-campaign', 'true', $2)",
+    )
+    .bind(codebase)
+    .bind(change_set)
+    .execute(pool)
+    .await
+    .expect("insert candidate");
+}
+
+async fn change_set_state(pool: &sqlx::PgPool, change_set: &ChangeSetId) -> ChangeSetState {
+    sqlx::query_scalar("SELECT state FROM change_set WHERE id = $1")
+        .bind(change_set)
+        .fetch_one(pool)
+        .await
+        .expect("change_set row")
+}
+
+/// A change set is `ready` once the run of its only candidate is finished.
+#[tokio::test]
+async fn finish_moves_candidate_change_set_to_ready() {
+    let Some((app, state)) = setup_with_campaign().await else {
+        eprintln!("skipping: no test resources");
+        return;
+    };
+    let pool = state.database.pool().clone();
+    let change_set = ChangeSetId::new("cs-ready").unwrap();
+    let codebase = CodebaseName::new("cs-ready-cb").unwrap();
+    insert_change_set_candidate(&pool, &change_set, &codebase).await;
+
+    let (status, body) = finish_with_artifact(
+        app,
+        &state,
+        &janitor_types::RunId::new("run-cs-ready").unwrap(),
+        &codebase,
+        "cs-ready-worker",
+        Some(&change_set),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "body: {body}");
+    assert_eq!(
+        change_set_state(&pool, &change_set).await,
+        ChangeSetState::Ready
+    );
+}
+
+async fn insert_success_run<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    id: &janitor_types::RunId,
+    codebase: &CodebaseName,
+    change_set: &ChangeSetId,
+) {
+    sqlx::query(
+        "INSERT INTO run (id, command, result_code, campaign, codebase, change_set,
+                          logfilenames, start_time, finish_time)
+         VALUES ($1, 'true', 'success', 'test-campaign', $2, $3, '{}', now(), now())",
+    )
+    .bind(id)
+    .bind(codebase)
+    .bind(change_set)
+    .execute(executor)
+    .await
+    .expect("insert run");
+}
+
+/// Set up a change set whose only run has unabsorbed branches `roles`
+/// and a successful merge proposal.
+async fn insert_proposed_run(
+    pool: &sqlx::PgPool,
+    change_set: &ChangeSetId,
+    codebase: &CodebaseName,
+    run_id: &janitor_types::RunId,
+    roles: &[&str],
+) {
+    insert_change_set_candidate(pool, change_set, codebase).await;
+    insert_success_run(pool, run_id, codebase, change_set).await;
+    for role in roles {
+        sqlx::query("INSERT INTO new_result_branch (run_id, role) VALUES ($1, $2)")
+            .bind(run_id)
+            .bind(role)
+            .execute(pool)
+            .await
+            .expect("insert new_result_branch");
+    }
+    assert_eq!(
+        change_set_state(pool, change_set).await,
+        ChangeSetState::Ready
+    );
+    sqlx::query(
+        "INSERT INTO publish (id, change_set, mode, result_code, codebase, run_id)
+         VALUES ($1, $2, 'propose', 'success', $3, $1)",
+    )
+    .bind(run_id)
+    .bind(change_set)
+    .bind(codebase)
+    .execute(pool)
+    .await
+    .expect("insert publish");
+}
+
+/// After a successful proposal the change set stays `publishing` until
+/// its final branch is absorbed.
+#[tokio::test]
+async fn proposal_keeps_change_set_publishing_until_absorbed() {
+    let Some(db) = setup_db().await else {
+        eprintln!("skipping: no test database");
+        return;
+    };
+    let pool = &db.pool;
+    let change_set = ChangeSetId::new("cs-propose").unwrap();
+    let run_id = janitor_types::RunId::new("run-cs-propose").unwrap();
+    let codebase = CodebaseName::new("cs-propose-cb").unwrap();
+    insert_proposed_run(pool, &change_set, &codebase, &run_id, &["main", "upstream"]).await;
+
+    let mut seen = vec![change_set_state(pool, &change_set).await];
+    for role in ["main", "upstream"] {
+        sqlx::query("UPDATE new_result_branch SET absorbed = true WHERE run_id = $1 AND role = $2")
+            .bind(&run_id)
+            .bind(role)
+            .execute(pool)
+            .await
+            .expect("absorb branch");
+        seen.push(change_set_state(pool, &change_set).await);
+    }
+    use ChangeSetState::*;
+    assert_eq!(seen, vec![Publishing, Publishing, Done]);
+}
+
+/// Deleting the last unabsorbed branch finishes a `publishing` change
+/// set. Deleting an older run takes its branches with it.
+#[tokio::test]
+async fn deleting_last_unabsorbed_branch_finishes_change_set() {
+    let Some(db) = setup_db().await else {
+        eprintln!("skipping: no test database");
+        return;
+    };
+    let pool = &db.pool;
+    let change_set = ChangeSetId::new("cs-delete").unwrap();
+    let run_id = janitor_types::RunId::new("run-cs-delete").unwrap();
+    let codebase = CodebaseName::new("cs-delete-cb").unwrap();
+    insert_proposed_run(pool, &change_set, &codebase, &run_id, &["main"]).await;
+    assert_eq!(
+        change_set_state(pool, &change_set).await,
+        ChangeSetState::Publishing
+    );
+
+    sqlx::query("DELETE FROM new_result_branch WHERE run_id = $1")
+        .bind(&run_id)
+        .execute(pool)
+        .await
+        .expect("delete new_result_branch");
+    assert_eq!(
+        change_set_state(pool, &change_set).await,
+        ChangeSetState::Done
+    );
+
+    let newer = janitor_types::RunId::new("run-cs-delete-newer").unwrap();
+    insert_success_run(pool, &newer, &codebase, &change_set).await;
+    sqlx::query("INSERT INTO new_result_branch (run_id, role, absorbed) VALUES ($1, 'main', true)")
+        .bind(&run_id)
+        .execute(pool)
+        .await
+        .expect("insert new_result_branch");
+    sqlx::query("DELETE FROM run WHERE id = $1")
+        .bind(&run_id)
+        .execute(pool)
+        .await
+        .expect("delete run");
+}
+
+/// Two transactions that each finish one of the last two candidates of
+/// a change set leave it `ready`, whichever commits first.
+#[tokio::test]
+async fn concurrent_last_runs_make_change_set_ready() {
+    let Some(db) = setup_db().await else {
+        eprintln!("skipping: no test database");
+        return;
+    };
+    let pool = db.pool.clone();
+    let change_set = ChangeSetId::new("cs-race").unwrap();
+    let first = CodebaseName::new("cs-race-a").unwrap();
+    let second = CodebaseName::new("cs-race-b").unwrap();
+    insert_change_set_candidate(&pool, &change_set, &first).await;
+    insert_change_set_candidate(&pool, &change_set, &second).await;
+
+    let mut tx1 = pool.begin().await.expect("begin");
+    let run1 = janitor_types::RunId::new("run-cs-race-a").unwrap();
+    insert_success_run(&mut *tx1, &run1, &first, &change_set).await;
+
+    let mut tx2 = pool.begin().await.expect("begin");
+    let pid2: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *tx2)
+        .await
+        .expect("backend pid");
+    let second_insert = {
+        let change_set = change_set.clone();
+        tokio::spawn(async move {
+            let run2 = janitor_types::RunId::new("run-cs-race-b").unwrap();
+            insert_success_run(&mut *tx2, &run2, &second, &change_set).await;
+            tx2
+        })
+    };
+    // Commit the first transaction only once the second one has either
+    // finished its insert or is waiting for a lock.
+    let mut waits = 0;
+    while !second_insert.is_finished() {
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT coalesce(wait_event_type = 'Lock', false)
+             FROM pg_stat_activity WHERE pid = $1",
+        )
+        .bind(pid2)
+        .fetch_one(&pool)
+        .await
+        .expect("pg_stat_activity");
+        if waiting {
+            break;
+        }
+        waits += 1;
+        assert!(waits < 1000, "the second transaction never ran or waited");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    tx1.commit().await.expect("commit first");
+    second_insert
+        .await
+        .expect("second insert")
+        .commit()
+        .await
+        .expect("commit second");
+
+    assert_eq!(
+        change_set_state(&pool, &change_set).await,
+        ChangeSetState::Ready
+    );
+}
+
+/// Every result branch write keeps `last_unabsorbed_run_id` of its run current.
+#[tokio::test]
+async fn result_branch_writes_refresh_last_unabsorbed_run() {
+    let Some(db) = setup_db().await else {
+        eprintln!("skipping: no test database");
+        return;
+    };
+    let pool = db.pool.clone();
+    let change_set = ChangeSetId::new("cs-branch").unwrap();
+    let codebase = CodebaseName::new("cs-branch-cb").unwrap();
+    let run_id = janitor_types::RunId::new("run-cs-branch").unwrap();
+    insert_change_set_candidate(&pool, &change_set, &codebase).await;
+    insert_success_run(&pool, &run_id, &codebase, &change_set).await;
+
+    let last_unabsorbed = || async {
+        sqlx::query_scalar::<_, Option<janitor_types::RunId>>(
+            "SELECT last_unabsorbed_run_id FROM last_run
+             WHERE codebase = $1 AND campaign = 'test-campaign'",
+        )
+        .bind(&codebase)
+        .fetch_one(&pool)
+        .await
+        .expect("last_run row")
+    };
+    let mut seen = vec![last_unabsorbed().await];
+    for sql in [
+        "INSERT INTO new_result_branch (run_id, role) VALUES ($1, 'main')",
+        "UPDATE new_result_branch SET absorbed = true WHERE run_id = $1",
+        "UPDATE new_result_branch SET absorbed = false WHERE run_id = $1",
+        "DELETE FROM new_result_branch WHERE run_id = $1",
+        "INSERT INTO new_result_branch (run_id, role, absorbed) VALUES ($1, 'main', true)",
+    ] {
+        sqlx::query(sql)
+            .bind(&run_id)
+            .execute(&pool)
+            .await
+            .expect(sql);
+        seen.push(last_unabsorbed().await);
+    }
+    let run = Some(run_id);
+    assert_eq!(seen, vec![None, run.clone(), None, run, None, None]);
 }
 
 /// When the main artifact manager fails, artifacts go to the backup
@@ -3329,8 +3646,15 @@ async fn finish_stores_artifacts_in_backup() {
         return;
     };
 
-    let (status, body) =
-        finish_with_artifact(app, &state, "run-backup", "backup-cb", "backup-worker").await;
+    let (status, body) = finish_with_artifact(
+        app,
+        &state,
+        &janitor_types::RunId::new("run-backup").unwrap(),
+        &CodebaseName::new("backup-cb").unwrap(),
+        "backup-worker",
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED, "body: {body}");
     assert_eq!(body["artifacts"], json!(["foo.deb"]));
     assert_eq!(body["result"]["code"], "success");
