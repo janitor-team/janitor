@@ -77,7 +77,7 @@ fn janitor_result_serialises_expected_field_names() {
 
     let result = JanitorResult {
         log_id: janitor_types::RunId::new("test-log-123").unwrap(),
-        branch_url: "https://github.com/example/repo.git".to_string(),
+        branch_url: Some(url::Url::parse("https://github.com/example/repo.git").unwrap()),
         subpath: None,
         code: "success".to_string(),
         transient: Some(false),
