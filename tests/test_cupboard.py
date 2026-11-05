@@ -37,9 +37,11 @@ from janitor.site import (
     template_loader,
     worker_link_is_global,
 )
+from janitor.site.common import page_links
 from janitor.site.cupboard import (
     create_app,
     generate_codebase,
+    generate_history,
     handle_result_file,
     routes,
 )
@@ -183,6 +185,95 @@ def test_classify_result_code_debian_validate():
         classify_result_code("vcs-up-to-date-check-failed", None) == "transient-failure"
     )
     assert classify_result_code("missing-dependency", None) == "bug"
+
+
+def test_page_links():
+    assert page_links(URL("/cupboard/history"), 1, has_next=False) == {
+        "page": 1,
+        "pages": [{"number": 1, "url": "/cupboard/history"}],
+        "previous_url": None,
+        "next_url": None,
+    }
+    assert page_links(URL("/cupboard/history"), 1, has_next=True) == {
+        "page": 1,
+        "pages": [
+            {"number": 1, "url": "/cupboard/history"},
+            {"number": 2, "url": "/cupboard/history?page=2"},
+        ],
+        "previous_url": None,
+        "next_url": "/cupboard/history?page=2",
+    }
+    # Other query parameters are kept, and up to four earlier pages are listed.
+    url = URL("/cupboard/history?campaign=foo&page=7")
+    assert page_links(url, 7, has_next=True) == {
+        "page": 7,
+        "pages": [
+            {"number": n, "url": f"/cupboard/history?campaign=foo&page={n}"}
+            for n in range(3, 9)
+        ],
+        "previous_url": "/cupboard/history?campaign=foo&page=6",
+        "next_url": "/cupboard/history?campaign=foo&page=8",
+    }
+    assert page_links(url, 2, has_next=False) == {
+        "page": 2,
+        "pages": [
+            {"number": 1, "url": "/cupboard/history?campaign=foo"},
+            {"number": 2, "url": "/cupboard/history?campaign=foo&page=2"},
+        ],
+        "previous_url": "/cupboard/history?campaign=foo",
+        "next_url": None,
+    }
+
+
+async def test_history_pages(db):
+    async with db.acquire() as conn:
+        now = utcnow()
+        # cb3 and cb4 finish at the same time.
+        for i in range(5):
+            await _insert_codebase(conn, f"cb{i}")
+            await _insert_run(
+                conn,
+                run_id=f"run-{i}",
+                codebase=f"cb{i}",
+                start_time=now - timedelta(hours=4),
+                finish_time=now - timedelta(hours=min(i, 3)),
+            )
+
+    async def page(number):
+        url = URL("/cupboard/history").update_query(page=number)
+        async with db.acquire() as conn:
+            vs = await generate_history(conn, url, number, page_size=2)
+        return {
+            "codebases": [run["codebase"] for run in vs["history"]],
+            "pages": [p["number"] for p in vs["pages"]],
+            "previous_url": vs["previous_url"],
+            "next_url": vs["next_url"],
+        }
+
+    assert await page(1) == {
+        "codebases": ["cb0", "cb1"],
+        "pages": [1, 2],
+        "previous_url": None,
+        "next_url": "/cupboard/history?page=2",
+    }
+    assert await page(2) == {
+        "codebases": ["cb2", "cb3"],
+        "pages": [1, 2, 3],
+        "previous_url": "/cupboard/history",
+        "next_url": "/cupboard/history?page=3",
+    }
+    assert await page(3) == {
+        "codebases": ["cb4"],
+        "pages": [1, 2, 3],
+        "previous_url": "/cupboard/history?page=2",
+        "next_url": None,
+    }
+    assert await page(4) == {
+        "codebases": [],
+        "pages": [1, 2, 3, 4],
+        "previous_url": "/cupboard/history?page=3",
+        "next_url": None,
+    }
 
 
 async def test_history(aiohttp_client, db):
@@ -717,7 +808,7 @@ async def test_workers_delete_unknown(aiohttp_client, db):
     assert resp.status == 404
 
 
-async def test_history_limit_zero_lists_no_runs(aiohttp_client, db):
+async def test_history_page_query(aiohttp_client, db):
     client = await create_client(aiohttp_client, db)
     async with db.acquire() as conn:
         await _insert_codebase(conn, "foo")
@@ -734,9 +825,14 @@ async def test_history_limit_zero_lists_no_runs(aiohttp_client, db):
     assert resp.status == 200
     assert "somerun" in await resp.text()
 
-    resp = await client.get("/cupboard/history?limit=0")
+    resp = await client.get("/cupboard/history?page=2")
     assert resp.status == 200
     assert "somerun" not in await resp.text()
+
+    for path in ["/cupboard/history", "/cupboard/queue"]:
+        for page in ["0", "-1", "x"]:
+            resp = await client.get(f"{path}?page={page}")
+            assert resp.status == 422, f"{path}?page={page}"
 
 
 async def test_write_history_shapes_publisher_rows_for_the_template(aiohttp_server):

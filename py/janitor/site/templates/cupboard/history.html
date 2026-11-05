@@ -3,6 +3,7 @@
     {% include "cupboard/sidebar.html" %}
 {% endblock sidebar %}
 {% from "run_util.html" import display_result_code %}
+{% from "cupboard/pager.html" import pager %}
 {% block page_title %}
     Cupboard - History
 {% endblock page_title %}
@@ -13,7 +14,6 @@
         <p>
             For what's coming up, see the <a href="queue">queue</a>.
         </p>
-        <p>Last {{ count }} runs:</p>
         <table class="docutils" border="1">
             <colgroup>
                 <col width="10%" />
@@ -60,8 +60,13 @@
                             {% if run.result_code != 'success' %}{{ run.description }}{% endif %}
                         </td>
                     </tr>
+                {% else %}
+                    <tr>
+                        <td colspan="7">No runs.</td>
+                    </tr>
                 {% endfor %}
             </tbody>
         </table>
+        {{ pager(page, pages, previous_url, next_url) }}
     </div>
 {% endblock body %}

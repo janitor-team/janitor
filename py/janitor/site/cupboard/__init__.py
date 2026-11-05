@@ -45,7 +45,7 @@ from .. import (
     is_qa_reviewer,
     worker_link_is_global,
 )
-from ..common import html_template
+from ..common import PAGE_SIZE, html_template, page_links
 from ..pkg import MergeProposalUserUrlResolver
 from ..setup import setup_postgres
 
@@ -62,21 +62,31 @@ async def handle_rejected(request):
         return await generate_rejected(conn, request.app["config"], campaign=campaign)
 
 
-@routes.get("/cupboard/history", name="history")
-@html_template("cupboard/history.html", headers={"Vary": "Cookie"})
-async def handle_history(request):
-    limit = int(request.query.get("limit", "100"))
-    offset = int(request.query.get("offset", "0"))
+class PageQuerySchema(Schema):
+    page = fields.Int(load_default=1, validate=validate.Range(min=1))
 
+
+async def generate_history(conn, url: URL, page: int, page_size: int = PAGE_SIZE):
     query = """\
 SELECT finish_time, codebase, campaign, worker.link AS worker_link,
 worker as worker_name, finish_time - start_time AS duration,
 result_code, id, description, failure_transient FROM run
 LEFT JOIN worker ON worker.name = run.worker
-ORDER BY finish_time DESC LIMIT $1 OFFSET $2"""
+ORDER BY finish_time DESC, id LIMIT $1 OFFSET $2"""
+    runs = await conn.fetch(query, page_size + 1, (page - 1) * page_size)
+    return {
+        "count": page_size,
+        "history": runs[:page_size],
+        **page_links(url, page, len(runs) > page_size),
+    }
+
+
+@routes.get("/cupboard/history", name="history")
+@html_template("cupboard/history.html", headers={"Vary": "Cookie"})
+@use_kwargs(PageQuerySchema(), locations=("query",))
+async def handle_history(request, page):
     async with request.app["pool"].acquire() as conn:
-        runs = await conn.fetch(query, limit, offset)
-    return {"count": limit, "history": runs}
+        return await generate_history(conn, request.rel_url, page)
 
 
 @routes.get("/cupboard/reprocess-logs", name="reprocess-logs")
@@ -109,15 +119,19 @@ async def handle_workers(request):
 
 @routes.get("/cupboard/queue", name="queue")
 @html_template("cupboard/queue.html", headers={"Vary": "Cookie"})
-async def handle_queue(request):
-    limit = int(request.query.get("limit", "100"))
+@use_kwargs(PageQuerySchema(), locations=("query",))
+async def handle_queue(request, page):
     from .queue import write_queue
 
-    return await write_queue(
+    ret = await write_queue(
         request.app["pool"],
         queue_status=request.app["runner_status"],
-        limit=limit,
+        limit=PAGE_SIZE + 1,
+        offset=(page - 1) * PAGE_SIZE,
     )
+    ret.update(page_links(request.rel_url, page, len(ret["queue"]) > PAGE_SIZE))
+    ret["queue"] = ret["queue"][:PAGE_SIZE]
+    return ret
 
 
 @routes.get("/cupboard/never-processed", name="never-processed")
