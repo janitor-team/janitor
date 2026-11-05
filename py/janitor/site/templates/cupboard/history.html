@@ -38,7 +38,9 @@
             <tbody valign="top">
                 {% for run in history %}
                     <tr class="row-even">
-                        <td>{{ format_timestamp(run.finish_time) }}</td>
+                        <td>
+                            <a class="reference external" href="c/{{ run.codebase }}/{{ run.id }}/">{{ format_timestamp(run.finish_time) }}</a>
+                        </td>
                         <td>
                             <a class="reference external" href="c/{{ run.codebase }}/">{{ run.codebase }}</a>
                         </td>
@@ -54,7 +56,7 @@
                         </td>
                         <td>{{ format_duration(run.duration) }}</td>
                         <td>
-                            <a class="reference external" href="c/{{ run.codebase }}/{{ run.id }}/">{{ display_result_code(run.result_code, run.failure_transient) |safe }}</a>
+                            <a class="reference external" href="result-codes/{{ run.result_code }}">{{ display_result_code(run.result_code, run.failure_transient) |safe }}</a>
                         </td>
                         <td>
                             {% if run.result_code != 'success' %}{{ run.description }}{% endif %}
