@@ -20,10 +20,6 @@ div.clearer {
 
 /* -- general body styles --------------------------------------------------- */
 
-div.body {
-    min-width: 450px;
-}
-
 div.body p, div.body dd, div.body li, div.body blockquote {
     -moz-hyphens: auto;
     -ms-hyphens: auto;
@@ -202,13 +198,17 @@ div.plain-document {
     margin: 30px auto 0 auto;
 }
 
-div.documentwrapper {
-    float: right;
-    width: 80%;
-}
-
 /* Keep the content clear of the fixed sidebar */
 @media screen and (min-width: 876px) {
+    div.documentwrapper {
+        float: right;
+        width: 80%;
+    }
+
+    div.body {
+        min-width: 450px;
+    }
+
     div.sphinxsidebar + div.documentwrapper {
         max-width: calc(100% - var(--sidebar-margin) - var(--sidebar-width));
     }
@@ -535,21 +535,11 @@ div.sphinxsidebar {
         float: initial;
         width: auto;
         margin-left: 0;
-        color: #FFF;
         font-size: medium;
         line-height: normal;
     }
 
     li.toctree-l1 { display: inline; font-size: small;  }
-
-    div.sphinxsidebar h3, div.sphinxsidebar h4, div.sphinxsidebar p,
-    div.sphinxsidebar h3 a {
-        color: white;
-    }
-
-    div.sphinxsidebar a {
-        color: #AAA;
-    }
 
     div.sphinxsidebar p.logo {
         display: none;
@@ -568,8 +558,16 @@ div.sphinxsidebar {
         min-height: 40px;
     }
 
-    div.footer {
-        display: none;
+    div.body table.docutils {
+        display: block;
+        width: fit-content;
+        max-width: 100%;
+        overflow-x: auto;
+    }
+
+    div.body table.docutils.wrap-last-column td:last-child {
+        overflow-wrap: anywhere;
+        min-width: 18em;
     }
 
     div.bodywrapper {
