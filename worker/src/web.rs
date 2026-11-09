@@ -61,10 +61,11 @@ async fn index(State(state): State<Arc<RwLock<AppState>>>) -> Response {
             None
         };
 
+    let metadata = state.metadata.as_ref().map(|m| m.lock().unwrap().clone());
     let template = IndexTemplate {
         assignment: state.assignment.as_ref(),
         lognames,
-        metadata: state.metadata.as_ref(),
+        metadata: metadata.as_ref(),
     };
     match template.render() {
         Ok(html) => axum::response::Html(html).into_response(),
@@ -111,6 +112,16 @@ async fn health() -> String {
 )]
 async fn assignment(State(state): State<Arc<RwLock<AppState>>>) -> Json<Option<Assignment>> {
     Json(state.read().unwrap().assignment.clone())
+}
+
+#[utoipa::path(
+    get,
+    path = "/intermediate-result",
+    responses((status = 200, description = "Metadata of the current run so far; null when there is none", body = Option<Metadata>))
+)]
+async fn intermediate_result(State(state): State<Arc<RwLock<AppState>>>) -> Json<Option<Metadata>> {
+    let metadata = state.read().unwrap().metadata.clone();
+    Json(metadata.map(|m| m.lock().unwrap().clone()))
 }
 
 #[utoipa::path(
@@ -361,6 +372,7 @@ fn routes() -> OpenApiRouter<Arc<RwLock<AppState>>> {
         .routes(routes!(health))
         .routes(routes!(kill))
         .routes(routes!(assignment))
+        .routes(routes!(intermediate_result))
         .routes(routes!(get_logs))
         .routes(routes!(get_log_file))
         .routes(routes!(get_log_id))
@@ -526,6 +538,38 @@ mod tests {
         let body: Assignment = serde_json::from_str(&get_body(response).await).unwrap();
         assert_eq!(body.id, "test");
         assert_eq!(body.queue_id, 1);
+    }
+
+    #[tokio::test]
+    async fn test_intermediate_result() {
+        async fn get(state: &Arc<RwLock<AppState>>) -> Option<Metadata> {
+            let request = Request::builder()
+                .uri("/intermediate-result")
+                .body(Body::empty())
+                .unwrap();
+            let response = app(state.clone()).oneshot(request).await.unwrap();
+            assert_eq!(response.status(), 200);
+            serde_json::from_str(&get_body(response).await).unwrap()
+        }
+
+        let state = Arc::new(RwLock::new(AppState::default()));
+        assert_eq!(get(&state).await, None);
+
+        // The run and the route share the metadata, so a change made by
+        // the run is served without touching the app state.
+        let mut expected = Metadata {
+            description: Some("Add bar".to_string()),
+            ..Metadata::default()
+        };
+        let metadata = Arc::new(std::sync::Mutex::new(expected.clone()));
+        state.write().unwrap().metadata = Some(metadata.clone());
+        assert_eq!(get(&state).await, Some(expected.clone()));
+        metadata.lock().unwrap().value = Some(42);
+        expected.value = Some(42);
+        assert_eq!(get(&state).await, Some(expected));
+
+        state.write().unwrap().metadata = None;
+        assert_eq!(get(&state).await, None);
     }
 
     #[tokio::test]
