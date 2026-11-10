@@ -329,11 +329,12 @@ class ReviewQuerySchema(Schema):
 @use_kwargs(ReviewPostSchema(), locations=("form",))
 async def handle_review_post(request, required_only, publishable_only, **form):
     from ...review import store_review
-    from .review import generate_review
+    from .review import generate_review, reviewed_run
 
     check_logged_in(request)
 
     post = await request.post()
+    reviewed = None
     async with request.app["pool"].acquire() as conn:
         if "verdict" in form:
             verdict, review_comment = parse_review_form(form)
@@ -351,6 +352,7 @@ async def handle_review_post(request, required_only, publishable_only, **form):
                 reviewer=user,
                 is_qa_reviewer=is_qa_reviewer(request),
             )
+            reviewed = await reviewed_run(conn, post["run_id"], verdict)
         text = await generate_review(
             conn,
             request,
@@ -360,6 +362,7 @@ async def handle_review_post(request, required_only, publishable_only, **form):
             campaigns=post.getall("campaign", None),
             publishable_only=publishable_only,
             required_only=required_only,
+            reviewed=reviewed,
         )
         return web.Response(
             content_type="text/html",
