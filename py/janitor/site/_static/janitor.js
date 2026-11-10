@@ -64,3 +64,22 @@ window.chartColors = {
    purple: 'rgb(153, 102, 255)',
    grey: 'rgb(201, 203, 207)'
 };
+
+// Swap an action button for its result. If the button still has the focus,
+// the focus moves to the result, otherwise #action-status reads it out.
+// Nothing happens if the button is already gone, such as after a second
+// click before the first answer came.
+replaceWithStatus = function(selector, text) {
+  var button = $(selector);
+  if (button.length === 0) {
+    return;
+  }
+  var result = $('<span tabindex="-1"></span>').text(text);
+  var focused = button.is(':focus');
+  button.replaceWith(result);
+  if (focused) {
+    result.focus();
+  } else {
+    $('#action-status').text(text);
+  }
+};
