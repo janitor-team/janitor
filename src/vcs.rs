@@ -594,6 +594,74 @@ mod tests {
         assert_eq!(branch.name().as_deref(), Some("lintian-fixes/main"));
     }
 
+    #[tokio::test]
+    async fn test_local_git_vcs_manager_revision_info() {
+        use breezyshim::branch::Branch;
+        use breezyshim::workingtree::WorkingTree;
+
+        breezyshim::init();
+        let td = tempfile::tempdir().unwrap();
+        let repo_path = td.path().join("mycodebase");
+        std::fs::create_dir(&repo_path).unwrap();
+        let wt = breezyshim::controldir::create_standalone_workingtree(&repo_path, "git").unwrap();
+        let commit = |message: &str| {
+            wt.build_commit()
+                .message(message)
+                .committer("Test <test@example.com>")
+                .allow_pointless(true)
+                .commit()
+                .unwrap()
+        };
+        let old_revid = commit("Initial packaging.");
+        let new_revid = commit("Set Rules-Requires-Root: no.");
+        wt.branch()
+            .controldir()
+            .create_branch(Some("lintian-fixes/main"))
+            .unwrap()
+            .generate_revision_history(&new_revid)
+            .unwrap();
+        // HEAD gets a commit that is not on the new branch.
+        wt.set_last_revision(&old_revid).unwrap();
+        let head_revid = commit("Only on main.");
+
+        let mgr = LocalGitVcsManager::new(td.path().to_path_buf());
+        let codebase = CodebaseName::new("mycodebase").unwrap();
+        let messages = |infos: Vec<RevisionInfo>| {
+            infos
+                .into_iter()
+                .map(|info| info.message)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            messages(
+                mgr.get_revision_info(&codebase, &RevisionId::null(), &new_revid)
+                    .await
+            ),
+            vec!["Set Rules-Requires-Root: no.", "Initial packaging."]
+        );
+        assert_eq!(
+            messages(
+                mgr.get_revision_info(&codebase, &old_revid, &new_revid)
+                    .await
+            ),
+            vec!["Set Rules-Requires-Root: no."]
+        );
+        assert_eq!(
+            messages(
+                mgr.get_revision_info(&codebase, &new_revid, &new_revid)
+                    .await
+            ),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            messages(
+                mgr.get_revision_info(&codebase, &RevisionId::null(), &head_revid)
+                    .await
+            ),
+            vec!["Only on main.", "Initial packaging."]
+        );
+    }
+
     #[test]
     fn test_remote_bzr_vcs_manager_repository_url() {
         let mgr = RemoteBzrVcsManager::new(Url::parse("https://vcs.example.com/bzr/").unwrap());
@@ -962,17 +1030,22 @@ impl VcsManager for LocalGitVcsManager {
         new_revid: &RevisionId,
     ) -> Vec<RevisionInfo> {
         let repo = self.get_repository(codebase).unwrap().unwrap();
-        let old_sha = repo.lookup_bzr_revision_id(old_revid).unwrap().0;
         let new_sha = repo.lookup_bzr_revision_id(new_revid).unwrap().0;
-        let old_sha_str = std::str::from_utf8(&old_sha).unwrap();
         let new_sha_str = std::str::from_utf8(&new_sha).unwrap();
+        let range = if old_revid.is_null() {
+            new_sha_str.to_string()
+        } else {
+            let old_sha = repo.lookup_bzr_revision_id(old_revid).unwrap().0;
+            let old_sha_str = std::str::from_utf8(&old_sha).unwrap();
+            format!("{}..{}", old_sha_str, new_sha_str)
+        };
         let repo_path = repo.user_transport().local_abspath(Path::new(".")).unwrap();
 
         // Use git log with a format that separates commit hash and message with a NUL byte
         let output = tokio::process::Command::new("git")
             .arg("log")
             .arg("--format=%H%x00%s")
-            .arg(&format!("{}..{}", old_sha_str, new_sha_str))
+            .arg(&range)
             .current_dir(&repo_path)
             .output()
             .await
