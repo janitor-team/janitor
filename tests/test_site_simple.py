@@ -19,6 +19,8 @@ import base64
 import hashlib
 import inspect
 import json
+import pathlib
+import re
 import tempfile
 from datetime import datetime, timedelta, timezone
 
@@ -32,6 +34,7 @@ from bs4 import BeautifulSoup
 from fakeredis.aioredis import FakeRedis
 from yarl import URL
 
+import janitor.site
 from janitor import utcnow
 from janitor.config import read_string as read_config_string
 from janitor.site.pkg import generate_done_list
@@ -505,6 +508,14 @@ async def _openid_site(
         redis=FakeRedis(),
     )
     client = await aiohttp_client(app)
+    if "openid_ready" not in app:
+        # Under a path, create_app() returns the app that the site is mounted in.
+        (mount,) = [
+            r
+            for r in app.router.resources()
+            if isinstance(r, web.PrefixedSubAppResource)
+        ]
+        app = mount.get_info()["app"]
     await asyncio.wait_for(app["openid_ready"].wait(), 10)
     return client
 
@@ -1244,3 +1255,74 @@ async def test_generate_done_list(aiohttp_server):
     # A time without an offset is read as UTC, one with an offset is
     # passed on as it is.
     assert received == ["2026-11-12T00:00:00+00:00", "2026-11-12T10:00:00+02:00"]
+
+
+def test_templates_link_under_the_site_root():
+    templates = pathlib.Path(janitor.site.__file__).parent / "templates"
+    found = [
+        f"{path.relative_to(templates)}: {m.group()}"
+        for path in sorted(templates.rglob("*.html"))
+        for m in re.finditer(
+            r"""(href|src|action)="/[^/]|["']/(api|cupboard|_static|login)\b""",
+            path.read_text(),
+        )
+    ]
+    assert found == []
+
+
+async def test_site_under_the_path_of_its_external_url(
+    aiohttp_client, database_location
+):
+    # publisher_url sets up GPG, whose cleanup add_subapp() must accept.
+    _private_app, app = await create_app(
+        config=create_config(database_location),
+        external_url="https://example.com/janitor/",
+        publisher_url="http://publisher.invalid/",
+        redis=FakeRedis(),
+    )
+    client = await aiohttp_client(app)
+    assert (await client.get("/cupboard/")).status == 404
+    for path in ["/", "/lintian-fixes/candidates", "/cupboard/"]:
+        resp = await client.get("/janitor" + path)
+        assert resp.status == 200, path
+        soup = BeautifulSoup(await resp.text(), "html.parser")
+        links = [
+            tag[attr]
+            for attr in ("href", "src", "action")
+            for tag in soup.select(f'[{attr}^="/"]')
+        ]
+        assert [link for link in links if not link.startswith("/janitor/")] == []
+
+
+async def test_login_under_the_path_of_the_external_url(
+    aiohttp_client, aiohttp_server, database_location
+):
+    provider = await _start_provider(aiohttp_server, userinfo=ALICE)
+    client = await _openid_site(
+        aiohttp_client,
+        database_location,
+        provider,
+        external_url="https://example.com/janitor/",
+    )
+    resp = await client.get(
+        "/janitor/login",
+        params={"url": "/janitor/cupboard/c/foo/r1/../../../../../grafana/"},
+        allow_redirects=False,
+    )
+    assert resp.status == 400
+    resp = await client.get(
+        "/janitor/login",
+        params={"url": "https://example.com/janitor/cupboard/queue"},
+        allow_redirects=False,
+    )
+    redirect_uri = URL(resp.headers["Location"]).query["redirect_uri"]
+    assert redirect_uri == "https://example.com/janitor/oauth/callback"
+    assert resp.cookies["back_url"]["path"] == "/janitor/"
+    resp = await client.get(
+        "/janitor/oauth/callback",
+        params={"code": "authcode", "state": "mystate"},
+        cookies={"state": "mystate"},
+        allow_redirects=False,
+    )
+    assert resp.headers["Location"] == "/janitor/cupboard/queue"
+    assert resp.cookies["session_id"]["path"] == "/janitor/"

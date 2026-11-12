@@ -23,9 +23,9 @@
             }
 
             function allowReview(codebase, run_id, campaign) {
-                $('#full-run-link').attr('href', "/cupboard/c/" + codebase + "/" + run_id + "/");
+                $('#full-run-link').attr('href', "{{ site_root }}/cupboard/c/" + codebase + "/" + run_id + "/");
                 $('#run-campaign').text(campaign);
-                $('#run-codebase').attr('href', "/cupboard/c/" + codebase + "/").text(codebase);
+                $('#run-codebase').attr('href', "{{ site_root }}/cupboard/c/" + codebase + "/").text(codebase);
                 $('#run-id').attr('value', run_id);
                 $('#codebase').attr('value', codebase);
                 $('.review-button').prop('disabled', false);
@@ -91,7 +91,7 @@
             function refreshData(cb) {
                 console.log("Updating backlog of todo items");
                 $.ajax({
-                    url: {{ needs_review_url | tojson }},
+                    url: {{ (site_root ~ needs_review_url) | tojson }},
                     dataType: 'json',
                     success: function(data) {
                         data.forEach(function(entry) {
@@ -113,7 +113,7 @@
                 var run_url = $('#full-run-link').attr('href');
                 console.log("Submitting review " + verdict + " for run " + codebase + "/" + run_id);
                 disallowReview();
-                $.ajax('/api/run/' + run_id, {
+                $.ajax('{{ site_root }}/api/run/' + run_id, {
                     type: "POST",
                     data: {
                         'verdict': verdict,
@@ -127,7 +127,7 @@
                        {% if user %}
                            alert('failed to submit review: not authorized');
                        {% else %}
-                           window.location.replace("/login?url=" + encodeURI(window.location.href));
+                           window.location.replace("{{ site_root }}/login?url=" + encodeURI(window.location.href));
                        {% endif %}
                        },
                        200: function() {
