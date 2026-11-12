@@ -6,6 +6,8 @@ import pwd
 import shlex
 import subprocess
 
+from debian.deb822 import Deb822
+
 from janitor.config import get_distribution, read_config
 
 
@@ -17,24 +19,26 @@ def create_chroot(
     include=[],  # noqa: B006
     setup_hooks=[],  # noqa: B006
 ):
+    sources = Deb822()
+    sources["Types"] = "deb"
+    sources["URIs"] = distro.archive_mirror_uri
+    sources["Suites"] = " ".join([distro.name, *distro.extra])
+    sources["Components"] = " ".join(distro.component)
+    if distro.signed_by:
+        sources["Signed-By"] = distro.signed_by
+        keyring = shlex.quote(distro.signed_by)
+        setup_hooks = [*setup_hooks, f'install -D -m 644 {keyring} "$1"{keyring}']
     cmd = [
         "mmdebstrap",
         "--variant=buildd",
         distro.name,
         sbuild_path,
-        distro.archive_mirror_uri,
+        "-",
         "--mode=unshare",
         f"--arch={sbuild_arch}",
     ]
-    cmd.append("--components=" + ",".join(distro.component))
     if include:
         cmd.append("--include=" + ",".join(include))
-    for name in distro.extra:
-        cmd.append(
-            "--extra-repository=deb {} {} {}".format(
-                distro.archive_mirror_uri, name, " ".join(distro.component)
-            )
-        )
 
     for setup_hook in setup_hooks:
         cmd.append("--setup-hook=" + setup_hook)
@@ -43,7 +47,7 @@ def create_chroot(
     os.makedirs(dirname, exist_ok=True)
 
     print(shlex.join(cmd))
-    subprocess.check_call(cmd)
+    subprocess.run(cmd, input=sources.dump(), text=True, check=True)
 
     for suite in suites:
         link = os.path.join(dirname, f"{suite}-{sbuild_arch}-sbuild.tar.xz")
