@@ -59,6 +59,7 @@ from . import (
     highlight_diff,
     is_qa_reviewer,
     serve_run_log,
+    site_root,
 )
 from .api_tokens import api_token_middleware
 from .common import fetch_run_detail, render_template_for_request
@@ -238,7 +239,7 @@ async def handle_codebase_schedule(request):
     check_logged_in(request)
     codebase = request.match_info["codebase"]
     campaign = request.match_info["campaign"]
-    page = str(URL("/") / campaign / "c" / codebase / "")
+    page = str(URL(site_root(request) + "/") / campaign / "c" / codebase / "")
     try:
         form = await _load_schedule_form(request)
     except ValidationError as e:
@@ -256,7 +257,7 @@ async def handle_codebase_schedule(request):
 async def handle_run_reschedule(request):
     check_logged_in(request)
     run_id = request.match_info["run_id"]
-    page = str(URL("/cupboard/run") / run_id / "")
+    page = str(URL(site_root(request) + "/cupboard/run") / run_id / "")
     try:
         form = await _load_schedule_form(request)
     except ValidationError as e:
@@ -274,7 +275,7 @@ async def handle_run_reschedule(request):
 async def handle_schedule_control(request):
     check_logged_in(request)
     run_id = request.match_info["run_id"]
-    page = str(URL("/cupboard/run") / run_id / "")
+    page = str(URL(site_root(request) + "/cupboard/run") / run_id / "")
     try:
         form = await _load_schedule_form(request)
     except ValidationError as e:
