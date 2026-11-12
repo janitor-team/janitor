@@ -34,8 +34,10 @@ from ..service import (
     add_service_arguments,
     create_private_app,
     load_config,
+    mount_under_site_root,
     serve,
     setup_logging,
+    setup_site_root,
     setup_static,
 )
 from ..setup import (
@@ -77,7 +79,7 @@ def create_public_app(
     app.middlewares.insert(0, metrics_middleware)
     app.middlewares.insert(0, openid_middleware)
     app.middlewares.append(state.asyncpg_error_middleware)
-    app["external_url"] = URL(external_url) if external_url else None
+    setup_site_root(app, external_url)
     app["internal_git_url"] = internal_git_url
     # The site, on the same host, serves /login and shares its sessions.
     app["login_on_site"] = bool(
@@ -101,7 +103,7 @@ def create_public_app(
     setup_artifact_manager(app)
     setup_logfile_manager(app)
     setup_static(app, minified=minified)
-    return app
+    return mount_under_site_root(app)
 
 
 def parse_evaluate_url(value: str) -> URL:

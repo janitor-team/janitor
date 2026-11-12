@@ -65,11 +65,11 @@
                 <li>
                     Diff:
                     {% if run.result_branches|selectattr(0, 'equalto', 'main')|list %}
-                        <a href="/api/run/{{ run_id }}/diff">raw diff</a>,
+                        <a href="{{ site_root }}/api/run/{{ run_id }}/diff">raw diff</a>,
                     {% endif %}
                     {% if debdiff %}
-                        <a href="/api/run/{{ run_id }}/debdiff?filter_boring=true">raw debdiff</a>,
-                        <a href="/api/run/{{ run_id }}/diffoscope?filter_boring=true">diffoscope</a> (<a href="/api/run/{{ run_id }}/diffoscope">unfiltered</a>)
+                        <a href="{{ site_root }}/api/run/{{ run_id }}/debdiff?filter_boring=true">raw debdiff</a>,
+                        <a href="{{ site_root }}/api/run/{{ run_id }}/diffoscope?filter_boring=true">diffoscope</a> (<a href="{{ site_root }}/api/run/{{ run_id }}/diffoscope">unfiltered</a>)
                     {% else %}
                         binary diffs are not available (missing control run - {{ schedule_control_button(run.id, "schedule control run", id="schedule-control-diff", accesskey=None) }})
                     {% endif %}
@@ -139,7 +139,7 @@
                 {{ debdiff|safe }}
             {% else %}
                 <p>
-                    Debdiff is too long (more than 200 lines). Download the <a href="/api/run/{{ run_id }}/debdiff?filter_boring=1">raw debdiff</a>.
+                    Debdiff is too long (more than 200 lines). Download the <a href="{{ site_root }}/api/run/{{ run_id }}/debdiff?filter_boring=1">raw debdiff</a>.
                 </p>
             {% endif %}
         {% endif %}
@@ -176,7 +176,7 @@
             <ul>
                 {% for followup in followups %}
                     <li>
-                        <a href="/{{ followup['campaign'] }}/c/{{ followup['codebase'] }}/">
+                        <a href="{{ site_root }}/{{ followup['campaign'] }}/c/{{ followup['codebase'] }}/">
                         {{ followup['campaign'] }} for {{ followup['codebase'] }}</a>
                     </li>
                 {% endfor %}

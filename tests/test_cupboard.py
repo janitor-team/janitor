@@ -1338,7 +1338,13 @@ async def test_main_without_setting(tmp_path, setting):
     assert e.value.code == f"{path} has no {setting}"
 
 
-async def create_service_client(aiohttp_client, postgresql, tmp_path, redis=None):
+async def create_service_client(
+    aiohttp_client,
+    postgresql,
+    tmp_path,
+    redis=None,
+    external_url="https://example.com/",
+):
     config = read_config_string(f"""\
 campaign {{ name: "lintian-fixes" }}
 artifact_location: "{tmp_path}"
@@ -1350,7 +1356,7 @@ oauth2_provider {{ base_url: "https://login.example/" }}
         publisher_url="http://localhost:9912/",
         runner_url="http://localhost:9911/",
         differ_url="http://localhost:9920/",
-        external_url="https://example.com/",
+        external_url=external_url,
         redis=redis or FakeRedis(),
     )
     return await aiohttp_client(app)
@@ -1381,6 +1387,29 @@ async def test_service_shares_site_sessions(
         assert (resp.status, resp.headers["Location"]) == (
             302,
             "/login?url=https://example.com/cupboard/reprocess-logs",
+        )
+        await client.close()
+
+
+async def test_service_under_the_path_of_its_external_url(
+    aiohttp_client, postgresql_factory, tmp_path
+):
+    with postgresql_factory() as postgresql:
+        client = await create_service_client(
+            aiohttp_client,
+            postgresql,
+            tmp_path,
+            external_url="https://example.com/janitor/",
+        )
+        assert (await client.get("/cupboard/")).status == 404
+        assert (await client.get("/janitor/cupboard/")).status == 200
+        resp = await client.get(
+            "/janitor/cupboard/reprocess-logs",
+            headers={"Sec-Fetch-Mode": "navigate"},
+            allow_redirects=False,
+        )
+        assert resp.headers["Location"] == (
+            "/janitor/login?url=https://example.com/janitor/cupboard/reprocess-logs"
         )
         await client.close()
 

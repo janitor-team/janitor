@@ -154,6 +154,25 @@ pass its URL to both as `--git-url`. If the codebases use another URL for it,
 e.g. one on an internal network, pass that as `--internal-git-url` and the
 public one is shown instead. The bzr store takes `--path-prefix` too.
 
+### Serving the site under a path
+
+The site and the cupboard serve their pages under the path of
+`--external-url`. With `--external-url https://example.com/janitor/`,
+the pages, the API, the static files and the login are all under
+`/janitor/`, and the cupboard is under `/janitor/cupboard/`, so the
+reverse proxy must pass that path on unchanged. The links in the pages
+and the login cookies use the path too, and the OAuth callback is
+`https://example.com/janitor/oauth/callback`.
+
+The apt lines and the clone URLs the site shows are under the path as
+well, so the proxy also needs to send `/janitor/dists/` to
+`janitor-archive` as `/dists/`. With `--path-prefix /janitor/git`,
+`janitor-git-store` serves `/janitor/git/` itself, and with
+`--path-prefix /janitor/bzr`, `janitor-bzr-store` serves `/janitor/bzr/`
+itself, so the proxy passes those paths on unchanged. With `--git-url`,
+the git clone URLs use that URL instead. The admin ports (`/health` and
+`/metrics`) are not under the path.
+
 ## Web UI login
 
 The web UI supports OAuth2 login, configured via `oauth2_provider` in

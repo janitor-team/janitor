@@ -54,6 +54,7 @@ from . import (
     highlight_diff,
     is_publisher,
     serve_run_log,
+    site_root,
 )
 from .api_tokens import api_token_middleware
 from .common import fetch_run_detail, render_template_for_request
@@ -227,7 +228,7 @@ async def handle_codebase_schedule(request):
     check_logged_in(request)
     codebase = request.match_info["codebase"]
     campaign = request.match_info["campaign"]
-    page = str(URL("/") / campaign / "c" / codebase / "")
+    page = str(URL(site_root(request) + "/") / campaign / "c" / codebase / "")
     try:
         form = await load_schedule_form(request)
     except ValidationError as e:
