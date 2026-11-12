@@ -52,9 +52,10 @@ bugtracker {
 distribution {
   name: "unstable"
   archive_mirror_uri: "http://deb.debian.org/debian"
-  # Keyring used to verify archive_mirror_uri. Optional; apt's default
-  # trust store is used if unset.
-  # signed_by: "/usr/share/keyrings/debian-archive-keyring.gpg"
+  # ASCII-armored key used to verify archive_mirror_uri. The chroot's apt
+  # sources carry it inline. Optional; apt's default trust store is used
+  # if unset.
+  # signed_by: "/etc/apt/keyrings/debian-archive-keyring.asc"
   component: "main"
   chroot: "unstable-amd64-sbuild"
   # Extra schroot aliases, beyond the default "<name>-<arch>-sbuild". Optional.
