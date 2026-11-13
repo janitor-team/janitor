@@ -238,6 +238,15 @@ async fn body_text(resp: Response) -> String {
     String::from_utf8(body_bytes(resp).await.to_vec()).unwrap()
 }
 
+/// The `href` of every link in an HTML page, with entities such as
+/// `&#x2F;` decoded as a browser does.
+fn hrefs(html: &str) -> Vec<String> {
+    select::document::Document::from(html)
+        .find(select::predicate::Name("a"))
+        .filter_map(|a| a.attr("href").map(str::to_string))
+        .collect()
+}
+
 async fn body_json<T: serde::de::DeserializeOwned>(resp: Response) -> T {
     serde_json::from_slice(&body_bytes(resp).await).unwrap()
 }
@@ -1660,18 +1669,32 @@ db_test! {
             commits.push((name, message, commit));
         }
 
-        let state = build_state(&tmp, &test_db, AppRole::Public).await;
-        let app = web::create_public_app(state, 0);
-        for (name, message, commit) in commits.iter().chain(commits.iter()) {
-            let resp = call(&app, browser_get(&format!("/git/{}/tree/main/", name))).await;
+        for prefix in ["/git", "/janitor/git", ""] {
+            let mut state = build_state(&tmp, &test_db, AppRole::Public).await;
+            let mut config = (*state.config).clone();
+            config.git.path_prefix = prefix.to_string();
+            state.config = Arc::new(config);
+            let app = web::create_public_app(state, 0);
+
+            let resp = call(&app, browser_get(&format!("{}/", prefix))).await;
             assert_eq!(resp.status(), 200);
             let body = body_text(resp).await;
-            assert!(body.contains(message.as_str()), "{} page: {}", name, body);
-            let link = format!("/git/{}/commit/{}/", name, commit);
-            assert!(body.contains(&link), "{} page lacks {}: {}", name, link, body);
-            for (other, other_message, _) in &commits {
-                if other != name {
-                    assert!(!body.contains(other_message.as_str()), "{} page: {}", name, body);
+            let link = format!("{}/alpha/", prefix);
+            assert!(hrefs(&body).contains(&link), "list lacks {}: {}", link, body);
+
+            for (name, message, commit) in commits.iter().chain(commits.iter()) {
+                let resp = call(&app, browser_get(&format!("{}/{}/tree/main/", prefix, name))).await;
+                assert_eq!(resp.status(), 200);
+                let body = body_text(resp).await;
+                assert!(body.contains(message.as_str()), "{} page: {}", name, body);
+                let link = format!("{}/{}/commit/{}/", prefix, name, commit);
+                assert!(body.contains(&link), "{} page lacks {}: {}", name, link, body);
+                let static_link = format!("\"{}/_static/", prefix);
+                assert!(body.contains(&static_link), "{} page lacks {}: {}", name, static_link, body);
+                for (other, other_message, _) in &commits {
+                    if other != name {
+                        assert!(!body.contains(other_message.as_str()), "{} page: {}", name, body);
+                    }
                 }
             }
         }
@@ -1856,7 +1879,11 @@ db_test! {
         let body = body_text(resp).await;
         // Regression for janitor.debian.net#112: link must be
         // /git/<repo>/ with the /git/ prefix and trailing slash.
-        assert!(body.contains("href=\"/git/alpha/\""), "body missing canonical link:\n{}", body);
+        assert!(
+            hrefs(&body).contains(&"/git/alpha/".to_string()),
+            "body missing canonical link:\n{}",
+            body
+        );
     }
 }
 
