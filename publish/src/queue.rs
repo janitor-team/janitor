@@ -313,6 +313,7 @@ pub async fn publish_pending_ready(
                 &policy_command,
                 push_budget.remaining(),
                 require_binary_diff,
+                &state.http_client,
             ),
         )
         .await;

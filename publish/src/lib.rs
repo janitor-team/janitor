@@ -2784,6 +2784,7 @@ pub async fn publish_from_policy(
     require_binary_diff: bool,
     force: bool,
     requester: Option<&str>,
+    http_client: &reqwest_middleware::ClientWithMiddleware,
 ) -> Result<Option<Mode>, Box<dyn std::error::Error + Send + Sync>> {
     if command.is_empty() {
         log::warn!("no command set for {}", run.id);
@@ -2851,6 +2852,7 @@ pub async fn publish_from_policy(
         }
     };
     let target_branch_url = role_branch_url(target_branch_url, Some(&remote_branch_name));
+    let derived_name = derived_branch_name(conn, campaign_config, run, role).await?;
 
     // Bail if this run has already been published for this
     // (target_url, branch_name, revision) tuple.
@@ -2864,9 +2866,10 @@ pub async fn publish_from_policy(
         if crate::state::already_published(
             conn,
             &target_branch_url,
-            branch_name_for_lookup,
+            &[branch_name_for_lookup, &derived_name],
             &revision,
             &modes_to_check,
+            http_client,
         )
         .await?
         {
@@ -2954,8 +2957,6 @@ pub async fn publish_from_policy(
             require_binary_diff = false;
         }
     }
-
-    let derived_name = derived_branch_name(conn, campaign_config, run, role).await?;
 
     let vcs_manager = match run.vcs_type.and_then(|v| vcs_managers.get(&v)) {
         Some(m) => m.as_ref(),
@@ -5228,6 +5229,7 @@ async fn consider_publish_run(
     command: &str,
     push_limit: Option<usize>,
     require_binary_diff: bool,
+    http_client: &reqwest_middleware::ClientWithMiddleware,
 ) -> Result<PublishRunOutcome, PublishError> {
     log::info!(
         "Considering publish for run {} (campaign: {}, codebase: {})",
@@ -5396,6 +5398,7 @@ async fn consider_publish_run(
             require_binary_diff,
             false, // force: main queue loop is not an override
             Some("publisher (publish pending)"),
+            http_client,
         )
         .await;
 
