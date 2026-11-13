@@ -296,6 +296,7 @@ pub async fn publish_pending_ready(
                 &policy_command,
                 push_limit.map(|limit| limit - published_count),
                 require_binary_diff,
+                &state.http_client,
             ),
         )
         .await;

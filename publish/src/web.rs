@@ -1196,6 +1196,7 @@ async fn consider(State(state): State<Arc<AppState>>, Path(id): Path<RunId>) -> 
             &command,
             None,
             state.require_binary_diff,
+            &state.http_client,
         )
         .await
         {
