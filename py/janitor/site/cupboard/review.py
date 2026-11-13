@@ -57,6 +57,24 @@ async def reviewed_run(conn, run_id, verdict):
     return dict(run, verdict=verdict)
 
 
+def needs_review_url(campaigns, *, publishable_only, required_only):
+    """Return the needs-review URL the review page refills from.
+
+    That is the campaign's URL when the page is for one campaign, and the URL
+    for all campaigns otherwise.
+    """
+    api_url = URL("/cupboard/api")
+    if campaigns and len(campaigns) == 1:
+        path = api_url / campaigns[0] / "needs-review"
+    else:
+        path = api_url / "needs-review"
+    query = {
+        "required_only": "true" if required_only else "false",
+        "publishable_only": "true" if publishable_only else "false",
+    }
+    return str(path.with_query(query))
+
+
 async def generate_review(
     conn,
     request,
@@ -124,6 +142,9 @@ async def generate_review(
         "evaluate_url": str(request.app["evaluate_url"]),
         "publishable_only": publishable_only,
         "required_only": required_only,
+        "needs_review_url": needs_review_url(
+            campaigns, publishable_only=publishable_only, required_only=required_only
+        ),
         "reviewed": reviewed,
         "verdict_labels": VERDICT_LABELS,
         "todo": [
