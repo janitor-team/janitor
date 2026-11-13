@@ -12,9 +12,9 @@ pub struct ResultMessage {
     /// ID of the run that produced the result.
     pub log_id: RunId,
     /// Revision ID of the resulting branch.
-    pub revision: String,
+    pub revision: Option<String>,
     /// Revision ID of the base branch.
-    pub main_branch_revision: String,
+    pub main_branch_revision: Option<String>,
     /// Codebase name.
     pub codebase: CodebaseName,
 }
