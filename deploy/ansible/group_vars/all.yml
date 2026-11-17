@@ -83,6 +83,10 @@ janitor_publish_policies:
 # ansible-playbook (<campaign>.md and <campaign>.txt), or empty.
 janitor_proposal_templates: ""
 
+# Optional: a "generic" campaign, which builds a codebase's branch with
+# ognibuild on the worker, without a chroot or a Debian package.
+enable_generic_campaign: false
+
 # Services on a [control] host, in start order. Each has a Dockerfile_<name> image.
 janitor_control_services:
   - git_store
