@@ -239,20 +239,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             janitor_worker::client::Client::new(base_url, auth, janitor_worker::DEFAULT_USER_AGENT)
                 .expect("Failed to create HTTP client");
         loop {
-            let exit_code = match janitor_worker::process_single_item(
+            let outcome = janitor_worker::process_single_item(
                 &client,
                 my_url.as_ref(),
                 &node_name,
                 jenkins_build_url.as_ref(),
-                args.prometheus.as_ref(),
                 args.codebase.as_ref(),
                 args.campaign.as_ref(),
                 args.tee,
                 Some(&args.output_directory),
                 state.clone(),
             )
-            .await
-            {
+            .await;
+
+            // One group per worker. Nothing changes while the queue is empty.
+            if let Some(prometheus) = args.prometheus.as_ref() {
+                if !matches!(outcome, Err(janitor_worker::SingleItemError::EmptyQueue)) {
+                    if let Err(e) = janitor_service::metrics::push_to_gateway(
+                        prometheus,
+                        "janitor.worker",
+                        maplit::hashmap! { "instance" => node_name.as_str() },
+                    )
+                    .await
+                    {
+                        log::warn!("Failed to push metrics to Prometheus gateway: {}", e);
+                    }
+                }
+            }
+
+            let exit_code = match outcome {
                 Err(janitor_worker::SingleItemError::AssignmentFailure(e)) => {
                     log::error!("failed to get assignment: {}", e);
                     if args.r#loop {
