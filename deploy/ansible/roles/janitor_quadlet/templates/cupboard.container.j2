@@ -1,0 +1,16 @@
+# Managed by Ansible (roles/janitor_quadlet).
+[Unit]
+Description=Janitor cupboard
+After=janitor-site.service janitor-runner.service janitor-publish.service janitor-differ.service
+
+[Container]
+Image=ghcr.io/jelmer/janitor/cupboard:latest
+ContainerName=janitor-cupboard
+Network=host
+# The image's ENTRYPOINT already sets the port and address, so replace it.
+Entrypoint=janitor-cupboard
+Exec=--host {{ janitor_listen_address }} --port 8081 --public-port 8091 --config /mnt/janitor/janitor.conf --differ-url http://{{ janitor_listen_address }}:9920/ --publisher-url http://{{ janitor_listen_address }}:9912/ --runner-url http://{{ janitor_listen_address }}:9911/ --external-url {{ janitor_external_url }}
+Volume={{ janitor_home }}/janitor.conf:/mnt/janitor/janitor.conf:ro
+Volume={{ janitor_home }}/data/logs:/mnt/janitor/data/logs:ro
+Volume={{ janitor_home }}/data/artifacts:/mnt/janitor/data/artifacts:ro
+{% include 'common.j2' %}
