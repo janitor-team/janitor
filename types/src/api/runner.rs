@@ -1050,6 +1050,9 @@ pub struct DebianBuildAssignment {
     /// Chroot to build in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chroot: Option<String>,
+    /// Session to build in, in ognibuild's syntax.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
     /// Base apt repository of the distribution, as
     /// `<mirror> <distribution> <components>`; only sent when the
     /// distribution has a mirror and components.
