@@ -57,6 +57,11 @@ janitor_worker_password: "{{ (janitor_workers | selectattr('name', 'equalto', wo
 # made from it.
 janitor_distribution: unstable
 janitor_archive_mirror: http://deb.debian.org/debian
+# Its archive components, separated by spaces as in a deb822 Components
+# field, also those of the sbuild chroot tarball. Add contrib, non-free
+# and non-free-firmware when packages build-depend on them. The chroot
+# takes a change at its next remake by janitor-sbuild-chroot.timer.
+janitor_distribution_components: main
 # The lintian-fixes campaign's build distribution, also in the worker's sbuild chroot name.
 janitor_lintian_fixes_build_distribution: lintian-fixes
 # The lintian-fixes campaign's command.
@@ -113,6 +118,15 @@ janitor_sbuild_chroot: "{{ janitor_distribution }}-amd64-sbuild"
 janitor_sbuild_chroot_aliases:
   - "{{ janitor_lintian_fixes_build_distribution }}-amd64-sbuild"
   - unchanged-amd64-sbuild
+# Extra apt sources in the sbuild chroot: {name, uris, suites,
+# components, key}. key is an ASCII-armored OpenPGP key file (.asc) on
+# the Ansible controller. It goes inline into the source's Signed-By, so
+# it is trusted only for that source. Changing these remakes the chroot.
+janitor_sbuild_extra_sources: []
+# The build command of janitor.conf's distribution and the lintian-fixes
+# campaign. With --build-dep-resolver=aptitude, a build dependency can come
+# from an extra source apt does not pick by default, such as experimental.
+janitor_sbuild_build_command: sbuild -Asv --no-clean-source
 # The published worker image has neither ognibuild, whose "ogni cache-env"
 # makes the build session image, nor codemods (docs/production.md, "Worker
 # images"). The playbook builds a derived image with ognibuild and the

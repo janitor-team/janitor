@@ -27,6 +27,11 @@
   no_log: true
   when: "'worker' in janitor_services"
 
+# Before the units: the worker mounts their directory.
+- name: Deploy the sbuild chroot's extra apt sources
+  ansible.builtin.import_tasks: sbuild_apt.yml
+  when: "'worker' in janitor_services"
+
 - name: Deploy the quadlet units
   # The file name sets the unit name.
   ansible.builtin.template:
@@ -138,11 +143,28 @@
   changed_when: "'Successfully cached' in ogni_cache_env.stderr"
   when: "'worker' in janitor_services"
 
+# Kept until a remake succeeds, so a failed one is tried again on the next run.
+- name: Mark the sbuild chroot tarball for remaking when its extra apt sources changed
+  ansible.builtin.file:
+    path: "{{ janitor_home }}/sbuild-chroot.remake"
+    state: touch
+    owner: "{{ ansible_user }}"
+    mode: "0644"
+  when:
+    - "'worker' in janitor_services"
+    - janitor_sbuild_sources is changed or janitor_sbuild_apt_removed is changed
+
 # sbuild's unshare-mode tarball (janitor_quadlet_sbuild_chroot_build).
 - name: Check whether the sbuild chroot tarball exists
   ansible.builtin.stat:
     path: "{{ janitor_home }}/data/sbuild/{{ janitor_sbuild_chroot }}.tar.xz"
   register: chroot_tarball
+  when: "'worker' in janitor_services"
+
+- name: Check whether the sbuild chroot tarball is marked for remaking
+  ansible.builtin.stat:
+    path: "{{ janitor_home }}/sbuild-chroot.remake"
+  register: chroot_remake
   when: "'worker' in janitor_services"
 
 - name: Build the sbuild chroot tarball
@@ -152,7 +174,13 @@
     XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[ansible_user][1] }}"
   ansible.builtin.command: podman exec janitor-worker sh -c "{{ janitor_quadlet_sbuild_chroot_build }}"
   changed_when: true
-  when: "'worker' in janitor_services and not chroot_tarball.stat.exists"
+  when: "'worker' in janitor_services and (not chroot_tarball.stat.exists or chroot_remake.stat.exists)"
+
+- name: Clear the remake mark
+  ansible.builtin.file:
+    path: "{{ janitor_home }}/sbuild-chroot.remake"
+    state: absent
+  when: "'worker' in janitor_services and chroot_remake.stat.exists"
 
 - name: Link the chroot tarball under each campaign build distribution's name
   ansible.builtin.file:

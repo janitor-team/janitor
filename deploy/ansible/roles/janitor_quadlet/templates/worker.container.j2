@@ -23,6 +23,8 @@ Volume=/etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
 # The build images survive a container restart.
 Volume={{ janitor_home }}/data/sbuild:/root/.cache/sbuild:rw
 Volume={{ janitor_home }}/data/ognibuild:/root/.cache/ognibuild:rw
+# mmdebstrap's further sources when it makes the sbuild chroot tarball.
+Volume={{ janitor_home }}/sbuild-apt:/etc/janitor/sbuild-apt:ro
 # The image's ENTRYPOINT already sets the port and address, so replace it.
 # tini-static is PID 1 and reaps what janitor-worker's children leave behind.
 {% set has_init = true %}
