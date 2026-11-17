@@ -1,11 +1,10 @@
 ---
-- name: Deploy Janitor on one host
+# One play per inventory group. A single host in every group gets all of
+# them. See inventory.ini.
+- name: Check the variables
   hosts: janitor
-  become: true
-  vars:
-    # Every service listens here. Caddy serves them on the public addresses.
-    janitor_listen_address: 127.0.0.1
-  pre_tasks:
+  gather_facts: false
+  tasks:
     - name: Check a site login has an OpenID Connect provider
       ansible.builtin.assert:
         that:
@@ -16,6 +15,19 @@
         quiet: true
       when: (oauth_client_id | default('') | string | length) > 0
 
+    - name: Check every worker has a password of its own
+      ansible.builtin.assert:
+        that:
+          - passwords | select('equalto', '') | list | length == 0
+          - passwords | unique | length == passwords | length
+        fail_msg: Every janitor_workers entry needs a password of its own.
+        quiet: true
+      vars:
+        passwords: "{{ janitor_workers | map(attribute='password') | map('string') | list }}"
+
+- name: Deploy the Janitor control services
+  hosts: control
+  become: true
   roles:
     - base
     # Clones the source. roles/postgres loads schema/*.sql from it.
@@ -24,5 +36,14 @@
     - redis
     - caddy
     - archive_signing_key
+    - janitor_config
+    - janitor_quadlet
+
+- name: Deploy the Janitor workers (the control play already covers a host in both groups)
+  hosts: worker:!control
+  become: true
+  roles:
+    - base
+    - janitor_source
     - janitor_config
     - janitor_quadlet

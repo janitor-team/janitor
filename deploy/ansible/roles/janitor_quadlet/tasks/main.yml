@@ -15,16 +15,17 @@
     owner: "{{ ansible_user }}"
     mode: "0644"
     directory_mode: "0755"
-  when: janitor_proposal_templates | length > 0
+  when: "'publish' in janitor_services and janitor_proposal_templates | length > 0"
 
 - name: Write the worker's login file
   ansible.builtin.copy:
-    content: "{{ {'login': worker_name, 'password': worker_password} | to_json }}\n"
+    content: "{{ {'login': worker_name, 'password': janitor_worker_password} | to_json }}\n"
     dest: "{{ janitor_home }}/worker-credentials.json"
     owner: "{{ ansible_user }}"
     mode: "0600"
   register: janitor_worker_credentials
   no_log: true
+  when: "'worker' in janitor_services"
 
 - name: Deploy the quadlet units
   # The file name sets the unit name.
@@ -49,6 +50,7 @@
   loop:
     - sbuild
     - ognibuild
+  when: "'worker' in janitor_services"
 
 - name: Find running services whose image was rebuilt or pulled since they started
   # A running container keeps the image it started with.
@@ -87,7 +89,10 @@
       {{ (janitor_unit_files.results | selectattr('changed') | map(attribute='item') | list)
          + (janitor_stale.results | selectattr('stdout', 'search', 'STALE') | map(attribute='item') | list)
          + (janitor_services | difference(['worker']) if janitor_conf is changed else [])
-         + (['worker'] if janitor_worker_credentials is changed or caddy_cert_trust is changed else []) }}
+         + (janitor_services | intersect(['runner']) if janitor_runner_conf is changed else [])
+         + (['worker'] if janitor_worker_credentials is changed else [])
+         + (janitor_services | intersect(['runner', 'worker'])
+            if caddy_cert_trust | default({}) is changed or control_cert_trust is changed else []) }}
   loop: "{{ janitor_services }}"
 
 - name: Wait for each service's health route
@@ -103,6 +108,7 @@
   ansible.builtin.uri:
     url: http://{{ janitor_listen_address }}:9912/policy
   register: janitor_policies_now
+  when: "'publish' in janitor_services"
 
 - name: Make the named publish policies that candidates refer to
   ansible.builtin.uri:
@@ -116,7 +122,9 @@
   vars:
     # publish adds max_frequency_days to each role, so compare only what is set here.
     policy_now: "{{ janitor_policies_now.json[item.key].per_branch | default({}) }}"
-  when: policy_now | list | sort != item.value | list | sort or policy_now | combine(item.value, recursive=true) != policy_now
+  when:
+    - "'publish' in janitor_services"
+    - policy_now | list | sort != item.value | list | sort or policy_now | combine(item.value, recursive=true) != policy_now
 
 # The worker's build session image, made inside the worker container.
 - name: Cache the build session image
@@ -128,12 +136,14 @@
   register: ogni_cache_env
   # ogni reports on stderr.
   changed_when: "'Successfully cached' in ogni_cache_env.stderr"
+  when: "'worker' in janitor_services"
 
 # sbuild's unshare-mode tarball (janitor_quadlet_sbuild_chroot_build).
 - name: Check whether the sbuild chroot tarball exists
   ansible.builtin.stat:
     path: "{{ janitor_home }}/data/sbuild/{{ janitor_sbuild_chroot }}.tar.xz"
   register: chroot_tarball
+  when: "'worker' in janitor_services"
 
 - name: Build the sbuild chroot tarball
   become: true
@@ -142,7 +152,7 @@
     XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[ansible_user][1] }}"
   ansible.builtin.command: podman exec janitor-worker sh -c "{{ janitor_quadlet_sbuild_chroot_build }}"
   changed_when: true
-  when: not chroot_tarball.stat.exists
+  when: "'worker' in janitor_services and not chroot_tarball.stat.exists"
 
 - name: Link the chroot tarball under each campaign build distribution's name
   ansible.builtin.file:
@@ -153,6 +163,7 @@
     owner: "{{ ansible_user }}"
     group: "{{ ansible_user }}"
   loop: "{{ janitor_sbuild_chroot_aliases }}"
+  when: "'worker' in janitor_services"
 
 # Both are remade twice a week by janitor-sbuild-chroot.timer.
 - name: Create the systemd user unit directory
@@ -161,6 +172,7 @@
     state: directory
     owner: "{{ ansible_user }}"
     mode: "0755"
+  when: "'worker' in janitor_services"
 
 - name: Deploy the timer that remakes the build images
   ansible.builtin.template:
@@ -172,6 +184,7 @@
     - janitor-sbuild-chroot.service
     - janitor-sbuild-chroot.timer
   notify: Reload user systemd
+  when: "'worker' in janitor_services"
 
 - name: Flush handlers
   ansible.builtin.meta: flush_handlers
@@ -186,3 +199,4 @@
     scope: user
     enabled: true
     state: started
+  when: "'worker' in janitor_services"

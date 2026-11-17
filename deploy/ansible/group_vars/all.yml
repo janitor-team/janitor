@@ -5,7 +5,8 @@
 #
 # Required secrets:
 #   janitor_db_password  password of the "janitor" PostgreSQL role
-#   worker_password      password the worker logs in to the runner with
+#   worker_password      password of the worker in janitor_workers below
+#                        (with several workers, give each entry its own)
 #   breezy_whoami        "Name <email>", the commit author the worker uses
 # Optional secrets:
 #   breezy_github_token  GitHub token publish pushes and opens pull
@@ -21,19 +22,36 @@ janitor_repo: https://github.com/janitor-team/janitor.git
 janitor_branch: main
 janitor_home: "/home/{{ ansible_user }}/janitor"
 janitor_domain: CHANGEME        # e.g. janitor.example.com
+# Every service listens here. Caddy serves them on the public addresses.
+janitor_listen_address: 127.0.0.1
 janitor_github_org: CHANGEME    # GitHub user or org the bot works as
 # HSTS max-age in seconds; browsers keep it that long.
 caddy_hsts_max_age: 31536000
 # A self-signed certificate instead of one Caddy gets for janitor_domain, for test hosts.
 caddy_self_signed: false
-# The worker reaches the runner, git_store and bzr_store through Caddy here.
+# Workers reach the runner, git_store and bzr_store through Caddy here.
 janitor_external_url: "https://{{ janitor_domain }}/"
 # The build chroots read the apt repository over plain HTTP: they have no
 # CA certificates. Caddy serves only the repository there, no login.
 janitor_apt_archive_url: "http://{{ janitor_domain }}/"
+# git_location and bzr_location of the runner's own janitor.conf: the
+# stores through Caddy, under git/ and bzr/. The runner hands a worker the
+# URL it found the codebase's earlier result branch at, to resume from,
+# and a worker on another host cannot reach the stores' loopback ports.
+janitor_runner_vcs_location: "{{ janitor_external_url }}"
 
-# The worker's row in the worker table, with worker_password.
+# Address this worker listens on and that the runner reaches it on. Its
+# port has no login: on a host of its own, let only the control host reach it.
+janitor_worker_address: "{{ janitor_listen_address }}"
+
+# Every worker gets a row in the worker table on the control host, each
+# with its own password.
 worker_name: worker-1
+janitor_workers:
+  - name: "{{ worker_name }}"
+    password: "{{ worker_password }}"
+# A worker host logs in with its own entry.
+janitor_worker_password: "{{ (janitor_workers | selectattr('name', 'equalto', worker_name) | first).password }}"
 
 # The distribution janitor.conf builds on, and the sbuild chroot tarball
 # made from it.
@@ -60,8 +78,8 @@ janitor_publish_policies:
 # ansible-playbook (<campaign>.md and <campaign>.txt), or empty.
 janitor_proposal_templates: ""
 
-# The services, in start order. Each has a Dockerfile_<name> image.
-janitor_services:
+# Services on a [control] host, in start order. Each has a Dockerfile_<name> image.
+janitor_control_services:
   - git_store
   - bzr_store
   - differ
@@ -69,10 +87,13 @@ janitor_services:
   - runner
   - publish
   - site
-  - worker
+# The services on this host, from its groups.
+janitor_services: >-
+  {{ (janitor_control_services if 'control' in group_names else [])
+     + (['worker'] if 'worker' in group_names else []) }}
 # Services that use Breezy each get their own config dir under here.
 janitor_breezy_dir: "/home/{{ ansible_user }}/.config/janitor-breezy"
-janitor_breezy_services: [runner, publish, worker]
+janitor_breezy_services: "{{ janitor_services | intersect(['runner', 'publish', 'worker']) }}"
 # The bot's SSH key and pinned host keys. Only publish mounts this directory.
 janitor_ssh_dir: "/home/{{ ansible_user }}/.config/janitor-ssh"
 
@@ -113,4 +134,4 @@ janitor_health_urls:
   runner: "http://{{ janitor_listen_address }}:9911/health"
   publish: "http://{{ janitor_listen_address }}:9912/health"
   site: "http://{{ janitor_listen_address }}:8080/health"
-  worker: "http://{{ janitor_listen_address }}:9821/health"
+  worker: "http://{{ janitor_worker_address }}:9821/health"
