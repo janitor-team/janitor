@@ -82,7 +82,7 @@
     path: "{{ janitor_home }}/schema/debian/debian.sql"
   when: not schema_check.query_result[0].loaded
 
-- name: Register the worker
+- name: Register the workers
   # The WHERE keeps an unchanged password from rewriting the row (gen_salt differs each time).
   become: true
   become_user: postgres
@@ -94,7 +94,10 @@
       ON CONFLICT (name) DO UPDATE SET password = EXCLUDED.password
       WHERE worker.password <> crypt(%s, worker.password)
     positional_args:
-      - "{{ worker_name }}"
-      - "{{ worker_password }}"
-      - "{{ worker_password }}"
+      - "{{ item.name }}"
+      - "{{ item.password }}"
+      - "{{ item.password }}"
+  loop: "{{ janitor_workers }}"
+  loop_control:
+    label: "{{ item.name }}"
   no_log: true
