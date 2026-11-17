@@ -94,7 +94,8 @@ janitor_control_services:
   - site
 # The services on this host, from its groups.
 janitor_services: >-
-  {{ (janitor_control_services if 'control' in group_names else [])
+  {{ (janitor_control_services + (['ognibuild_dep'] if enable_ognibuild_dep | bool else [])
+      if 'control' in group_names else [])
      + (['worker'] if 'worker' in group_names else []) }}
 # Services that use Breezy each get their own config dir under here.
 janitor_breezy_dir: "/home/{{ ansible_user }}/.config/janitor-breezy"
@@ -139,6 +140,13 @@ janitor_worker_extra_packages: []
 janitor_worker_unstable_packages: [lintian-brush, debian-codemods]
 janitor_worker_image: localhost/janitor-worker-custom:latest
 
+# Optional: ognibuild's dependency server (image ognibuild_dep) on the
+# control host. It has no login. Caddy serves it under /ognibuild-dep/
+# to ognibuild_dep_clients (Caddy remote_ip ranges, 403 for the rest), and
+# the runner hands that URL to generic builds.
+enable_ognibuild_dep: false
+ognibuild_dep_clients: [private_ranges]
+
 # Health routes the playbook waits for after starting each service.
 janitor_health_urls:
   git_store: "http://{{ janitor_listen_address }}:9923/health"
@@ -148,4 +156,5 @@ janitor_health_urls:
   runner: "http://{{ janitor_listen_address }}:9911/health"
   publish: "http://{{ janitor_listen_address }}:9912/health"
   site: "http://{{ janitor_listen_address }}:8080/health"
+  ognibuild_dep: "http://{{ janitor_listen_address }}:9934/health"
   worker: "http://{{ janitor_worker_address }}:9821/health"
