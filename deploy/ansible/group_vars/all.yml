@@ -146,6 +146,11 @@ janitor_git_store_client_max_size: ""
 # profile, and the lintian tags its builds do not report.
 janitor_distribution: unstable
 janitor_archive_mirror: http://deb.debian.org/debian
+# Its archive components, separated by spaces as in a deb822 Components
+# field. Add contrib, non-free and non-free-firmware when packages
+# build-depend on them. The apt repositories the archive service
+# publishes get the same components.
+janitor_distribution_components: main
 janitor_vendor: debian
 janitor_lintian_profile: debian
 janitor_lintian_suppress_tags: []
@@ -155,10 +160,40 @@ janitor_lintian_suppress_tags: []
 janitor_worker_session_suite: sid
 # sbuild's own unshare-mode tarball, made from janitor_distribution.
 janitor_sbuild_chroot: "{{ janitor_distribution }}-amd64-sbuild"
-# sbuild finds a campaign's chroot by <build_distribution>-amd64-sbuild.
-janitor_sbuild_chroot_aliases:
-  - "{{ janitor_lintian_fixes_build_distribution }}-amd64-sbuild"
-  - unchanged-amd64-sbuild
+# The archive components of the sbuild chroot tarballs' own apt source,
+# separated by spaces. Changing it remakes the chroots.
+janitor_sbuild_chroot_components: "{{ janitor_distribution_components }}"
+# Extra packages for every sbuild chroot tarball, on top of mmdebstrap's
+# buildd variant, for example adduser when a build dependency's
+# maintainer script calls addgroup. Changing it remakes the chroots.
+janitor_sbuild_chroot_extra_packages: []
+# The janitor.conf campaigns that build with sbuild, each with its
+# build distribution. sbuild looks a build's chroot up by the build
+# distribution, and the worker's sbuild configuration maps each one to
+# its tarball (chroot_aliases): janitor_sbuild_chroot, or the campaign's
+# own tarball. sbuild's unshare mode does not list a tarball whose name
+# has more than three parts before -sbuild, so a link named after a
+# build distribution such as lintian-fixes-debian would not be found.
+janitor_sbuild_campaigns:
+  lintian-fixes: "{{ janitor_lintian_fixes_build_distribution }}"
+  control: unchanged
+# Extra apt sources in every sbuild chroot: {name, uris, suites,
+# components, key}. key is an OpenPGP key file (.asc or .gpg) on the
+# Ansible controller. Changing these remakes the chroots.
+janitor_sbuild_extra_sources: []
+# The OpenPGP key file (.asc or .gpg) on the Ansible controller that
+# janitor_archive_mirror is signed with, for an archive the worker image
+# has no keyring for. mmdebstrap checks the archive with it, and every
+# sbuild chroot trusts it. Changing it remakes the chroots.
+janitor_archive_key: ""
+# Campaigns with a chroot of their own: {campaign: [sources]}, entries
+# as in janitor_sbuild_extra_sources. Their chroot has both lists, in a
+# tarball named after the build distribution with "_" for "-". Other
+# campaigns use the shared chroot.
+janitor_sbuild_campaign_extra_sources: {}
+# The build command of janitor.conf's distribution and the lintian-fixes
+# campaign.
+janitor_sbuild_build_command: sbuild -Asv --no-clean-source
 # The published worker image has neither ognibuild, whose "ogni cache-env"
 # makes the build session image, nor codemods (docs/production.md, "Worker
 # images"). The playbook builds a derived image with ognibuild and the

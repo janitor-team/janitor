@@ -17,12 +17,14 @@ origin: "{{ janitor_github_org }}"
 distribution {
   name: "{{ janitor_distribution }}"
   archive_mirror_uri: "{{ janitor_archive_mirror }}"
-  component: "main"
+{% for component in janitor_distribution_components.split() %}
+  component: "{{ component }}"
+{% endfor %}
   lintian_profile: "{{ janitor_lintian_profile }}"
 {% for tag in janitor_lintian_suppress_tags %}
   lintian_suppress_tag: "{{ tag }}"
 {% endfor %}
-  build_command: "sbuild -Asv --no-clean-source"
+  build_command: "{{ janitor_sbuild_build_command }}"
   vendor: "{{ janitor_vendor }}"
 }
 
@@ -34,7 +36,7 @@ campaign {
     build_distribution: "{{ janitor_lintian_fixes_build_distribution }}"
     build_suffix: "jan+lint"
     base_distribution: "{{ janitor_distribution }}"
-    build_command: "sbuild -Asv --no-clean-source"
+    build_command: "{{ janitor_sbuild_build_command }}"
   }
 }
 

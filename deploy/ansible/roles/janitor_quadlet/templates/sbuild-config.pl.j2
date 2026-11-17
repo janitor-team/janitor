@@ -1,7 +1,19 @@
 # Managed by Ansible (roles/janitor_quadlet).
+# sbuild looks a build's chroot up by its build distribution. Each
+# campaign build distribution builds in janitor_sbuild_chroot or in its
+# campaign's own tarball. The first two lines are sbuild's own defaults.
+$chroot_aliases = {
+    'UNRELEASED' => 'unstable',
+    'rc-buggy' => 'experimental',
+{% for distribution, tarball in janitor_quadlet_sbuild_aliases | dictsort %}
+    '{{ distribution }}' => '{{ tarball }}',
+{% endfor %}
+};
+{% if janitor_sbuild_build_environment | length > 0 %}
 $build_environment = {
 {% for name, value in janitor_sbuild_build_environment | dictsort %}
     '{{ name }}' => '{{ value }}',
 {% endfor %}
 };
+{% endif %}
 1;
