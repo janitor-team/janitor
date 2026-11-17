@@ -88,6 +88,73 @@ curl -s -X POST -H 'Content-Type: application/json' http://127.0.0.1:9911/schedu
   -d '{"codebase": "sysvbanner", "campaign": "lintian-fixes"}'
 ```
 
+## Monitoring
+
+`enable_monitoring: true` adds Prometheus, Grafana and Debian's metrics
+exporters on the control host (the host in `[control]`), and the node
+exporter on every host. It needs `grafana_admin_password` in your
+secrets file. Grafana reads it only on its first start: to change it
+later, change it in Grafana and set the var to match.
+
+Prometheus (port 9090) and Grafana (port 3300) listen only on the
+control host's loopback. Reach them over an SSH tunnel, then open
+`http://localhost:3300/` and log in as `admin`:
+
+```
+ssh -L 3300:localhost:3300 -L 9090:localhost:9090 <ansible_user>@<control host>
+```
+
+Grafana opens on "Janitor: overview". The folder Janitor has a dashboard
+for each service. Infrastructure has Hosts, "PostgreSQL and Redis" with
+the node, PostgreSQL or Redis exporter, "Gitea and Garage" with Gitea or
+Garage, and "Postfix" with the MTA and the Postfix or node exporter. The
+third folder, From janitor.debian.net, has two dashboards fetched from
+janitor.debian.net's repository. All are provisioned read-only. To
+change one of the playbook's own, edit
+`roles/monitoring/files/dashboards/<name>.yml` and run the playbook
+again. The other two come from `grafana_dashboards_url`. The playbook
+points the runner one at the runner's own request metrics,
+`janitor_runner_http_requests_total` and
+`janitor_runner_http_request_duration_seconds` by `method` and
+`endpoint`, and gives it the uid `janitor-debian-net-runner`, since its
+own uid, `janitor-runner`, is the uid of the playbook's runner
+dashboard. Its "Error Rate by Endpoint (non-2xx)" panel becomes "Non-2xx
+Rate by Endpoint", with the colours of the playbook's runner dashboard,
+as most of those answers are a 503 to a worker asking for work while the
+queue is empty, and its version tile drops the Rust version, which the
+runner does not know. Its latency panels say that the runner measures
+request times only up to 10 seconds, and its uptime tile is blue, not
+red after 80 seconds, and shows the uptime now, so it is empty when the
+runner is down.
+
+On tiles and tables, green is fine, yellow often clears by itself, red
+needs a fix, and blue is for information: a count, or a service at work.
+Graphs use the same colours where a line stands for a result, a status
+or errors. On the other graphs, the colours only tell the lines apart.
+
+With worker hosts of their own (in `[worker]`), set `worker_name` for
+each to its login in `janitor_workers`, in the inventory or its
+host_vars, so the control host's run sees it: the worker health checks
+carry it. The playbook stops when one is not in `janitor_workers`.
+
+The service states (and their restarts, memory, CPU and start and stop
+times, and the counts of crashed worker runs and failed mail filter runs
+from the journal) come from a metrics file each host writes every 30
+seconds (units.prom, the service states file), and the run counts and
+the pipeline counts over time from one the control host writes every
+minute (runs.prom, the run counts file), both read by the node exporter.
+Tiles and bars that show the current number of items in a pipeline stage
+read it from PostgreSQL directly. On them, only the change over the last
+hour, the queue items held by ended runs and, when the runner does not
+report them, the runs in progress come from that file. An old, missing
+or unreadable file, or a node exporter that does not answer, makes the
+panels that use them wrong or empty: "Service state data age, per host
+and file" and "Node exporter answers, per host" on Hosts show which, and
+ServiceStatesMissingOrOld fires. Without the node exporter there are no
+service states and no change over the last hour, so the tiles show only
+what the services' own metrics and health checks give, and the queue
+items held by ended runs cannot be counted, so they count as waiting.
+
 ## Upgrading
 
 Run the playbook again. It checks out the newest commit of

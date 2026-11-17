@@ -1,0 +1,343 @@
+---
+- name: Check every worker-only host has its own address
+  ansible.builtin.assert:
+    that:
+      - monitoring_worker_addresses.values() | select('in', ['127.0.0.1', '::1', 'localhost']) | list | length == 0
+    fail_msg: >-
+      Set janitor_worker_address for each host only in [worker] (in its
+      host_vars), or monitoring_worker_addresses, so Prometheus reaches it.
+    quiet: true
+
+- name: Check each worker host's worker_name is a login in janitor_workers
+  # The worker health checks are labelled with it, and the dashboards
+  # match that label to the runner's worker logins.
+  ansible.builtin.assert:
+    that:
+      - unknown_worker_names | length == 0
+    fail_msg: >-
+      Set worker_name for each worker host (in the inventory or its
+      host_vars) to its login in janitor_workers. Not in janitor_workers:
+      {{ unknown_worker_names | join(', ') }}.
+    quiet: true
+  vars:
+    unknown_worker_names: >-
+      {{ (monitoring_worker_addresses.keys() | map('extract', hostvars) | map(attribute='worker_name', default=worker_name)
+          | list + ([worker_name] if 'worker' in group_names else []))
+         | difference(janitor_workers | map(attribute='name') | list) }}
+
+- name: Create the Prometheus and Grafana directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ ansible_user }}"
+    mode: "0750"
+  loop:
+    - "{{ prometheus_home }}"
+    - "{{ prometheus_home }}/data"
+    - "{{ prometheus_home }}/rules"
+    - "{{ grafana_home }}"
+    - "{{ grafana_home }}/data"
+    - "{{ grafana_home }}/provisioning"
+    - "{{ grafana_home }}/provisioning/datasources"
+    - "{{ grafana_home }}/provisioning/dashboards"
+    # Grafana reads these two at start. They stay empty.
+    - "{{ grafana_home }}/provisioning/alerting"
+    - "{{ grafana_home }}/provisioning/plugins"
+    - "{{ grafana_home }}/upstream"
+    - "{{ grafana_home }}/dashboards"
+    - "{{ grafana_home }}/dashboards/janitor"
+    - "{{ grafana_home }}/dashboards/infrastructure"
+    - "{{ grafana_home }}/dashboards/janitor.debian.net"
+
+- name: Install and start the PostgreSQL, Redis, Postfix and blackbox exporters and the Pushgateway that are turned on
+  ansible.builtin.include_tasks: exporters.yml
+
+- name: Deploy the alert rules
+  ansible.builtin.template:
+    src: janitor.rules.j2
+    dest: "{{ prometheus_home }}/rules/janitor.rules"
+    owner: "{{ ansible_user }}"
+    mode: "0644"
+  notify: Restart prometheus
+
+- name: Deploy Prometheus's scrape configuration
+  ansible.builtin.template:
+    src: prometheus.yml.j2
+    dest: "{{ prometheus_home }}/prometheus.yml"
+    owner: "{{ ansible_user }}"
+    mode: "0644"
+  notify: Restart prometheus
+
+- name: Deploy Grafana's admin password
+  ansible.builtin.template:
+    src: grafana.env.j2
+    dest: "{{ grafana_home }}/grafana.env"
+    owner: "{{ ansible_user }}"
+    mode: "0600"
+  no_log: true
+  notify: Restart grafana
+
+- name: Create a PostgreSQL role for Grafana, named after the deploy user
+  # Grafana logs in over PostgreSQL's socket as that user (peer authentication).
+  become: true
+  become_user: postgres
+  community.postgresql.postgresql_user:
+    name: "{{ ansible_user }}"
+
+- name: Let Grafana's PostgreSQL role read the tables the dashboards query
+  become: true
+  become_user: postgres
+  community.postgresql.postgresql_privs:
+    login_db: janitor
+    type: table
+    objs: absorbed_runs,campaigns,candidate,change_set,debian_build,first_run_time,merge_proposal,new_result_branch,publish,publish_ready,queue,review,run
+    schema: public
+    role: "{{ ansible_user }}"
+    privs: SELECT
+    state: present
+
+# The script reads the database as Grafana's role.
+- name: Write the run and pipeline counts for the node exporter
+  when: enable_node_exporter | bool
+  block:
+    - name: Install /usr/local/bin/janitor-run-metrics
+      ansible.builtin.template:
+        src: janitor-run-metrics.j2
+        dest: /usr/local/bin/janitor-run-metrics
+        mode: "0755"
+
+    - name: Deploy janitor-run-metrics.service and janitor-run-metrics.timer
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "/home/{{ ansible_user }}/.config/systemd/user/{{ item }}"
+        owner: "{{ ansible_user }}"
+        mode: "0644"
+      loop:
+        - janitor-run-metrics.service
+        - janitor-run-metrics.timer
+      register: monitoring_run_metrics_units
+
+    - name: Enable janitor-run-metrics.timer
+      become: true
+      become_user: "{{ ansible_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[ansible_user][1] }}"
+      ansible.builtin.systemd:
+        name: janitor-run-metrics.timer
+        scope: user
+        daemon_reload: "{{ monitoring_run_metrics_units is changed }}"
+        enabled: true
+        state: started
+
+- name: Deploy Grafana's datasource and dashboard provisioning
+  ansible.builtin.template:
+    src: "{{ item }}.yaml.j2"
+    dest: "{{ grafana_home }}/provisioning/{{ item }}/janitor.yaml"
+    owner: "{{ ansible_user }}"
+    mode: "0644"
+  loop: [datasources, dashboards]
+  notify: Restart grafana
+
+- name: Fetch janitor.debian.net's dashboards
+  ansible.builtin.get_url:
+    url: "{{ grafana_dashboards_url }}/{{ item.name }}.json"
+    dest: "{{ grafana_home }}/upstream/{{ item.name }}.json"
+    checksum: "{{ item.checksum }}"
+    timeout: 60
+    owner: "{{ ansible_user }}"
+    mode: "0644"
+  loop: "{{ grafana_dashboards }}"
+
+- name: Read the fetched dashboards
+  ansible.builtin.slurp:
+    src: "{{ grafana_home }}/upstream/{{ item.name }}.json"
+  register: grafana_upstream
+  loop: "{{ grafana_dashboards }}"
+
+# The runner dashboard reads http_requests_total and http_request_duration_seconds by
+# path, which the runner exports as janitor_runner_http_requests_total and
+# janitor_runner_http_request_duration_seconds by method and endpoint. It also calls
+# every non-2xx answer an error and draws those lines in palette order, though most are
+# a 503 to a worker asking for work while the queue is empty, does not say that the
+# runner measures request times only up to 10 seconds, shows a Rust version the runner
+# only knows from RUST_VERSION, and shows the last uptime in the time range in Grafana's
+# default colours, red from 80 seconds.
+- name: Point the dashboards' panels at this Prometheus and PostgreSQL and the runner's metric names, mend the runner's panels, and give the dashboards their titles, tags and uids
+  ansible.builtin.copy:
+    content: >-
+      {{ item.content | b64decode
+         | replace('"${DS_PROMETHEUS}"', '"prometheus"')
+         | replace('"janitor-frigg"', '"prometheus"')
+         | replace('"${DS_POSTGRES}"', '"postgres"')
+         | replace('"Debian Janitor PostgreSQL"', '"postgres"')
+         | replace('rate(http_requests_total{', 'rate(janitor_runner_http_requests_total{')
+         | replace('rate(http_request_duration_seconds_bucket{', 'rate(janitor_runner_http_request_duration_seconds_bucket{')
+         | replace('by (path', 'by (method, endpoint')
+         | replace('{{path}}', '{{method}} {{endpoint}}')
+         | replace('"title": "Error Rate by Endpoint (non-2xx)"',
+                   '"description": "Most of these are not errors: a worker asking for work (POST /active-runs)'
+                   ' gets a 503 when the queue is empty or a forge rate-limits the runner, and /runs/unchanged'
+                   ' answers 404 when there is no matching run. A result sent after the runner has ended its run'
+                   ' gets a 404 on POST /active-runs/{id}/finish, and the runner does not store it. A worker also'
+                   ' gets a 503 on POST /active-runs when the database does not answer, which is an error, and'
+                   ' then /health answers 503 too. The 503s to workers asking for work are the blue POST'
+                   ' /active-runs 503 line, and every other 5xx line is red, the /health one too.", "title":'
+                   ' "Non-2xx Rate by Endpoint"')
+         | replace('"defaults": {"unit": "reqps", "custom": {"lineWidth": 1}}',
+                   '"defaults": {"unit": "reqps", "custom": {"lineWidth": 1}}, "overrides": ['
+                   '{"matcher": {"id": "byRegexp", "options": ".* [0-9]{3}$"},'
+                   ' "properties": [{"id": "color", "value": {"mode": "shades", "fixedColor": "blue"}}]},'
+                   ' {"matcher": {"id": "byRegexp", "options": ".* 5[0-9]{2}$"},'
+                   ' "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "red"}}]},'
+                   ' {"matcher": {"id": "byName", "options": "POST /active-runs 503"},'
+                   ' "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "blue"}}]}]')
+         | replace('"title": "Latency P', '"description": "The runner measures request times up to 10 seconds,'
+                   ' so a slower request shows as 10 seconds.", "title": "Latency P')
+         | replace(' (rust {{rust_version}})', '')
+         | replace('"fieldConfig": {"defaults": {"unit": "s"}}',
+                   '"fieldConfig": {"defaults": {"unit": "s", "color": {"mode": "fixed", "fixedColor": "blue"}}}')
+         | replace('"legendFormat": "Uptime",', '"legendFormat": "Uptime", "instant": true,')
+         | from_json | combine(monitoring_imported_dashboard_settings, {'title': item.item.title, 'tags': item.item.tags},
+                                   {'uid': item.item.uid} if item.item.uid is defined else {})
+         | to_nice_json(indent=2) }}
+    dest: "{{ grafana_home }}/dashboards/janitor.debian.net/{{ item.item.name }}.json"
+    owner: "{{ ansible_user }}"
+    mode: "0644"
+  loop: "{{ grafana_upstream.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  vars:
+    # As on the playbook's own dashboards (templates/dashboard.json.j2).
+    monitoring_imported_dashboard_settings:
+      editable: false
+      timezone: utc
+      time: {from: now-24h, to: now}
+      links:
+        - {title: "Janitor: overview", type: link, url: /d/janitor-overview, keepTime: true, includeVars: true, icon: dashboard}
+        - {title: Dashboards, type: dashboards, tags: [janitor], asDropdown: true, keepTime: true, includeVars: true}
+
+- name: Deploy the playbook's own dashboards
+  ansible.builtin.template:
+    src: dashboard.json.j2
+    dest: "{{ grafana_home }}/dashboards/{{ dashboard_folder }}/janitor-{{ item }}.json"
+    owner: "{{ ansible_user }}"
+    mode: "0644"
+  vars:
+    dashboard_spec: "{{ lookup('ansible.builtin.file', 'dashboards/' + item + '.yml') | from_yaml }}"
+    dashboard_folder: "{{ monitoring_dashboard_folder[item] }}"
+  loop: "{{ monitoring_dashboards }}"
+
+- name: Find the playbook's own dashboards on the host
+  ansible.builtin.find:
+    paths:
+      - "{{ grafana_home }}/dashboards/janitor"
+      - "{{ grafana_home }}/dashboards/infrastructure"
+    patterns: janitor-*.json
+  register: monitoring_dashboard_files
+
+- name: Find janitor.debian.net's dashboards on the host
+  ansible.builtin.find:
+    paths: "{{ grafana_home }}/dashboards/janitor.debian.net"
+    patterns: "*.json"
+  register: monitoring_imported_dashboard_files
+
+- name: Remove the dashboards this host no longer gets
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: >-
+    {{ (monitoring_dashboard_files.files + monitoring_imported_dashboard_files.files) | map(attribute='path')
+       | reject('in', monitoring_dashboard_paths + monitoring_imported_dashboard_paths) | list }}
+  vars:
+    monitoring_imported_dashboard_paths: >-
+      {{ grafana_dashboards | map(attribute='name')
+         | map('regex_replace', '^', grafana_home + '/dashboards/janitor.debian.net/')
+         | map('regex_replace', '$', '.json') | list }}
+
+- name: Create the quadlet unit directory
+  ansible.builtin.file:
+    path: "/home/{{ ansible_user }}/.config/containers/systemd"
+    state: directory
+    owner: "{{ ansible_user }}"
+    mode: "0755"
+
+- name: Deploy the Prometheus quadlet unit
+  ansible.builtin.template:
+    src: prometheus.container.j2
+    dest: "/home/{{ ansible_user }}/.config/containers/systemd/prometheus.container"
+    owner: "{{ ansible_user }}"
+    mode: "0644"
+  notify: Restart prometheus
+
+- name: Deploy the Grafana quadlet unit
+  ansible.builtin.template:
+    src: grafana.container.j2
+    dest: "/home/{{ ansible_user }}/.config/containers/systemd/grafana.container"
+    owner: "{{ ansible_user }}"
+    mode: "0644"
+  notify: Restart grafana
+
+- name: Flush handlers
+  ansible.builtin.meta: flush_handlers
+
+- name: Start Prometheus and Grafana
+  # The first start pulls the images.
+  become: true
+  become_user: "{{ ansible_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[ansible_user][1] }}"
+  ansible.builtin.systemd:
+    name: "{{ item }}.service"
+    scope: user
+    daemon_reload: true
+    state: started
+  loop: [prometheus, grafana]
+
+- name: Wait for Prometheus and Grafana
+  ansible.builtin.uri:
+    url: "{{ item }}"
+  register: monitoring_health
+  until: monitoring_health.status == 200
+  retries: 30
+  delay: 2
+  loop:
+    - "http://{{ janitor_loopback }}:{{ prometheus_port }}/-/ready"
+    - "http://{{ janitor_loopback }}:{{ grafana_port }}/api/health"
+
+- name: "Wait for Grafana to load Janitor: overview"
+  ansible.builtin.uri:
+    url: "http://{{ janitor_loopback }}:{{ grafana_port }}/api/dashboards/uid/janitor-overview"
+    url_username: admin
+    url_password: "{{ grafana_admin_password }}"
+    force_basic_auth: true
+  register: monitoring_overview
+  until: monitoring_overview.status == 200
+  retries: 30
+  delay: 2
+  no_log: true
+
+- name: Read Grafana's home dashboard of the organisation and of the admin user
+  ansible.builtin.uri:
+    url: "http://{{ janitor_loopback }}:{{ grafana_port }}/api/{{ item }}/preferences"
+    url_username: admin
+    url_password: "{{ grafana_admin_password }}"
+    force_basic_auth: true
+  register: monitoring_grafana_preferences
+  loop: [org, user]
+  no_log: true
+
+- name: "Make Janitor: overview the home dashboard"
+  ansible.builtin.uri:
+    url: "http://{{ janitor_loopback }}:{{ grafana_port }}/api/{{ item.item }}/preferences"
+    method: PATCH
+    url_username: admin
+    url_password: "{{ grafana_admin_password }}"
+    force_basic_auth: true
+    body_format: json
+    body: {homeDashboardUID: janitor-overview}
+  changed_when: true
+  when: item.json.homeDashboardUID | default('') != 'janitor-overview'
+  loop: "{{ monitoring_grafana_preferences.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  no_log: true

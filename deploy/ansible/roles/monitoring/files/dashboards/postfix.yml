@@ -1,0 +1,185 @@
+---
+# Rendered by templates/dashboard.json.j2.
+title: Postfix
+uid: janitor-postfix
+tags: [janitor, optional, publishing, control, postfix]
+description: Postfix. Its panels come from Postfix's service state and from Debian's Postfix exporter.
+panels:
+  - title: Status
+    type: row
+  - title: Postfix mail queue readable
+    requires: [enable_mta, enable_postfix_exporter]
+    type: stat
+    unit: short
+    width: 8
+    defaults:
+      mappings:
+        - type: value
+          options:
+            "0": {text: "no", color: red, index: 0}
+            "1": {text: "yes", color: green, index: 1}
+        - type: special
+          options: {match: "null", result: {text: no data, color: red, index: 9}}
+    options: &background
+      colorMode: background
+      graphMode: none
+    targets:
+      - expr: last_over_time(postfix_up[2m])
+        legend: "{{path}}"
+  - title: Postfix exporter answers
+    requires: [enable_mta, enable_postfix_exporter]
+    type: stat
+    width: 8
+    unit: short
+    defaults:
+      mappings:
+        - type: value
+          options:
+            "0": {text: "no", color: red, index: 0}
+            "1": {text: "yes", color: green, index: 1}
+        - type: special
+          options: {match: "null", result: {text: no data, color: red, index: 9}}
+    options:
+      colorMode: background
+      graphMode: none
+    targets:
+      - expr: max_over_time(up{job="postfix"}[2m])
+        legend: metrics
+  - title: Mail Postfix holds back
+    type: stat
+    targets:
+      - expr: |-
+          sum(last_over_time(postfix_showq_message_size_bytes_count{queue="deferred"}[2m])) or (vector(0) and on ()
+          max(last_over_time(postfix_up{path=~".*showq"}[2m])) == 1)
+        legend: now
+      - expr: |-
+          min_over_time((sum(last_over_time(postfix_showq_message_size_bytes_count{queue="deferred"}[2m])) or vector(0))[1h:1m])
+          and on () max(last_over_time(postfix_up{path=~".*showq"}[2m])) == 1
+        legend: for the whole last hour
+    width: 8
+    options:
+      colorMode: background
+      graphMode: none
+      textMode: value_and_name
+      justifyMode: center
+    defaults:
+      color:
+        mode: thresholds
+      thresholds:
+        mode: absolute
+        steps:
+          - color: green
+            value: null
+          - color: yellow
+            value: 1
+      mappings:
+        - type: special
+          options:
+            match: 'null'
+            result:
+              text: no data
+              color: red
+              index: 99
+    requires:
+      - enable_mta
+      - enable_postfix_exporter
+    overrides:
+      - matcher:
+          id: byName
+          options: for the whole last hour
+        properties:
+          - id: thresholds
+            value:
+              mode: absolute
+              steps:
+                - color: green
+                  value: null
+                - color: red
+                  value: 1
+    description: 'Deferred mail, most often because the mail filter fails: Postfix keeps the mail and tries again.
+      "for the whole last hour" is the lowest count in the last hour, and turns red above 0, which is when MailHeldBack
+      fires. no data: the Postfix exporter does not answer ("Postfix exporter answers" beside it) or cannot read
+      the queue, or Prometheus does not answer.'
+  - title: Mail
+    type: row
+  - title: Mail in the queue
+    defaults: {color: {mode: shades, fixedColor: blue}}
+    description: >-
+      The mail in each of Postfix's queues, as the Postfix exporter reads them. maildrop and incoming count new
+      mail, active the mail being delivered, deferred (yellow) the mail Postfix tries again later, most often because
+      the mail filter fails, and hold (red) the mail kept back until someone releases it. A gap: the Postfix exporter
+      does not answer or cannot read the queue.
+    overrides:
+      - matcher: {id: byRegexp, options: "^deferred$"}
+        properties: [{id: color, value: {mode: fixed, fixedColor: yellow}}]
+      - matcher: {id: byRegexp, options: "^hold$"}
+        properties: [{id: color, value: {mode: fixed, fixedColor: red}}]
+    requires: [enable_mta, enable_postfix_exporter]
+    type: timeseries
+    unit: short
+    targets:
+      - expr: sum by (queue) (postfix_showq_message_size_bytes_count)
+        legend: "{{queue}}"
+  - title: SMTP connections per hour
+    requires: [enable_mta, enable_postfix_exporter]
+    type: timeseries
+    unit: short
+    targets:
+      - expr: round(increase(postfix_smtpd_connects_total[1h]))
+        legend: connections
+  - title: Mail received and rejected per hour
+    requires: [enable_mta, enable_postfix_exporter]
+    type: timeseries
+    unit: short
+    defaults: {noValue: "nothing counted in this time range, or the counts could not be read", color: {mode: shades, fixedColor: blue}}
+    overrides:
+      - matcher: {id: byRegexp, options: "^rejected 4.*"}
+        properties: [{id: color, value: {mode: fixed, fixedColor: yellow}}]
+      - matcher: {id: byRegexp, options: "^rejected 5.*"}
+        properties: [{id: color, value: {mode: fixed, fixedColor: red}}]
+    targets:
+      - expr: |-
+          round(sum(((postfix_smtpd_messages_processed_total unless postfix_smtpd_messages_processed_total offset 1h) and on (job, instance)
+          (up offset 1h == 1)) or increase(postfix_smtpd_messages_processed_total[1h])))
+        legend: received
+      - expr: |-
+          round(sum by (code) (((postfix_smtpd_messages_rejected_total unless postfix_smtpd_messages_rejected_total offset 1h) and on (job, instance) (up offset 1h ==
+          1)) or increase(postfix_smtpd_messages_rejected_total[1h])))
+        legend: "rejected {{code}}"
+  - title: Messages queued per hour
+    requires: [enable_mta, enable_postfix_exporter]
+    type: timeseries
+    unit: short
+    targets:
+      - expr: round(increase(postfix_qmgr_messages_inserted_receipients_count[1h]))
+        legend: queued
+  - title: Messages removed from the queue per hour
+    requires: [enable_mta, enable_postfix_exporter]
+    type: timeseries
+    width: 24
+    unit: short
+    targets:
+      - expr: round(increase(postfix_qmgr_messages_removed_total[1h]))
+        legend: removed
+  - title: Memory and CPU
+    type: row
+    requires: [enable_mta, enable_node_exporter]
+  - title: Postfix memory
+    type: timeseries
+    unit: bytes
+    description: >-
+      Memory in use, without file cache. Data sources and limits: see deploy/README.md, Monitoring.
+    requires: [enable_mta, enable_node_exporter]
+    targets:
+      - expr: sum(janitor_unit_memory_in_use_bytes{unit="postfix.service"})
+        legend: postfix
+  - title: Postfix CPU, in cores
+    type: timeseries
+    defaults: {custom: {axisSoftMax: 0.01}}
+    unit: short
+    description: >-
+      Data sources and limits: see deploy/README.md, Monitoring.
+    requires: [enable_mta, enable_node_exporter]
+    targets:
+      - expr: sum(rate(janitor_unit_cpu_seconds_total{unit="postfix.service"}[5m]))
+        legend: postfix
