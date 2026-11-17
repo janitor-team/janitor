@@ -17,3 +17,6 @@ worker_name: "{{ inventory_hostname }}"
 
 # The lintian-fixes campaign needs lintian-brush on the worker.
 janitor_worker_extra_packages: [lintian-brush]
+
+# ognibuild's dependency server on control, for generic builds.
+enable_ognibuild_dep: true
