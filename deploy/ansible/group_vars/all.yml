@@ -111,7 +111,8 @@ janitor_control_services:
   - site
 # Long-running services on this host, from its groups.
 janitor_services: >-
-  {{ (janitor_control_services if 'control' in group_names else [])
+  {{ (janitor_control_services + (['auto_upload'] if enable_auto_upload | bool else [])
+      if 'control' in group_names else [])
      + (['worker'] if 'worker' in group_names else []) }}
 # The systemd units of janitor_services, one per worker instance.
 janitor_units: >-
@@ -194,6 +195,21 @@ janitor_worker_image: localhost/janitor-worker-custom:latest
 # "Name <email>" in the changelog entry each build adds.
 janitor_worker_maintainer: "Janitor Bot <noreply@{{ janitor_domain }}>"
 
+# Optional: janitor-auto-upload debsigns every successful Debian build
+# with auto_upload_debsign_keyid (a key in auto_upload_gnupg_home) and
+# dputs it to auto_upload_dput_host (a section of auto_upload_dput_cf).
+enable_auto_upload: false
+auto_upload_dput_host: ""
+auto_upload_debsign_keyid: ""
+auto_upload_gnupg_home: "{{ janitor_home }}/gnupg-auto-upload"
+auto_upload_dput_cf: "{{ janitor_home }}/dput.cf"
+# Only builds for these build distributions. Empty uploads them all.
+auto_upload_distributions: []
+# Optional, for trying auto_upload: a local incoming directory and a
+# test-only signing key made on the control host (roles/auto_upload_target).
+enable_auto_upload_target: false
+auto_upload_incoming: "{{ janitor_home }}/data/upload-incoming"
+
 # Health routes the playbook waits for after starting each service.
 janitor_health_urls:
   git_store: "http://{{ janitor_loopback }}:9923/health"
@@ -203,4 +219,6 @@ janitor_health_urls:
   runner: "http://{{ janitor_loopback }}:9911/health"
   publish: "http://{{ janitor_loopback }}:9912/health"
   site: "http://{{ janitor_loopback }}:8080/health"
+  # auto-upload answers on /metrics.
+  auto_upload: "http://{{ janitor_loopback }}:9933/metrics"
   worker: "http://{{ janitor_worker_url_host }}:9821/health"
