@@ -17,3 +17,10 @@ worker_name: "{{ inventory_hostname }}"
 
 # The lintian-fixes campaign needs lintian-brush on the worker.
 janitor_worker_extra_packages: [lintian-brush]
+
+# auto_upload signs lintian-fixes builds with a test key and uploads them
+# to an incoming directory on control.
+enable_auto_upload: true
+enable_auto_upload_target: true
+auto_upload_dput_host: janitor-test
+auto_upload_distributions: ["{{ janitor_lintian_fixes_build_distribution }}"]
