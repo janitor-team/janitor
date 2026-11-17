@@ -111,7 +111,8 @@ janitor_control_services:
   - site
 # Long-running services on this host, from its groups.
 janitor_services: >-
-  {{ (janitor_control_services if 'control' in group_names else [])
+  {{ (janitor_control_services + (['ognibuild_dep'] if enable_ognibuild_dep | bool else [])
+      if 'control' in group_names else [])
      + (['worker'] if 'worker' in group_names else []) }}
 # The systemd units of janitor_services, one per worker instance.
 janitor_units: >-
@@ -194,6 +195,13 @@ janitor_worker_image: localhost/janitor-worker-custom:latest
 # "Name <email>" in the changelog entry each build adds.
 janitor_worker_maintainer: "Janitor Bot <noreply@{{ janitor_domain }}>"
 
+# Optional: ognibuild's dependency server (image ognibuild_dep) on the
+# control host. It has no login. Caddy serves it under /ognibuild-dep/
+# to ognibuild_dep_clients (Caddy remote_ip ranges, 403 for the rest), and
+# the runner hands that URL to generic builds.
+enable_ognibuild_dep: false
+ognibuild_dep_clients: [private_ranges]
+
 # Health routes the playbook waits for after starting each service.
 janitor_health_urls:
   git_store: "http://{{ janitor_loopback }}:9923/health"
@@ -203,4 +211,5 @@ janitor_health_urls:
   runner: "http://{{ janitor_loopback }}:9911/health"
   publish: "http://{{ janitor_loopback }}:9912/health"
   site: "http://{{ janitor_loopback }}:8080/health"
+  ognibuild_dep: "http://{{ janitor_loopback }}:9934/health"
   worker: "http://{{ janitor_worker_url_host }}:9821/health"
