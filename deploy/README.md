@@ -58,8 +58,7 @@ opened.
 
 The packages your campaigns need on the worker go in
 `janitor_worker_extra_packages`, for example `[lintian-brush]` for the
-lintian-fixes campaign, and your merge proposal templates in
-`janitor_proposal_templates`.
+lintian-fixes campaign.
 
 The worker image installs those packages from Debian testing. The ones
 also in `janitor_worker_unstable_packages` (by default lintian-brush and

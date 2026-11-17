@@ -11,6 +11,9 @@ Restart=on-failure
 SuccessExitStatus=143
 RestartSec=5
 TimeoutStartSec=120
+{% if memory_max | default('') | string | length > 0 %}
+MemoryMax={{ memory_max }}
+{% endif %}
 
 [Install]
 WantedBy=default.target

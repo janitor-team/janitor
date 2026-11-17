@@ -1,0 +1,7 @@
+# Managed by Ansible (roles/janitor_quadlet).
+$build_environment = {
+{% for name, value in janitor_sbuild_build_environment | dictsort %}
+    '{{ name }}' => '{{ value }}',
+{% endfor %}
+};
+1;
