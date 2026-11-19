@@ -374,6 +374,16 @@ pub fn import_branches(
     Ok(())
 }
 
+/// Return a copy of `url` with any embedded basic-auth userinfo stripped,
+/// suitable for logging. Worker credentials are embedded in cache URLs so
+/// HTTP git push can authenticate, but they must never reach a log line.
+fn sanitise_for_log(url: &Url) -> Url {
+    let mut out = url.clone();
+    let _ = out.set_password(None);
+    let _ = out.set_username("");
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
