@@ -4375,8 +4375,8 @@ fn scan_forge(
             Ok(modified) => modified,
             Err(CheckMpError::NoRunForMergeProposal(url)) => {
                 scan.no_run_for_mp += 1;
-                if no_run_first.is_none() {
-                    no_run_first = Some(url.clone());
+                if scan.no_run_first.is_none() {
+                    scan.no_run_first = Some(url.clone());
                 }
                 log::debug!("Unable to find metadata for {}, skipping.", url);
                 false
