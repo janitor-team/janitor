@@ -211,6 +211,49 @@ impl TargetDetails {
     }
 }
 
+/// Wire shape for `target.details` when `target.name == "debian"`.
+///
+/// Shared between worker and runner: the worker constructs this via
+/// `serde_json::to_value` into [`TargetDetails::details`], the
+/// runner deserialises it back. Matches the Python original
+/// `worker.debian.build.build()` which returns only
+/// `{"lintian": <lintian_result>}` — the per-package metadata
+/// (source name, build version, distribution, changes-file list,
+/// binary packages) is reconstructed at upload time by parsing the
+/// `.changes` files the worker uploaded, not transmitted over the
+/// wire.
+///
+/// `lintian` is left as `serde_json::Value` because the lintian
+/// schema (groups → input_files → hints) is owned by
+/// `janitor-worker`'s `lintian` module and re-modelling it here
+/// would duplicate that maintenance burden.
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
+pub struct DebianTargetDetails {
+    /// Source package name from the produced `.changes` file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// Source-package version from the produced `.changes` file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_version: Option<String>,
+    /// Distribution the build targeted (`Distribution:` in the
+    /// `.changes`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_distribution: Option<String>,
+    /// Names of the `.changes` files produced. Multi-arch builds
+    /// produce one per arch; the runner indexes them all into
+    /// `debian_build`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes_filenames: Option<Vec<String>>,
+    /// Binary package names listed in the produced `.changes` file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary_packages: Option<Vec<String>>,
+    /// Raw lintian output (the `LintianResult` from the worker's
+    /// `lintian.rs`). `None` when the build never reached lintian
+    /// — e.g. the codemod stage failed before sbuild ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lintian: Option<serde_json::Value>,
+}
+
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct Codemod {
