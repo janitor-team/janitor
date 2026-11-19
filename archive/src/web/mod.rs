@@ -278,6 +278,52 @@ async fn bind(address: &str) -> ArchiveResult<tokio::net::TcpListener> {
     })
 }
 
+/// Build an in-memory empty Release file for a configured suite that
+/// has no published builds yet. apt-get update against the resulting
+/// repository will succeed with zero packages, which is what callers
+/// using `[trusted=yes]` and a possibly-empty cross-campaign archive
+/// expect — much better than a 404 that aborts apt-get update for
+/// every fetcher.
+///
+/// The format only carries fields apt actually needs from a
+/// `[trusted=yes]` source: identity (Origin/Label/Suite/Codename),
+/// freshness (Date), and the per-(component, arch) Packages-file
+/// SHA256 sums. Hash sums for empty content are constants — the
+/// SHA256 of zero bytes is well-known. We fill them inline so apt
+/// can verify the empty Packages files we serve from the same
+/// fallback path.
+fn empty_release_for(repo: &crate::config::AptRepositoryConfig) -> String {
+    // SHA256 of zero bytes is a well-known constant — no need to
+    // pull in `sha2` as a dependency just to recompute it.
+    let empty_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+    // RFC 2822 / Debian-policy date format.
+    let date = chrono::Utc::now().format("%a, %d %b %Y %H:%M:%S UTC");
+
+    let mut out = String::new();
+    out.push_str(&format!("Origin: {}\n", repo.origin));
+    out.push_str(&format!("Label: {}\n", repo.label));
+    out.push_str(&format!("Suite: {}\n", repo.suite));
+    out.push_str(&format!("Codename: {}\n", repo.codename));
+    out.push_str(&format!("Date: {}\n", date));
+    out.push_str(&format!("Architectures: {}\n", repo.architectures.join(" ")));
+    out.push_str(&format!("Components: {}\n", repo.components.join(" ")));
+    if !repo.description.is_empty() {
+        out.push_str(&format!("Description: {}\n", repo.description));
+    }
+    out.push_str("SHA256:\n");
+    for component in &repo.components {
+        for arch in &repo.architectures {
+            // 0 length, 0-byte SHA256.
+            out.push_str(&format!(
+                " {} 0 {}/binary-{}/Packages\n",
+                empty_sha256, component, arch
+            ));
+        }
+    }
+    out
+}
+
 /// Serve a file from the dists tree of a configured suite. Files that
 /// have not been generated yet give a 404.
 async fn serve_suite_file(
@@ -316,15 +362,25 @@ async fn serve_from_suite(
         .get(suite)
         .ok_or(StatusCode::NOT_FOUND)?;
 
-    // A configured suite that hasn't been published yet reports 503
-    // for its Release file so clients can distinguish "not yet
-    // available" from "unknown suite" (404).
-    let wants_release = matches!(
+    // A suite with no published builds yet has no Release on disk, and a 404
+    // there aborts `apt-get update` for every fetcher. Synthesise an empty one
+    // so the update succeeds with zero packages.
+    let wants_release = request.uri().path().ends_with("/Release");
+    let wants_signature = matches!(
         request.uri().path().rsplit('/').next(),
-        Some("Release" | "Release.gpg" | "InRelease")
+        Some("Release.gpg" | "InRelease")
     );
     match serve_from_dir(repo_config.suite_path(), 2, request).await {
-        Err(StatusCode::NOT_FOUND) if wants_release => Ok(suite_not_yet_published_response(suite)),
+        Err(StatusCode::NOT_FOUND) if wants_release => {
+            let mut headers = HeaderMap::new();
+            headers.insert("Content-Type", HeaderValue::from_static("text/plain"));
+            headers.insert(
+                "Cache-Control",
+                HeaderValue::from_static("public, max-age=300"),
+            );
+            Ok((headers, empty_release_for(repo_config).into_bytes()).into_response())
+        }
+        Err(StatusCode::NOT_FOUND) if wants_signature => Ok(suite_not_yet_published_response(suite)),
         other => other,
     }
 }
@@ -1030,5 +1086,60 @@ mod tests {
             &body[..],
             b"Suite lintian-fixes has not been published yet\n"
         );
+    }
+
+    /// Empty-Release fallback regression. The archive returns an
+    /// in-memory Release for any configured suite that has no
+    /// on-disk file yet so `apt-get update` against an unpublished
+    /// suite doesn't 404 and abort. Must include Origin/Suite/
+    /// Codename/Architectures/Components plus a SHA256 line per
+    /// (component, arch) pair pointing at a 0-byte Packages — apt
+    /// validates the size+hash even with `[trusted=yes]`.
+    #[test]
+    fn test_empty_release_for_includes_required_fields() {
+        let repo = crate::config::AptRepositoryConfig {
+            name: "lintian-fixes".to_string(),
+            description: "Builds of lintian fixes".to_string(),
+            origin: "janitor.debian.net".to_string(),
+            label: "lintian-fixes".to_string(),
+            suite: "lintian-fixes".to_string(),
+            codename: "lintian-fixes".to_string(),
+            architectures: vec!["amd64".to_string(), "source".to_string()],
+            components: vec!["main".to_string()],
+            base_path: "/var/lib/janitor/archive/lintian-fixes".into(),
+            by_hash: true,
+        };
+        let release = empty_release_for(&repo);
+        assert!(release.contains("Origin: janitor.debian.net"));
+        assert!(release.contains("Suite: lintian-fixes"));
+        assert!(release.contains("Codename: lintian-fixes"));
+        assert!(release.contains("Description: Builds of lintian fixes"));
+        assert!(release.contains("Architectures: amd64 source"));
+        assert!(release.contains("Components: main"));
+        // SHA256 of empty bytes; size 0; one entry per arch.
+        let zero_sha = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        assert!(release.contains(&format!("{} 0 main/binary-amd64/Packages", zero_sha)));
+        assert!(release.contains(&format!("{} 0 main/binary-source/Packages", zero_sha)));
+    }
+
+    /// When `description` is empty in config, the field must be
+    /// omitted from the Release rather than emitting `Description:`
+    /// with no value (which apt rejects).
+    #[test]
+    fn test_empty_release_omits_blank_description() {
+        let repo = crate::config::AptRepositoryConfig {
+            name: "x".to_string(),
+            description: String::new(),
+            origin: "Janitor".to_string(),
+            label: "x".to_string(),
+            suite: "x".to_string(),
+            codename: "x".to_string(),
+            architectures: vec!["amd64".to_string()],
+            components: vec!["main".to_string()],
+            base_path: "/x".into(),
+            by_hash: false,
+        };
+        let release = empty_release_for(&repo);
+        assert!(!release.contains("Description:"));
     }
 }
