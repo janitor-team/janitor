@@ -44,11 +44,6 @@ async fn main() -> Result<(), i32> {
     let args = Args::parse();
     let start_time = Instant::now();
 
-    // LoggingArgs::init() handles `--gcp-logging` itself when the
-    // crate is built with `feature = "gcp"` (see
-    // src/logging.rs::LoggingArgs). The duplicate bin-level flag
-    // that used to live here was a stub that only logged an info
-    // line.
     args.logging.init();
 
     log::info!("Starting janitor scheduler");
