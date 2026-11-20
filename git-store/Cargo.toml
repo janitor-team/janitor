@@ -21,7 +21,6 @@ http = "1.1"
 janitor = { path = "..", features = ["otlp"] }
 janitor-types = { workspace = true, features = ["breezyshim", "pyo3", "sqlx", "utoipa"] }
 janitor-service = { workspace = true }
-nix = { workspace = true, features = ["signal"] }
 metrics = { workspace = true }
 pyo3 = { workspace = true }
 serde = { version = "1.0", features = ["derive"] }
@@ -43,6 +42,7 @@ janitor-service = { workspace = true, features = ["testing"] }
 # Redeclare janitor with the `testing` feature so integration tests can
 # use janitor::schema::CORE_SCHEMA.
 janitor = { path = "..", features = ["testing"] }
+nix = { workspace = true, features = ["signal"] }
 select = "0.6"
 serial_test = "3"
 tempfile = "3.19"
