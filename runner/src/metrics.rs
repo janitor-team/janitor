@@ -130,10 +130,17 @@ fn register() {
 pub struct MetricsCollector;
 
 impl MetricsCollector {
-    /// Record HTTP request
-    pub fn record_http_request(method: &str, endpoint: &str, status: u16, duration: f64) {
+    /// Record HTTP request; `port` is `"private"` or `"public"`.
+    pub fn record_http_request(
+        port: &'static str,
+        method: &str,
+        endpoint: &str,
+        status: u16,
+        duration: f64,
+    ) {
         counter!(
             HTTP_REQUESTS_TOTAL,
+            "port" => port,
             "method" => method.to_string(),
             "endpoint" => endpoint.to_string(),
             "status" => status.to_string()
@@ -141,6 +148,7 @@ impl MetricsCollector {
         .increment(1);
         histogram!(
             HTTP_REQUEST_DURATION,
+            "port" => port,
             "method" => method.to_string(),
             "endpoint" => endpoint.to_string()
         )
@@ -341,8 +349,10 @@ pub fn init_metrics() {
     log::info!("Metrics system initialized");
 }
 
-/// Middleware for automatic HTTP metrics collection
+/// Middleware for automatic HTTP metrics collection, labelled with the
+/// `port` (`"private"` or `"public"`) the request came in on.
 pub async fn metrics_middleware(
+    port: &'static str,
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
@@ -355,7 +365,7 @@ pub async fn metrics_middleware(
     let duration = start.elapsed().as_secs_f64();
     let status = response.status().as_u16();
 
-    MetricsCollector::record_http_request(&method, &path, status, duration);
+    MetricsCollector::record_http_request(port, &method, &path, status, duration);
 
     response
 }
