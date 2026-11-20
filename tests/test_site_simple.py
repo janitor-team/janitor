@@ -20,7 +20,7 @@ import hashlib
 import inspect
 import json
 import tempfile
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import aiohttp
 import asyncpg
@@ -34,6 +34,7 @@ from yarl import URL
 
 from janitor import utcnow
 from janitor.config import read_string as read_config_string
+from janitor.site.pkg import generate_done_list
 from janitor.site.simple import create_app, handle_repo_list, main_async
 from janitor.vcs import RemoteBzrVcsManager, RemoteGitVcsManager
 
@@ -1113,3 +1114,58 @@ async def test_oauth_callback_goes_back_only_to_a_url_the_site_serves(
         "//evil.example": (302, "/"),
         "https://evil.example/": (302, "/"),
     }
+
+
+async def test_generate_done_list(aiohttp_server):
+    run = {
+        "mode": "push",
+        "change_set": "run-1",
+        "codebase": "foo",
+        "delay": 60,
+        "campaign": "lintian-fixes",
+        "result": {},
+        "id": "run-1",
+        "absorbed_at": "2026-11-12T10:00:00Z",
+        "merged_by": None,
+        "merge_proposal_url": None,
+    }
+    received = []
+
+    async def handle_absorbed(request):
+        # Like the publisher, which wants an RFC 3339 time with an offset.
+        since = datetime.fromisoformat(request.query["since"])
+        if since.tzinfo is None:
+            raise web.HTTPBadRequest(text="Invalid date format for 'since' parameter")
+        received.append(request.query["since"])
+        assert request.query["campaign"] == "lintian-fixes"
+        return web.json_response({"runs": [run], "oldest": "2026-11-01T00:00:00Z"})
+
+    publisher_app = web.Application()
+    publisher_app.router.add_get("/absorbed", handle_absorbed)
+    publisher = await aiohttp_server(publisher_app)
+
+    plus_two = timezone(timedelta(hours=2))
+    async with aiohttp.ClientSession() as session:
+        result = await generate_done_list(
+            session,
+            str(publisher.make_url("/")),
+            "lintian-fixes",
+            datetime(2026, 11, 12),
+        )
+        await generate_done_list(
+            session,
+            str(publisher.make_url("/")),
+            "lintian-fixes",
+            datetime(2026, 11, 12, 10, 0, tzinfo=plus_two),
+        )
+    assert result == {
+        "oldest": datetime(2026, 11, 1, tzinfo=timezone.utc),
+        "runs": [
+            {**run, "absorbed_at": datetime(2026, 11, 12, 10, 0, tzinfo=timezone.utc)}
+        ],
+        "campaign": "lintian-fixes",
+        "since": datetime(2026, 11, 12, tzinfo=timezone.utc),
+    }
+    # A time without an offset is read as UTC, one with an offset is
+    # passed on as it is.
+    assert received == ["2026-11-12T00:00:00+00:00", "2026-11-12T10:00:00+02:00"]
