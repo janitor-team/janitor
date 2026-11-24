@@ -2293,6 +2293,11 @@ impl std::error::Error for CheckMpError {}
 /// `py/janitor/publish.py::EXISTING_RUN_RETRY_INTERVAL`.
 const EXISTING_RUN_RETRY_INTERVAL_DAYS: i64 = 30;
 
+/// Template variables a run's publish templates get on top of its codemod result.
+fn template_extra_context(run: &janitor::state::Run) -> serde_json::Value {
+    serde_json::json!({"codebase": run.codebase})
+}
+
 /// Publish a single (run, role) under a campaign policy. Faithful
 /// port of `py/janitor/publish.py::publish_from_policy`.
 ///
@@ -2524,7 +2529,7 @@ pub async fn publish_from_policy(
             .collect()
     });
     let codemod_result = run.result.clone().unwrap_or(serde_json::Value::Null);
-    let extra_context = serde_json::json!({});
+    let extra_context = template_extra_context(run);
 
     log::info!(
         "Publishing {} / {:?} / {} (mode: {})",
@@ -2795,7 +2800,7 @@ pub async fn publish_and_store(
     });
 
     let codemod_result = run.result.clone().unwrap_or(serde_json::Value::Null);
-    let extra_context = serde_json::json!({});
+    let extra_context = template_extra_context(run);
 
     // Don't pass the bucket_rate_limiter through publish_one: its
     // std::sync::Mutex guard is !Send and can't be held across the
@@ -3824,7 +3829,7 @@ async fn check_existing_mp(
             });
 
         let codemod_result = last_run.result.clone().unwrap_or(serde_json::Value::Null);
-        let extra_context = serde_json::json!({});
+        let extra_context = template_extra_context(&last_run);
 
         // Don't pass the bucket_rate_limiter through publish_one
         // here: the std::sync::Mutex guard around it is !Send and
