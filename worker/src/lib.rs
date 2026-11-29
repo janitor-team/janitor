@@ -1256,7 +1256,7 @@ pub async fn process_single_item(
         .await?;
 
     state.write()
-        .map_err(|_| SingleItemError::WorkerError("Failed to acquire write lock on state".to_string()))?
+        .map_err(|_| SingleItemError::WorkerPanicked("Failed to acquire write lock on state".to_string()))?
         .assignment = Some(assignment.clone());
 
     log::debug!("Got back assignment: {:?}", &assignment);
@@ -1329,16 +1329,9 @@ pub async fn process_single_item(
             ..Metadata::default()
         };
 
-        // Update metadata in appstate while working for real-time monitoring
-        {
-            let mut app_state = match state_clone.write() {
-                Ok(state) => state,
-                Err(_) => {
-                    log::error!("Failed to acquire write lock on state for metadata update");
-                    return Err(SingleItemError::WorkerError("Failed to acquire write lock on state".to_string()));
-                }
-            };
-            app_state.metadata = Some(metadata.clone());
+        match state_clone.write() {
+            Ok(mut state) => state.metadata = Some(metadata.clone()),
+            Err(_) => log::error!("Failed to acquire write lock on state for metadata update"),
         }
 
         let result = run_worker(
@@ -1464,6 +1457,7 @@ pub async fn process_single_item(
     // finished.
     if let Ok(mut s) = state.write() {
         s.assignment = None;
+        s.current_stage = None;
         s.output_directory = None;
     }
 

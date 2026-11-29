@@ -1151,27 +1151,27 @@ mod tests {
                 campaign: janitor_types::Campaign::new("test-campaign").unwrap(),
                 codebase: janitor_types::CodebaseName::new("test-codebase").unwrap(),
                 force_build: false,
-                branch: janitor::api::worker::Branch {
+                branch: janitor_types::api::worker::Branch {
                     cached_url: None,
-                    vcs_type: janitor::vcs::VcsType::Git,
+                    vcs_type: janitor_types::VcsType::Git,
                     url: Some("https://example.com/vcs".parse().unwrap()),
                     subpath: std::path::PathBuf::from(""),
                     additional_colocated_branches: Some(vec![]),
                     default_empty: false,
                 },
                 resume: None,
-                target_repository: janitor::api::worker::TargetRepository {
+                target_repository: janitor_types::api::worker::TargetRepository {
                     url: "https://example.com/".parse().unwrap(),
                 },
                 skip_setup_validation: false,
-                codemod: janitor::api::worker::Codemod {
+                codemod: janitor_types::api::worker::Codemod {
                     command: "echo".to_string(),
                     environment: std::collections::HashMap::new(),
                 },
                 env: std::collections::HashMap::new(),
-                build: janitor::api::worker::Build {
+                build: janitor_types::api::worker::Build {
                     config: serde_json::Value::Null,
-                    environment: None,
+                    environment: std::collections::HashMap::new(),
                     target: "test".to_string(),
                 },
             });

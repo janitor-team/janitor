@@ -1893,8 +1893,8 @@ mod tests {
             let pairs = |id: &str, revision: &str, base: &str| {
                 let pool = db.pool.clone();
                 let (id, codebase) = (run_id(id), CodebaseName::new("foo").unwrap());
-                let revision = RevisionId::from(revision.as_bytes().to_vec());
-                let base = RevisionId::from(base.as_bytes().to_vec());
+                let revision = revision.to_owned();
+                let base = base.to_owned();
                 async move {
                     candidate_pairs(&pool, &id, &codebase, &revision, &base)
                         .await
@@ -1986,14 +1986,14 @@ mod tests {
 
             // `other-run` shares base-rev but belongs to another codebase, so
             // it must not be paired with this one.
-            let base = RevisionId::from(b"base-rev".to_vec());
+            let base = "base-rev";
             assert_eq!(
                 candidate_pairs(
                     db.pool(),
                     &run_id("control-run"),
                     &CodebaseName::new("pkg").unwrap(),
-                    &base,
-                    &base,
+                    base,
+                    base,
                 )
                 .await
                 .unwrap(),

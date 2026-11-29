@@ -66,7 +66,6 @@ pub enum WebError {
     SerializationError(serde_json::Error),
 
     /// Configuration error
-    ConfigError(crate::shared_config::ConfigError),
 
     /// Generic error with custom status code
     Custom {
@@ -91,7 +90,6 @@ impl fmt::Display for WebError {
             WebError::DatabaseError(err) => write!(f, "Database error: {}", err),
             WebError::RedisError(err) => write!(f, "Redis error: {}", err),
             WebError::SerializationError(err) => write!(f, "Serialization error: {}", err),
-            WebError::ConfigError(err) => write!(f, "Configuration error: {}", err),
             WebError::Custom { message, .. } => write!(f, "{}", message),
         }
     }
@@ -103,7 +101,6 @@ impl std::error::Error for WebError {
             WebError::DatabaseError(err) => Some(err),
             WebError::RedisError(err) => Some(err),
             WebError::SerializationError(err) => Some(err),
-            WebError::ConfigError(err) => Some(err),
             _ => None,
         }
     }
@@ -127,11 +124,6 @@ impl From<serde_json::Error> for WebError {
     }
 }
 
-impl From<crate::shared_config::ConfigError> for WebError {
-    fn from(err: crate::shared_config::ConfigError) -> Self {
-        WebError::ConfigError(err)
-    }
-}
 
 impl WebError {
     /// Get the HTTP status code for this error
@@ -149,7 +141,6 @@ impl WebError {
             WebError::DatabaseError(_) => StatusCode::INTERNAL_SERVER_ERROR,
             WebError::RedisError(_) => StatusCode::INTERNAL_SERVER_ERROR,
             WebError::SerializationError(_) => StatusCode::INTERNAL_SERVER_ERROR,
-            WebError::ConfigError(_) => StatusCode::INTERNAL_SERVER_ERROR,
             WebError::Custom { status, .. } => *status,
         }
     }
@@ -169,7 +160,6 @@ impl WebError {
             WebError::DatabaseError(_) => "DATABASE_ERROR",
             WebError::RedisError(_) => "REDIS_ERROR",
             WebError::SerializationError(_) => "SERIALIZATION_ERROR",
-            WebError::ConfigError(_) => "CONFIG_ERROR",
             WebError::Custom { code, .. } => code,
         }.to_string()
     }

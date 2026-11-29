@@ -10,7 +10,7 @@ use std::hash::{Hash, Hasher};
 pub struct QueueItem {
     pub id: i32,
     pub context: Option<String>,
-    pub command: String,
+    pub command: Option<String>,
     // `queue.estimated_duration` is an `interval` in the schema and
     // is NULLable. Most rows have it (the scheduler estimates from
     // historical runs), but manual inserts — admin reschedules,

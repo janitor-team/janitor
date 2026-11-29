@@ -346,7 +346,8 @@ pub fn import_branches(
     let Some(cache) = cache else {
         return Ok(());
     };
-    log::info!("Pushing packaging branch cache to {}", cache.url);
+    let log_url = sanitise_for_log(&cache.url);
+    log::info!("Pushing packaging branch cache to {}", log_url);
     match push_branch(
         local_branch,
         &cache.url,
@@ -358,30 +359,22 @@ pub fn import_branches(
     ) {
         Err(e) => match crate::cache_push_error_kind(&e) {
             Some(crate::CachePushError::Transient) => {
-                log::warn!("unable to push to cache URL {}: {}", cache.url, e);
+                let error = e.to_string().replace(cache.url.as_str(), log_url.as_str());
+                log::warn!("unable to push to cache URL {}: {}", log_url, error);
             }
             Some(crate::CachePushError::Permanent) => {
                 return Err(e);
             }
             None => {
-                panic!("Unexpected error pushing to cache URL {}: {}", cache.url, e);
+                let error = e.to_string().replace(cache.url.as_str(), log_url.as_str());
+                panic!("Unexpected error pushing to cache URL {}: {}", log_url, error);
             }
         },
         Ok(_) => {
-            log::info!("Pushed packaging branch cache to {}", cache.url);
+            log::info!("Pushed packaging branch cache to {}", log_url);
         }
     }
     Ok(())
-}
-
-/// Return a copy of `url` with any embedded basic-auth userinfo stripped,
-/// suitable for logging. Worker credentials are embedded in cache URLs so
-/// HTTP git push can authenticate, but they must never reach a log line.
-fn sanitise_for_log(url: &Url) -> Url {
-    let mut out = url.clone();
-    let _ = out.set_password(None);
-    let _ = out.set_username("");
-    out
 }
 
 #[cfg(test)]

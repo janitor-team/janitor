@@ -149,9 +149,10 @@ pub fn apply_advanced_middleware<S: Clone + Send + Sync + 'static>(
     router = router.layer(RequestBodyLimitLayer::new(config.max_request_size_bytes));
     
     // Timeout
-    router = router.layer(TimeoutLayer::new(Duration::from_secs(
-        config.request_timeout_seconds
-    )));
+    router = router.layer(TimeoutLayer::with_status_code(
+        StatusCode::REQUEST_TIMEOUT,
+        Duration::from_secs(config.request_timeout_seconds),
+    ));
     
     // Compression
     if config.enable_compression {
@@ -247,79 +248,6 @@ pub async fn metrics_handler() -> impl IntoResponse {
             tracing::error!("Failed to encode metrics: {}", e);
             (StatusCode::INTERNAL_SERVER_ERROR, "Failed to gather metrics".to_string())
         }
-    }
-}
-
-/// Configuration for the web server
-#[derive(Debug, Clone)]
-pub struct ServerConfig {
-    /// Socket address to bind to
-    pub bind_addr: std::net::SocketAddr,
-    /// Graceful shutdown timeout
-    pub shutdown_timeout: Duration,
-    /// Number of worker threads (None = use default)
-    pub workers: Option<usize>,
-}
-
-impl ServerConfig {
-    /// Create from WebConfig
-    pub fn from_web_config(config: &WebConfig) -> Result<Self, Box<dyn std::error::Error>> {
-        let bind_addr = format!("{}:{}", config.listen_address, config.port).parse()?;
-        
-        Ok(Self {
-            bind_addr,
-            shutdown_timeout: Duration::from_secs(30),
-            workers: config.workers,
-        })
-    }
-}
-
-/// Run a web server with graceful shutdown
-pub async fn run_server(
-    app: Router,
-    config: ServerConfig,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let listener = tokio::net::TcpListener::bind(config.bind_addr).await?;
-    
-    tracing::info!("Server listening on {}", config.bind_addr);
-    
-    // Create the server - app must be Router (not Router<S>)
-    let server = axum::serve(listener, app.into_make_service())
-        .with_graceful_shutdown(shutdown_signal());
-    
-    // Run the server
-    server.await?;
-    
-    tracing::info!("Server shutdown complete");
-    Ok(())
-}
-
-/// Shutdown signal handler
-async fn shutdown_signal() {
-    let ctrl_c = async {
-        tokio::signal::ctrl_c()
-            .await
-            .expect("failed to install Ctrl+C handler");
-    };
-
-    #[cfg(unix)]
-    let terminate = async {
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("failed to install signal handler")
-            .recv()
-            .await;
-    };
-
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-
-    tokio::select! {
-        _ = ctrl_c => {
-            tracing::info!("Received Ctrl+C, starting graceful shutdown");
-        },
-        _ = terminate => {
-            tracing::info!("Received terminate signal, starting graceful shutdown");
-        },
     }
 }
 
@@ -468,61 +396,6 @@ impl<C: Clone + Send + Sync + 'static> AppStateBuilder<C> {
     }
 }
 
-/// Create a complete service router with standard setup
-/// The additional_routes should already have state applied via .with_state()
-pub fn create_complete_service_router<S: BaseAppState>(
-    _service_name: &str,
-    _service_version: &str,
-    state: Arc<S>,
-    additional_routes: Router,
-) -> Router {
-    let default_config = WebConfig::default();
-    
-    // For Axum 0.8, the router_factory should return a Router (not Router<S>)
-    // The router should already have .with_state() called on it
-    additional_routes
-}
-
-/// Overloaded version for optional web config
-pub fn create_complete_service_router_with_config<S: BaseAppState>(
-    state: S,
-    web_config: Option<&WebConfig>,
-    additional_routes: Option<Router<S>>,
-) -> Router<S> {
-    let default_config = WebConfig::default();
-    let config = web_config.unwrap_or(&default_config);
-    
-    // Start with base router (health, metrics)
-    let mut router = create_base_router(state.clone(), config);
-    
-    // Add service-specific routes if provided
-    if let Some(additional_routes) = additional_routes {
-        router = router.merge(additional_routes);
-    }
-    
-    router.with_state(state)
-}
-
-/// Run a web service with standard startup  
-/// Note: Due to axum's generic constraints, this needs to be called with a concrete Router type
-pub async fn run_standard_web_service(
-    app: axum::Router,
-    bind_address: &str,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let listener = tokio::net::TcpListener::bind(bind_address).await?;
-    tracing::info!("Starting web server on {}", bind_address);
-    
-    // Serve the application
-    axum::serve(listener, app).await?;
-    Ok(())
-}
-
-
-/// Helper to create a bind address from WebConfig
-pub fn create_bind_address(web_config: &WebConfig) -> String {
-    format!("{}:{}", web_config.listen_address, web_config.port)
-}
-
 /// Convenience macro for creating service AppState
 #[macro_export]
 macro_rules! create_app_state {
@@ -568,7 +441,13 @@ mod tests {
             health_checker: Arc::new(health::BasicHealthChecker::new()),
         };
 
-        let config = WebConfig::default();
+        let config = WebConfig {
+            request_timeout_seconds: 30,
+            max_request_size_bytes: 16 * 1024 * 1024,
+            enable_request_logging: true,
+            enable_cors: false,
+            enable_compression: true,
+        };
         let router = create_base_router(state.clone(), &config);
 
         // Test that we can create a test client
@@ -639,52 +518,6 @@ mod tests {
         }
     }
 
-    /// `create_bind_address` is pure formatting — pin it so a
-    /// refactor doesn't break a stable ops contract.
-    #[test]
-    fn create_bind_address_formats_host_port() {
-        let mut config = WebConfig::default();
-        config.listen_address = "0.0.0.0".into();
-        config.port = 9820;
-        assert_eq!(create_bind_address(&config), "0.0.0.0:9820");
-
-        config.listen_address = "127.0.0.1".into();
-        config.port = 0;
-        assert_eq!(create_bind_address(&config), "127.0.0.1:0");
-    }
-
-    /// IPv6 bind addresses should round-trip as-is — if this ever
-    /// needs bracketing for `host:port`, add it here deliberately.
-    /// Current behavior: passes through the literal, which callers
-    /// can opt into by supplying a bracketed string themselves.
-    #[test]
-    fn create_bind_address_passes_ipv6_through() {
-        let mut config = WebConfig::default();
-        config.listen_address = "[::1]".into();
-        config.port = 9820;
-        assert_eq!(create_bind_address(&config), "[::1]:9820");
-    }
-
-    #[test]
-    fn server_config_from_web_config_parses_address() {
-        let mut config = WebConfig::default();
-        config.listen_address = "127.0.0.1".into();
-        config.port = 8080;
-        config.workers = Some(4);
-
-        let sc = ServerConfig::from_web_config(&config).unwrap();
-        assert_eq!(sc.bind_addr.to_string(), "127.0.0.1:8080");
-        assert_eq!(sc.shutdown_timeout, Duration::from_secs(30));
-        assert_eq!(sc.workers, Some(4));
-    }
-
-    #[test]
-    fn server_config_rejects_unparseable_address() {
-        let mut config = WebConfig::default();
-        config.listen_address = "not-an-address".into();
-        assert!(ServerConfig::from_web_config(&config).is_err());
-    }
-
     /// `/metrics` must return 200 with a Prometheus text body, even
     /// when no metrics have been registered (empty body is valid).
     #[tokio::test]
@@ -692,7 +525,13 @@ mod tests {
         use tower::util::ServiceExt;
 
         let state = test_state();
-        let config = WebConfig::default();
+        let config = WebConfig {
+            request_timeout_seconds: 30,
+            max_request_size_bytes: 16 * 1024 * 1024,
+            enable_request_logging: true,
+            enable_cors: false,
+            enable_compression: true,
+        };
         let router = create_base_router(state.clone(), &config).with_state(state);
 
         let response = router
@@ -722,7 +561,13 @@ mod tests {
         use tower::util::ServiceExt;
 
         let state = test_state();
-        let config = WebConfig::default();
+        let config = WebConfig {
+            request_timeout_seconds: 30,
+            max_request_size_bytes: 16 * 1024 * 1024,
+            enable_request_logging: true,
+            enable_cors: false,
+            enable_compression: true,
+        };
         let router = create_base_router(state.clone(), &config).with_state(state);
 
         for path in &["/health/live", "/health/ready"] {
@@ -752,7 +597,13 @@ mod tests {
         use tower::util::ServiceExt;
 
         let state = test_state();
-        let config = WebConfig::default();
+        let config = WebConfig {
+            request_timeout_seconds: 30,
+            max_request_size_bytes: 16 * 1024 * 1024,
+            enable_request_logging: true,
+            enable_cors: false,
+            enable_compression: true,
+        };
         let router = create_base_router(state.clone(), &config).with_state(state);
 
         let response = router

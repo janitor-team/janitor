@@ -11,7 +11,6 @@ use breezyshim::forge::Forge;
 use breezyshim::RevisionId;
 use chrono::{DateTime, Utc};
 use janitor::config::Campaign;
-use janitor::state::Run;
 use janitor::vcs::VcsManager;
 use janitor_types::publish::{MergeProposalStatus, Mode};
 use janitor_types::{CodebaseName, PublishId, RunId, VcsType};
@@ -4371,6 +4370,7 @@ fn scan_forge(
             check_only,
             Some(&mut scan.mps_per_bucket),
             Some(&mut possible_transports),
+            http_client,
         )) {
             Ok(modified) => modified,
             Err(CheckMpError::NoRunForMergeProposal(url)) => {
