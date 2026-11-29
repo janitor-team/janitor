@@ -10,6 +10,11 @@
     daemon_reload: true
     state: restarted
 
+- name: Restart the syslog daemon
+  ansible.builtin.systemd:
+    name: syslog.service
+    state: restarted
+
 - name: Restart grafana
   become: true
   become_user: "{{ ansible_user }}"

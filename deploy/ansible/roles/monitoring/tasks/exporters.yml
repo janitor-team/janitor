@@ -7,6 +7,22 @@
     policy_rc_d: 101
     state: present
 
+- name: Make the syslog daemon write only the mail lines the Postfix exporter reads
+  # Everything else stays in the journal. Without this, rsyslog copies
+  # the whole journal into /var/log/syslog and user.log.
+  ansible.builtin.copy:
+    content: |
+      # Managed by Ansible (roles/monitoring). rsyslog runs here only for
+      # /var/log/mail.log, which the Postfix exporter reads. Everything
+      # else stays in the journal.
+      if $syslogfacility-text != 'mail' then stop
+    dest: /etc/rsyslog.d/00-janitor-mail-only.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the syslog daemon
+  when: "'postfix' in monitoring_exporters"
+
 - name: Start the syslog daemon, which writes the /var/log/mail.log the Postfix exporter reads
   # Debian's package pulled it in, stopped like the exporters.
   ansible.builtin.systemd:

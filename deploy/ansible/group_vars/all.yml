@@ -276,7 +276,8 @@ enable_postgres_exporter: true
 postgres_exporter_port: 9187
 enable_redis_exporter: true
 redis_exporter_port: 9121
-# With enable_mta. Pulls in rsyslog, which copies the journal into /var/log.
+# With enable_mta. Pulls in rsyslog, which the role limits to
+# /var/log/mail.log, all the exporter reads.
 enable_postfix_exporter: true
 postfix_exporter_port: 9154
 # Checks web pages over HTTP, such as the health pages.
