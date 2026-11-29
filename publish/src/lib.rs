@@ -1639,7 +1639,7 @@ mod tests {
         assert_eq!(result, url);
     }
 
-    // --- consider_publish_run pure helper tests ---
+    // consider_publish_run pure helper tests
 
     fn ub(role: &str, mode: Option<&str>) -> crate::state::UnpublishedBranch {
         crate::state::UnpublishedBranch {
@@ -1801,7 +1801,7 @@ mod tests {
         assert!(!should_skip_main_after_aux_failure("aux2", &modes));
     }
 
-    // --- classify_publish_failure_action tests ---
+    // classify_publish_failure_action tests
 
     #[test]
     fn test_classify_merge_conflict_reschedules_regular() {
@@ -1946,7 +1946,7 @@ mod tests {
         );
     }
 
-    // --- change_set_state_allows_publish ---
+    // change_set_state_allows_publish
 
     #[test]
     fn test_change_set_state_allows_publish_publishing() {
@@ -1968,7 +1968,7 @@ mod tests {
         assert!(!change_set_state_allows_publish("PUBLISHING")); // case-sensitive
     }
 
-    // --- rate_limit_remaining ---
+    // rate_limit_remaining
 
     #[test]
     fn test_rate_limit_remaining_both_known() {
@@ -1999,25 +1999,7 @@ mod tests {
         assert_eq!(rate_limit_remaining(Some(15), Some(10)), Some(0));
     }
 
-    // Note: The new functions (get_mp_status, abandon_mp, close_applied_mp) require
-    // actual MergeProposal instances from breezyshim, which cannot be easily mocked
-    // in unit tests. These functions should be tested with integration tests that
-    // have access to real forge connections and database instances.
-
-    // #[test]
-    // fn test_merge_proposal_status_functions_exist() {
-    //     // This test simply verifies the functions can be referenced and have the correct signatures
-    //     // Actual testing requires integration tests with forge connections
-    //
-    //     // Verify function signatures by creating function pointers
-    //     // NOTE: These are async functions, so we can't create simple function pointers
-    //     // This test is disabled as it's not meaningful for async functions
-    //
-    //     // If we get here, the functions exist with the expected signatures
-    //     assert!(true);
-    // }
-
-    // --- check_existing_mp freshness gate ---
+    // check_existing_mp freshness gate
 
     /// No persisted record -> can't skip; we have nothing to trust.
     #[test]
