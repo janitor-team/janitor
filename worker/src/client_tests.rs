@@ -8,7 +8,7 @@ mod tests {
     use serde_json::json;
     use std::path::Path;
     use crate::client::upload_results;
-    use janitor::api::worker::Metadata;
+    use janitor_types::api::worker::Metadata;
     use janitor_types::api::runner::FinishResponse;
     use axum::{
         extract::{Path as AxumPath, State},
@@ -201,7 +201,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_bundle_results_metadata_serialization() {
-        use janitor::api::worker::TargetDetails;
+        use janitor_types::api::worker::TargetDetails;
 
         let mut metadata = Metadata::default();
         metadata.codebase = Some(janitor_types::CodebaseName::new("test-codebase").unwrap());
@@ -308,7 +308,7 @@ mod tests {
         let base_url = Url::parse("http://example.com").unwrap();
         let client = Client::new(base_url, Credentials::None, "test").unwrap();
 
-        let mut metadata = janitor::api::worker::Metadata::default();
+        let mut metadata = janitor_types::api::worker::Metadata::default();
         metadata.description = Some("Test run".to_string());
 
         // This would normally make an HTTP request, but we're testing the function signature
