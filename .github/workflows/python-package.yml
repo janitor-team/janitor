@@ -91,23 +91,25 @@ jobs:
         if: always()
         run: |
           set -x
-          PSQL_DEB=$( apt-cache search 'postgresql-.*-debversion' \
-                        | awk '{print $1}' \
-                        | tail -n 1 )
+          PSQL_DEB=$(apt-cache search '^postgresql-[0-9]+-debversion$' \
+                     | awk '{print $1}' | sort -V | tail -n 1)
+          test -n "$PSQL_DEB"
+          PSQL_SERVER=${PSQL_DEB%-debversion}
+          PSQL_BIN=/usr/lib/postgresql/${PSQL_SERVER#postgresql-}/bin
           sudo apt satisfy --yes --no-install-recommends \
             dpkg-dev \
-            postgresql \
-            ${PSQL_DEB} \
+            "$PSQL_SERVER" \
+            "$PSQL_DEB" \
             libjs-jquery-datatables
           pip3 install --upgrade --editable \
             .[test]
           if test "$(id -u)" = "0"; then
             echo "-- Switching to postgres user"
             chown -R postgres: .
-            su postgres -c 'make test'
+            su postgres -c "PATH=${PSQL_BIN}:\$PATH make test"
           else
             echo "-- Running as: $(whoami)"
-            make test
+            PATH="${PSQL_BIN}:$PATH" make test
           fi
         env:
           PYTHONHASHSEED: random
@@ -161,23 +163,25 @@ jobs:
         if: always()
         run: |
           set -x
-          PSQL_DEB=$( apt-cache search 'postgresql-.*-debversion' \
-                        | awk '{print $1}' \
-                        | tail -n 1 )
+          PSQL_DEB=$(apt-cache search '^postgresql-[0-9]+-debversion$' \
+                     | awk '{print $1}' | sort -V | tail -n 1)
+          test -n "$PSQL_DEB"
+          PSQL_SERVER=${PSQL_DEB%-debversion}
+          PSQL_BIN=/usr/lib/postgresql/${PSQL_SERVER#postgresql-}/bin
           apt-get satisfy --yes --no-install-recommends \
             dpkg-dev \
-            postgresql \
-            ${PSQL_DEB} \
+            "$PSQL_SERVER" \
+            "$PSQL_DEB" \
             libjs-jquery-datatables
           pip3 install --break-system-packages --upgrade --editable \
             .[test]
           if test "$(id -u)" = "0"; then
             echo "-- Switching to postgres user"
             chown -R postgres: .
-            su postgres -c 'make test'
+            su postgres -c "PATH=${PSQL_BIN}:\$PATH make test"
           else
             echo "-- Running as: $(whoami)"
-            make test
+            PATH="${PSQL_BIN}:$PATH" make test
           fi
         env:
           PYTHONHASHSEED: random
