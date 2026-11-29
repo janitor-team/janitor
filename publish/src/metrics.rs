@@ -72,7 +72,7 @@ pub const UNEXPECTED_HTTP_RESPONSES_TOTAL: &str = "unexpected_http_responses_tot
 pub const BUCKETS: BucketOverrides = &[
     // One minute up to about six weeks: runs are published minutes to
     // weeks after their build finished.
-    (PUBLISH_LATENCY, &exponential_buckets::<17>(60.0, 2.0)),
+    (PUBLISH_LATENCY_SECONDS, &exponential_buckets::<17>(60.0, 2.0)),
 ];
 
 fn describe() {
