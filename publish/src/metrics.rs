@@ -72,7 +72,10 @@ pub const UNEXPECTED_HTTP_RESPONSES_TOTAL: &str = "unexpected_http_responses_tot
 pub const BUCKETS: BucketOverrides = &[
     // One minute up to about six weeks: runs are published minutes to
     // weeks after their build finished.
-    (PUBLISH_LATENCY, &exponential_buckets::<17>(60.0, 2.0)),
+    (
+        PUBLISH_LATENCY_SECONDS,
+        &exponential_buckets::<17>(60.0, 2.0),
+    ),
 ];
 
 fn describe() {
@@ -173,6 +176,19 @@ fn register() {
 mod tests {
     use super::*;
     use janitor_service::testing::{capture, Snapshot, Value};
+
+    #[test]
+    fn publish_latency_uses_exponential_buckets() {
+        let recorder = janitor_service::metrics::builder(BUCKETS).build_recorder();
+        ::metrics::with_local_recorder(&recorder, || {
+            ::metrics::histogram!(PUBLISH_LATENCY_SECONDS).record(90.0);
+        });
+        let rendered = recorder.handle().render();
+        assert!(rendered.contains("publish_latency_seconds_bucket{le=\"60\"} 0\n"));
+        assert!(rendered.contains("publish_latency_seconds_bucket{le=\"120\"} 1\n"));
+        assert!(rendered.contains("publish_latency_seconds_bucket{le=\"3932160\"} 1\n"));
+        assert!(rendered.contains("publish_latency_seconds_count 1\n"));
+    }
 
     #[test]
     fn unlabelled_metrics_registered_at_zero() {
