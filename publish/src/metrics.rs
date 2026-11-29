@@ -8,6 +8,7 @@
 //! "metric not found"; the call-site wiring is a follow-up task.
 
 use ::metrics::{counter, describe_counter, describe_gauge, describe_histogram, gauge};
+use janitor_service::metrics::{exponential_buckets, BucketOverrides};
 
 /// Delay between a build finishing and its result being published.
 pub const PUBLISH_LATENCY_SECONDS: &str = "publish_latency_seconds";
@@ -66,6 +67,13 @@ pub const FORGE_RATE_LIMITED_TOTAL: &str = "forge_rate_limited_total";
 
 /// Unexpected HTTP responses during checks of existing proposals.
 pub const UNEXPECTED_HTTP_RESPONSES_TOTAL: &str = "unexpected_http_responses_total";
+
+/// Histogram bucket overrides for the publisher.
+pub const BUCKETS: BucketOverrides = &[
+    // One minute up to about six weeks: runs are published minutes to
+    // weeks after their build finished.
+    (PUBLISH_LATENCY, &exponential_buckets::<17>(60.0, 2.0)),
+];
 
 fn describe() {
     describe_histogram!(
@@ -132,7 +140,7 @@ fn describe() {
 
 /// Install the metrics recorder and register the publisher's metrics.
 pub fn install() {
-    janitor_service::metrics::install(&[]);
+    janitor_service::metrics::install(BUCKETS);
     register();
 }
 
