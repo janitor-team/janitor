@@ -2652,6 +2652,7 @@ async fn readiness(State(state): State<Arc<AppState>>) -> impl IntoResponse {
 }
 
 #[derive(utoipa::OpenApi)]
+#[openapi(components(schemas(Role)))]
 struct PublishApi;
 
 fn routes() -> OpenApiRouter<Arc<AppState>> {
