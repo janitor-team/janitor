@@ -2720,7 +2720,6 @@ mod tests {
         BlockerRateLimitAllowedDetails, BlockerRateLimitExceededDetails, MpStatusTransition,
         PerBranchPolicy, PolicyDocument,
     };
-    use serde_json::json;
     use std::collections::HashMap;
 
     fn collect_refs<'a>(value: &'a serde_json::Value, refs: &mut Vec<&'a str>) {
@@ -2765,33 +2764,40 @@ mod tests {
 
     #[test]
     fn test_propose_rate_limit_details_shapes() {
-        let allowed = BlockerProposeRateLimitDetails::Allowed(BlockerRateLimitAllowedDetails {
-            bucket: None,
-        });
-        let exceeded = BlockerProposeRateLimitDetails::Exceeded(BlockerRateLimitExceededDetails {
-            open: Some(3),
-            max_open: Some(2),
-        });
-        assert_eq!(
-            serde_json::to_value(&allowed).unwrap(),
-            json!({"bucket": null})
-        );
-        assert_eq!(
-            serde_json::to_value(&exceeded).unwrap(),
-            json!({"open": 3, "max_open": 2})
-        );
-        assert_eq!(
-            serde_json::from_value::<BlockerProposeRateLimitDetails>(json!({"bucket": null}))
-                .unwrap(),
-            allowed
-        );
-        assert_eq!(
-            serde_json::from_value::<BlockerProposeRateLimitDetails>(
-                json!({"open": 3, "max_open": 2})
-            )
-            .unwrap(),
-            exceeded
-        );
+        for (details, wire) in [
+            (
+                BlockerProposeRateLimitDetails::Allowed(BlockerRateLimitAllowedDetails {
+                    bucket: Some("b".to_string()),
+                }),
+                r#"{"bucket":"b"}"#,
+            ),
+            (
+                BlockerProposeRateLimitDetails::Allowed(BlockerRateLimitAllowedDetails {
+                    bucket: None,
+                }),
+                r#"{"bucket":null}"#,
+            ),
+            (
+                BlockerProposeRateLimitDetails::Exceeded(BlockerRateLimitExceededDetails {
+                    open: Some(3),
+                    max_open: Some(2),
+                }),
+                r#"{"open":3,"max_open":2}"#,
+            ),
+            (
+                BlockerProposeRateLimitDetails::Exceeded(BlockerRateLimitExceededDetails {
+                    open: None,
+                    max_open: None,
+                }),
+                r#"{"open":null,"max_open":null}"#,
+            ),
+        ] {
+            assert_eq!(serde_json::to_string(&details).unwrap(), wire);
+            assert_eq!(
+                serde_json::from_str::<BlockerProposeRateLimitDetails>(wire).unwrap(),
+                details
+            );
+        }
     }
 
     /// Closed -> closed in any combination is a no-op update.

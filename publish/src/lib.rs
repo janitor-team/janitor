@@ -1488,22 +1488,22 @@ mod tests {
             code: "merge-conflict".to_string(),
             description: "Could not merge".to_string(),
         };
-        let json = serde_json::to_value(&err).unwrap();
-        assert_eq!(json["code"], "merge-conflict");
-        assert_eq!(json["description"], "Could not merge");
+        assert_eq!(
+            serde_json::to_string(&err).unwrap(),
+            r#"{"code":"merge-conflict","description":"Could not merge"}"#
+        );
 
         let err = PublishError::NothingToDo("No changes".to_string());
-        let json = serde_json::to_value(&err).unwrap();
-        assert_eq!(json["code"], "nothing-to-do");
-        assert_eq!(json["description"], "No changes");
+        assert_eq!(
+            serde_json::to_string(&err).unwrap(),
+            r#"{"code":"nothing-to-do","description":"No changes"}"#
+        );
 
         let url = url::Url::parse("https://github.com/foo/bar").unwrap();
         let err = PublishError::BranchBusy(url);
-        let json = serde_json::to_value(&err).unwrap();
-        assert_eq!(json["code"], "branch-busy");
         assert_eq!(
-            json["description"],
-            "Branch is busy: https://github.com/foo/bar"
+            serde_json::to_string(&err).unwrap(),
+            r#"{"code":"branch-busy","description":"Branch is busy: https://github.com/foo/bar"}"#
         );
     }
 
