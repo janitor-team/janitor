@@ -715,9 +715,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let missing = tmp.path().join("missing");
         let metadata = Metadata::default();
-        let err = bundle_results(&metadata, Some(&missing))
-            .await
-            .unwrap_err();
+        let err = bundle_results(&metadata, Some(&missing)).await.unwrap_err();
         let err = err.downcast_ref::<std::io::Error>().unwrap();
         assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
     }
