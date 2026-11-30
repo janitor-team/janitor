@@ -92,6 +92,11 @@ janitor_sbuild_chroot_aliases:
 # images"). The playbook builds a derived image with ognibuild and the
 # packages your campaigns need, listed here.
 janitor_worker_extra_packages: []
+# The worker image installs from Debian testing, which is often without
+# lintian-brush and debian-codemods. Those of janitor_worker_extra_packages
+# listed here come from unstable. An apt pin keeps every other package on
+# testing.
+janitor_worker_unstable_packages: [lintian-brush, debian-codemods]
 janitor_worker_image: localhost/janitor-worker-custom:latest
 
 # Health routes the playbook waits for after starting each service.
