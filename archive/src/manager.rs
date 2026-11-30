@@ -17,7 +17,18 @@ use crate::config::{AptRepositoryConfig, ArchiveConfig};
 use crate::error::{ArchiveError, ArchiveResult};
 use crate::repository::RepositoryGenerator;
 
-/// Notify the last-publish observer (if any) that a repository has
+const LAST_CAMPAIGN_PUBLISH_SUCCESS: &str = "last_campaign_publish_success";
+
+/// Register the archive's metrics; call after installing the recorder.
+pub fn register_metrics() {
+    metrics::describe_gauge!(
+        LAST_CAMPAIGN_PUBLISH_SUCCESS,
+        "Last time publishing a campaign succeeded"
+    );
+}
+
+/// Set the `last_campaign_publish_success` gauge and notify the
+/// last-publish observer (if any) that a repository has
 /// been successfully published. Public within the crate so the
 /// spawn path in `trigger_repository` can invoke it consistently
 /// with any future callers; kept in a helper so it can be unit-
@@ -26,9 +37,12 @@ pub(crate) async fn record_publish_completion(
     observer: &Arc<RwLock<Option<crate::web::LastPublishTimes>>>,
     repo_name: &str,
 ) {
+    let now = chrono::Utc::now();
+    metrics::gauge!(LAST_CAMPAIGN_PUBLISH_SUCCESS, "campaign" => repo_name.to_string())
+        .set(now.timestamp() as f64);
     if let Some(times) = observer.read().await.as_ref() {
         let mut map = times.write().await;
-        map.insert(repo_name.to_string(), chrono::Utc::now());
+        map.insert(repo_name.to_string(), now);
     }
 }
 
@@ -354,50 +368,60 @@ mod tests {
         ));
     }
 
-    /// The publish-observer helper must record `Utc::now()` into
-    /// the shared map when the observer slot is populated. This
-    /// guards against silently dropping the update if the slot is
-    /// wrapped in a Mutex-vs-RwLock mismatch or the notify path
-    /// forgets to `write()`.
-    #[tokio::test]
-    async fn record_publish_completion_writes_to_wired_observer() {
-        let times = crate::web::new_last_publish_times();
-        let observer = Arc::new(RwLock::new(Some(times.clone())));
-        record_publish_completion(&observer, "unstable").await;
-        let map = times.read().await;
-        assert!(
-            map.contains_key("unstable"),
-            "expected timestamp for unstable"
-        );
-    }
+    /// Each publish sets the campaign's `last_campaign_publish_success`
+    /// gauge and, when an observer is wired, the campaign's time in
+    /// `/last-publish`. A later publish overwrites both.
+    #[test]
+    fn record_publish_completion_records_each_publish() {
+        use janitor_service::testing::{capture_async, Snapshot, Value};
+        let gauge =
+            |campaign: &str| format!("last_campaign_publish_success{{campaign=\"{campaign}\"}}");
 
-    /// No observer wired -> no-op. Must not panic even if the
-    /// manager was constructed without `set_publish_observer`.
-    #[tokio::test]
-    async fn record_publish_completion_no_observer_is_noop() {
-        let observer: Arc<RwLock<Option<crate::web::LastPublishTimes>>> =
+        // Without an observer, only the gauge is set.
+        let unwired: Arc<RwLock<Option<crate::web::LastPublishTimes>>> =
             Arc::new(RwLock::new(None));
-        record_publish_completion(&observer, "unstable").await;
-        // Nothing to assert other than "didn't panic".
-    }
+        let before = chrono::Utc::now().timestamp() as f64;
+        let ((), snapshot) = capture_async(record_publish_completion(&unwired, "unstable"));
+        let after = chrono::Utc::now().timestamp() as f64;
+        assert_eq!(snapshot.len(), 1, "{snapshot:?}");
+        let Some(Value::Gauge(published)) = snapshot.get(&gauge("unstable")) else {
+            panic!("no gauge for unstable: {snapshot:?}");
+        };
+        assert!((before..=after).contains(published));
 
-    /// Recording twice for the same suite must overwrite the
-    /// previous timestamp. The test asserts the second timestamp
-    /// is strictly newer than the first so we notice if the code
-    /// accidentally records zero or reuses the initial write.
-    #[tokio::test]
-    async fn record_publish_completion_overwrites_prior_timestamp() {
         let times = crate::web::new_last_publish_times();
         let observer = Arc::new(RwLock::new(Some(times.clone())));
-        record_publish_completion(&observer, "unstable").await;
-        let first = *times.read().await.get("unstable").unwrap();
-        // Sleep a tick so the second Utc::now() is unambiguously
-        // later. Using a real sleep is fine here -- the whole test
-        // runs in <10ms.
-        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-        record_publish_completion(&observer, "unstable").await;
-        let second = *times.read().await.get("unstable").unwrap();
-        assert!(second > first, "second write should be strictly newer");
+        let ((), snapshot) = capture_async(async {
+            record_publish_completion(&observer, "unstable").await;
+            record_publish_completion(&observer, "experimental").await;
+        });
+        let first = times.blocking_read().clone();
+        assert_eq!(
+            snapshot,
+            Snapshot::from([
+                (
+                    gauge("experimental"),
+                    Value::Gauge(first["experimental"].timestamp() as f64)
+                ),
+                (
+                    gauge("unstable"),
+                    Value::Gauge(first["unstable"].timestamp() as f64)
+                ),
+            ])
+        );
+
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let ((), snapshot) = capture_async(record_publish_completion(&observer, "unstable"));
+        let second = times.blocking_read().clone();
+        assert!(second["unstable"] > first["unstable"]);
+        assert_eq!(second["experimental"], first["experimental"]);
+        assert_eq!(
+            snapshot,
+            Snapshot::from([(
+                gauge("unstable"),
+                Value::Gauge(second["unstable"].timestamp() as f64)
+            )])
+        );
     }
 
     /// A runtime `apt_repository` block with no `select` entries
