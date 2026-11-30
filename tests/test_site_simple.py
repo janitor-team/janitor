@@ -327,7 +327,9 @@ async def test_webhook_push_schedules_via_runner(
         assert (resp.status, await resp.json()) == (
             200,
             {
-                "rescheduled": {"example": ["lintian-fixes"]} if scenario == "new" else {},
+                "rescheduled": {"example": ["lintian-fixes"]}
+                if scenario == "new"
+                else {},
                 "urls": [] if scenario == "no-urls" else [branch_url],
             },
         )

@@ -3,8 +3,9 @@
 //! This module handles the main queue processing loop and related functionality,
 //! ported from the Python implementation.
 
-use crate::{consider_publish_run, AppState, PublishError};
+use crate::{consider_publish_run, AppState, PublishError, PublishRunOutcome};
 use chrono::Utc;
+use janitor_types::publish::Mode;
 use sqlx::PgPool;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -218,6 +219,29 @@ async fn run_publish_loop(
     }
 }
 
+/// What is left of `--push-limit` in one publish round. It counts runs
+/// that pushed, not branches, so a run that pushes several branches uses one.
+struct PushBudget {
+    limit: Option<usize>,
+    used: usize,
+}
+
+impl PushBudget {
+    fn new(limit: Option<usize>) -> Self {
+        Self { limit, used: 0 }
+    }
+
+    fn remaining(&self) -> Option<usize> {
+        self.limit.map(|limit| limit.saturating_sub(self.used))
+    }
+
+    fn record(&mut self, modes: &HashMap<String, Option<Mode>>) {
+        if modes.values().any(|m| *m == Some(Mode::Push)) {
+            self.used += 1;
+        }
+    }
+}
+
 /// Publish all pending ready changes.
 ///
 /// This function identifies runs that are ready to be published and initiates
@@ -238,6 +262,7 @@ pub async fn publish_pending_ready(
     let start_time = std::time::Instant::now();
     let mut actions: HashMap<Option<String>, usize> = HashMap::new();
     let mut published_count = 0;
+    let mut push_budget = PushBudget::new(push_limit);
     let mut error_count = 0;
 
     log::info!(
@@ -271,14 +296,6 @@ pub async fn publish_pending_ready(
             run.codebase
         );
 
-        // Check push limit
-        if let Some(limit) = push_limit {
-            if published_count >= limit {
-                log::info!("Reached push limit of {}, stopping", limit);
-                break;
-            }
-        }
-
         // Consider publishing this run. Pass `policy_command` (the
         // candidate's canonical command) rather than `run.command`; the
         // two can drift when a campaign's command changes after a run.
@@ -294,7 +311,7 @@ pub async fn publish_pending_ready(
                 rate_limit_bucket.as_deref(),
                 &unpublished_branches,
                 &policy_command,
-                push_limit.map(|limit| limit - published_count),
+                push_budget.remaining(),
                 require_binary_diff,
             ),
         )
@@ -314,20 +331,25 @@ pub async fn publish_pending_ready(
                 );
                 *actions.entry(Some("timeout".to_string())).or_insert(0) += 1;
             }
-            Ok(Ok(results)) => {
-                if let Some(pre_flight) = results.get("__status").and_then(|v| v.as_ref()) {
-                    *actions.entry(Some(pre_flight.clone())).or_insert(0) += 1;
-                } else {
-                    for (role, mode) in &results {
-                        match mode {
-                            Some(m) => {
-                                *actions.entry(Some(m.clone())).or_insert(0) += 1;
-                                if m != "build-only" && m != "skip" {
-                                    published_count += 1;
+            Ok(Ok(outcome)) => {
+                match outcome {
+                    PublishRunOutcome::Skipped(reason) => {
+                        *actions.entry(Some(reason.to_string())).or_insert(0) += 1;
+                    }
+                    PublishRunOutcome::Published(modes) => {
+                        push_budget.record(&modes);
+                        for (role, mode) in &modes {
+                            match mode {
+                                Some(m) => {
+                                    *actions.entry(Some(m.to_string())).or_insert(0) += 1;
+                                    if !matches!(m, Mode::BuildOnly | Mode::Skip) {
+                                        published_count += 1;
+                                    }
                                 }
-                            }
-                            None => {
-                                *actions.entry(Some(format!("gated:{}", role))).or_insert(0) += 1;
+                                None => {
+                                    *actions.entry(Some(format!("gated:{}", role))).or_insert(0) +=
+                                        1;
+                                }
                             }
                         }
                     }
@@ -399,4 +421,43 @@ pub async fn check_stragglers(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PushBudget;
+    use crate::should_skip_for_push_limit;
+    use janitor_types::publish::Mode;
+    use std::collections::HashMap;
+
+    fn results(modes: &[(&str, Option<Mode>)]) -> HashMap<String, Option<Mode>> {
+        modes
+            .iter()
+            .map(|(role, mode)| (role.to_string(), *mode))
+            .collect()
+    }
+
+    #[test]
+    fn test_push_budget_counts_runs_that_pushed() {
+        let mut budget = PushBudget::new(Some(2));
+        budget.record(&results(&[("main", Some(Mode::Propose))]));
+        budget.record(&results(&[("main", None)]));
+        budget.record(&results(&[("main", Some(Mode::BuildOnly))]));
+        budget.record(&results(&[]));
+        assert_eq!(budget.remaining(), Some(2));
+        // A run that pushes several branches uses one push.
+        budget.record(&results(&[
+            ("main", Some(Mode::Push)),
+            ("upstream", Some(Mode::Push)),
+        ]));
+        assert_eq!(budget.remaining(), Some(1));
+        assert!(!should_skip_for_push_limit(true, budget.remaining()));
+        budget.record(&results(&[("main", Some(Mode::Push)), ("aux", None)]));
+        assert_eq!(budget.remaining(), Some(0));
+        assert!(should_skip_for_push_limit(true, budget.remaining()));
+
+        let mut unlimited = PushBudget::new(None);
+        unlimited.record(&results(&[("main", Some(Mode::Push))]));
+        assert_eq!(unlimited.remaining(), None);
+    }
 }

@@ -1800,20 +1800,20 @@ mod tests {
 
     #[test]
     fn test_should_skip_main_after_aux_failure_no_aux() {
-        let modes: HashMap<String, Option<String>> = HashMap::new();
+        let modes: HashMap<String, Option<Mode>> = HashMap::new();
         assert!(!should_skip_main_after_aux_failure("main", &modes));
     }
 
     #[test]
     fn test_should_skip_main_after_aux_failure_aux_succeeded() {
-        let mut modes: HashMap<String, Option<String>> = HashMap::new();
-        modes.insert("aux".to_string(), Some("push".to_string()));
+        let mut modes: HashMap<String, Option<Mode>> = HashMap::new();
+        modes.insert("aux".to_string(), Some(Mode::Push));
         assert!(!should_skip_main_after_aux_failure("main", &modes));
     }
 
     #[test]
     fn test_should_skip_main_after_aux_failure_aux_failed() {
-        let mut modes: HashMap<String, Option<String>> = HashMap::new();
+        let mut modes: HashMap<String, Option<Mode>> = HashMap::new();
         modes.insert("aux".to_string(), None);
         assert!(should_skip_main_after_aux_failure("main", &modes));
     }
@@ -1822,7 +1822,7 @@ mod tests {
     fn test_should_skip_main_after_aux_failure_role_is_aux() {
         // The guard is main-only: an aux role iterating after
         // another failed aux is fine.
-        let mut modes: HashMap<String, Option<String>> = HashMap::new();
+        let mut modes: HashMap<String, Option<Mode>> = HashMap::new();
         modes.insert("aux1".to_string(), None);
         assert!(!should_skip_main_after_aux_failure("aux2", &modes));
     }
@@ -4583,19 +4583,7 @@ async fn check_existing(
     !was_forge_ratelimited
 }
 
-/// Decide whether to publish a single publish-ready run, then dispatch
-/// one `publish_from_policy` call per role.
-///
-/// Returns a `role -> Option<mode>` map. A `Some(mode)` entry means
-/// `publish_from_policy` actually published something for that role
-/// (with `mode` the effective mode; AttemptPush may collapse to Propose
-/// or Push). A `None` entry means the publish was gated off
-/// (rate-limited, max frequency, already published, etc.), not that it
-/// failed.
-///
-/// Pre-flight bails return a single-entry map `{"__status": Some(reason)}`.
-/// Reasons: `exponential_backoff`, `push_limit_reached`,
-/// `rejected_last_mp`, `missing_branch_url`, `no_revision`.
+/// Whether any of the run's branches wants a push.
 #[must_use]
 pub(crate) fn wants_push_mode(branches: &[crate::state::UnpublishedBranch]) -> bool {
     branches.iter().any(|b| {
@@ -4688,11 +4676,58 @@ pub(crate) fn resolve_target_branch_url<'a>(
 #[must_use]
 pub(crate) fn should_skip_main_after_aux_failure(
     role: &str,
-    actual_modes: &HashMap<String, Option<String>>,
+    actual_modes: &HashMap<String, Option<Mode>>,
 ) -> bool {
     role == "main" && actual_modes.values().any(|v| v.is_none())
 }
 
+/// Why [`consider_publish_run`] stopped a run before considering its
+/// branches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SkipReason {
+    NoRevision,
+    NoCampaignConfig,
+    ExponentialBackoff,
+    PushLimitReached,
+    MissingBranchUrl,
+    RejectedLastMp,
+    InvalidBranchUrl,
+}
+
+impl std::fmt::Display for SkipReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(match self {
+            SkipReason::NoRevision => "no_revision",
+            SkipReason::NoCampaignConfig => "no_campaign_config",
+            SkipReason::ExponentialBackoff => "exponential_backoff",
+            SkipReason::PushLimitReached => "push_limit_reached",
+            SkipReason::MissingBranchUrl => "missing_branch_url",
+            SkipReason::RejectedLastMp => "rejected_last_mp",
+            SkipReason::InvalidBranchUrl => "invalid_branch_url",
+        })
+    }
+}
+
+/// What [`consider_publish_run`] did with a run.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PublishRunOutcome {
+    /// A pre-flight check stopped the run before any branch was
+    /// considered.
+    Skipped(SkipReason),
+    /// The effective mode per branch role. `Some(mode)` means
+    /// `publish_from_policy` published that branch (AttemptPush may
+    /// collapse to Propose or Push). `None` means the publish was gated
+    /// off (rate-limited, max frequency, already published, etc.), not
+    /// that it failed.
+    Published(HashMap<String, Option<Mode>>),
+}
+
+/// Decide whether to publish a single publish-ready run, then dispatch
+/// one `publish_from_policy` call per role.
+///
+/// Returns [`PublishRunOutcome::Published`] with a `role -> Option<mode>`
+/// map once the branches were considered, or [`PublishRunOutcome::Skipped`]
+/// when a pre-flight check stopped the run before that.
 #[allow(clippy::too_many_arguments)]
 async fn consider_publish_run(
     conn: &sqlx::PgPool,
@@ -4706,7 +4741,7 @@ async fn consider_publish_run(
     command: &str,
     push_limit: Option<usize>,
     require_binary_diff: bool,
-) -> Result<HashMap<String, Option<String>>, PublishError> {
+) -> Result<PublishRunOutcome, PublishError> {
     log::info!(
         "Considering publish for run {} (campaign: {}, codebase: {})",
         run.id,
@@ -4714,27 +4749,19 @@ async fn consider_publish_run(
         run.codebase
     );
 
-    // Helper: return a single-key "__status" map so the caller can
-    // tell pre-flight skips apart from the real per-role result map.
-    fn status_only(reason: &str) -> HashMap<String, Option<String>> {
-        let mut m = HashMap::new();
-        m.insert("__status".to_string(), Some(reason.to_string()));
-        m
-    }
-
     if run.revision.is_none() {
         log::warn!(
             "Run {} is publish ready, but does not have revision set.",
             run.id
         );
-        return Ok(status_only("no_revision"));
+        return Ok(PublishRunOutcome::Skipped(SkipReason::NoRevision));
     }
 
     let campaign_config = match config.campaign.iter().find(|c| c.name() == run.campaign) {
         Some(c) => c,
         None => {
             log::warn!("No campaign configuration found for {}", run.campaign);
-            return Ok(status_only("no_campaign_config"));
+            return Ok(PublishRunOutcome::Skipped(SkipReason::NoCampaignConfig));
         }
     };
 
@@ -4756,7 +4783,7 @@ async fn consider_publish_run(
             next_try_time
         );
         ::metrics::counter!(crate::metrics::EXPONENTIAL_BACKOFF_TOTAL).increment(1);
-        return Ok(status_only("exponential_backoff"));
+        return Ok(PublishRunOutcome::Skipped(SkipReason::ExponentialBackoff));
     }
 
     // Push limit: if any branch wants push/attempt-push and the
@@ -4769,7 +4796,7 @@ async fn consider_publish_run(
             run.campaign
         );
         ::metrics::counter!(crate::metrics::PUSH_LIMIT_TOTAL).increment(1);
-        return Ok(status_only("push_limit_reached"));
+        return Ok(PublishRunOutcome::Skipped(SkipReason::PushLimitReached));
     }
 
     // Missing branch_url: can't publish anywhere.
@@ -4782,7 +4809,7 @@ async fn consider_publish_run(
                 run.branch_url
             );
             ::metrics::counter!(crate::metrics::MISSING_BRANCH_URL_TOTAL).increment(1);
-            return Ok(status_only("missing_branch_url"));
+            return Ok(PublishRunOutcome::Skipped(SkipReason::MissingBranchUrl));
         }
         Some(branch_url) => branch_url,
     };
@@ -4798,7 +4825,7 @@ async fn consider_publish_run(
             previous_mp_status
         );
         ::metrics::counter!(crate::metrics::REJECTED_LAST_MP_TOTAL).increment(1);
-        return Ok(status_only("rejected_last_mp"));
+        return Ok(PublishRunOutcome::Skipped(SkipReason::RejectedLastMp));
     }
 
     // Resolve the target branch URL that publish_from_policy will
@@ -4815,11 +4842,11 @@ async fn consider_publish_run(
                 target_branch_url_str,
                 e
             );
-            return Ok(status_only("invalid_branch_url"));
+            return Ok(PublishRunOutcome::Skipped(SkipReason::InvalidBranchUrl));
         }
     };
 
-    let mut actual_modes: HashMap<String, Option<String>> = HashMap::new();
+    let mut actual_modes: HashMap<String, Option<Mode>> = HashMap::new();
 
     for branch in unpublished_branches {
         let role = &branch.role;
@@ -4887,7 +4914,7 @@ async fn consider_publish_run(
 
         match outcome {
             Ok(Some(effective_mode)) => {
-                actual_modes.insert(role.clone(), Some(effective_mode.to_string()));
+                actual_modes.insert(role.clone(), Some(effective_mode));
             }
             Ok(None) => {
                 actual_modes.insert(role.clone(), None);
@@ -4908,7 +4935,7 @@ async fn consider_publish_run(
         }
     }
 
-    Ok(actual_modes)
+    Ok(PublishRunOutcome::Published(actual_modes))
 }
 
 /// Fetch the publish policy for a (codebase, campaign) pair: the

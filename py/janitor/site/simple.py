@@ -35,7 +35,6 @@ from aiohttp.web_middlewares import normalize_path_middleware
 from aiohttp.web_urldispatcher import URL
 from aiohttp_openmetrics import metrics, metrics_middleware
 from jinja2 import select_autoescape
-
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
