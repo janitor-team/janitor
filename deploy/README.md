@@ -61,6 +61,10 @@ The packages your campaigns need on the worker go in
 lintian-fixes campaign, and your merge proposal templates in
 `janitor_proposal_templates`.
 
+The worker image installs those packages from Debian testing. The ones
+also in `janitor_worker_unstable_packages` (by default lintian-brush and
+debian-codemods, often missing from testing) come from unstable.
+
 ## Checking it
 
 As `ansible_user` on the host:
