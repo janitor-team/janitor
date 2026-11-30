@@ -290,6 +290,23 @@ test_with_database! {
 
 test_with_database! {
     schema = Core;
+    async fn publish_endpoint_rejects_invalid_role_with_400(test_db: TestDatabase) {
+        seed_codebase_and_run(test_db.pool(), "cb-1", "lintian-fixes").await;
+
+        let app = build_app(test_db.pool().clone()).await;
+        let req = Request::builder()
+            .method("POST")
+            .uri("/lintian-fixes/cb-1/publish?role=..%2Fx")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(""))
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+}
+
+test_with_database! {
+    schema = Core;
     async fn blockers_after_failed_publish_without_rate_limit_bucket(test_db: TestDatabase) {
         seed_codebase_and_run(test_db.pool(), "cb-1", "lintian-fixes").await;
         sqlx::raw_sql(

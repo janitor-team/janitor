@@ -292,6 +292,8 @@ test_with_database! {
             "/bzr/foo/..%2Fetc/.bzr/smart",
             "/bzr/foo/Campaign/main/.bzr/smart",
             "/bzr/foo/campaign//.bzr/smart",
+            "/bzr/foo/campaign/Main/.bzr/smart",
+            "/bzr/foo/campaign/main_1/.bzr/smart",
         ] {
             let resp = send(&public, post(path, b"hello".to_vec())).await;
             assert_eq!(resp.status(), 400, "{}", path);
