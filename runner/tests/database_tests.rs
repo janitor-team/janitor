@@ -56,14 +56,13 @@ async fn test_get_codebases_by_branch_urls() {
     let empty = runner_db.get_codebases_by_branch_urls(&[]).await.unwrap();
     assert_eq!(empty, vec![]);
 
-    let mut hits = runner_db
+    let hits = runner_db
         .get_codebases_by_branch_urls(&[
             "https://example.com/foo".to_string(),
             "https://example.com/missing".to_string(),
         ])
         .await
         .unwrap();
-    hits.sort_by_key(|c| c.name.clone().map(|n| n.into_string()).unwrap_or_default());
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].name.as_ref().map(|n| n.as_str()), Some("foo"));
 }

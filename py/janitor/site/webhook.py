@@ -236,6 +236,8 @@ async def get_codebases_by_change(
     candidates = []
     for url in change.urls:
         candidates.extend([url.rstrip("/"), url.rstrip("/") + "/"])
+    if not candidates:
+        return []
     params = [("branch_url", url) for url in candidates]
     async with session.get(
         URL(runner_url) / "codebases",

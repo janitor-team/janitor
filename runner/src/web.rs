@@ -801,9 +801,10 @@ async fn get_codebases(
     request: axum::extract::Request,
 ) -> Response {
     let raw_query = request.uri().query();
-    // `String::from_str` is infallible, so the Err branch never fires.
-    let branch_urls: Vec<String> =
-        parse_identifier_list::<String>(raw_query, "branch_url").unwrap_or_default();
+    let branch_urls = match parse_identifier_list::<String>(raw_query, "branch_url") {
+        Ok(urls) => urls,
+        Err(never) => match never {},
+    };
     let result = if branch_urls.is_empty() {
         state.database.get_codebases().await
     } else {
