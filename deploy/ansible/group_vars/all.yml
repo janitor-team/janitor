@@ -48,6 +48,11 @@ janitor_external_url: "{{ janitor_scheme }}://{{ janitor_url_host }}/"
 # The build chroots read the apt repository over plain HTTP: they have no
 # CA certificates. Caddy serves only the repository there, no login.
 janitor_apt_archive_url: "http://{{ janitor_url_host }}/"
+# git_location and bzr_location of the runner's own janitor.conf: the
+# stores through Caddy, under git/ and bzr/. The runner hands a worker the
+# URL it found the codebase's earlier result branch at, to resume from,
+# and a worker on another host cannot reach the stores' loopback ports.
+janitor_runner_vcs_location: "{{ janitor_external_url }}"
 
 # Address this worker listens on and that the runner reaches it on.
 janitor_worker_address: "{{ janitor_loopback_addresses | first }}"

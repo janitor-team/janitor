@@ -10,8 +10,13 @@ Network=host
 # The whole command line is given here.
 Entrypoint=janitor-runner
 Exec={% for a in janitor_listen_addresses %}--listen-address {{ a }} {% endfor %}--port 9911 --public-port 9919 --config /mnt/janitor/janitor.conf --public-vcs-location {{ janitor_external_url }} --public-apt-archive-location {{ janitor_apt_archive_url }}
-Volume={{ janitor_home }}/janitor.conf:/mnt/janitor/janitor.conf:ro
+Volume={{ janitor_home }}/janitor-runner.conf:/mnt/janitor/janitor.conf:ro
 Volume={{ janitor_home }}/data/logs:/mnt/janitor/data/logs:rw
 Volume={{ janitor_home }}/data/artifacts:/mnt/janitor/data/artifacts:rw
 Volume={{ janitor_breezy_dir }}/runner:/root/.config/breezy:ro
+{% if caddy_self_signed | default(false) | bool %}
+# The host's CA bundle, which holds the self-signed certificate of the
+# stores' public URLs.
+Volume=/etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
+{% endif %}
 {% include 'common.j2' %}
