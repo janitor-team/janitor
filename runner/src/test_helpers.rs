@@ -163,7 +163,7 @@ mod tests {
             use crate::{JanitorResult, ResultResume};
             use janitor_service::testing::{capture_local, Snapshot, Value};
             use breezyshim::RevisionId;
-            use chrono::{Duration as ChronoDuration, Utc};
+            use chrono::{Duration as ChronoDuration, NaiveDateTime, TimeZone, Utc};
 
             // Seed the upstream FK dependencies that store_run needs:
             // a codebase (referenced by run.codebase), the worker
@@ -171,8 +171,9 @@ mod tests {
             // queue entry whose id finish_run will delete as part of
             // its transaction.
             sqlx::query(
-                "INSERT INTO codebase (name, branch_url, url, vcs_type)
-                 VALUES ($1, $2, $2, 'git')",
+                "INSERT INTO codebase
+                    (name, branch_url, url, vcs_type, vcs_last_revision, last_scanned)
+                 VALUES ($1, $2, $2, 'git', 'previous-revision', TIMESTAMP '2020-01-01')",
             )
             .bind("finish-run-codebase")
             .bind("https://example.invalid/finish-run-codebase")
@@ -229,7 +230,7 @@ mod tests {
             // finish_run will synthesise the change_set id from log_id
             // because JanitorResult::change_set is None.
             let log_id = "finish-run-1";
-            let start_time = Utc::now() - ChronoDuration::minutes(2);
+            let start_time = Utc.with_ymd_and_hms(2020, 1, 2, 0, 0, 0).unwrap();
             let finish_time = start_time + ChronoDuration::minutes(2);
 
             let mut result = JanitorResult {
@@ -332,6 +333,15 @@ mod tests {
             assert_eq!(run_codebase, "finish-run-codebase");
             assert_eq!(run_failure_stage.as_deref(), Some("codemod/dist"));
 
+            let scan: (String, NaiveDateTime) = sqlx::query_as(
+                "SELECT vcs_last_revision, last_scanned FROM codebase WHERE name = $1",
+            )
+            .bind(&result.codebase)
+            .fetch_one(test_db.pool())
+            .await
+            .unwrap();
+            assert_eq!(scan, ("base-revision".to_string(), start_time.naive_utc()));
+
             // result_tags is a result_tag[] composite; verify store_run's
             // unnest-based construction actually materialised our tag.
             let tag_count: i64 = sqlx::query_scalar(
@@ -371,6 +381,24 @@ mod tests {
                     .await;
             assert_eq!(outcome.unwrap(), FinishOutcome::AlreadyStored);
             assert_eq!(recorded, Snapshot::new());
+
+            let mut older_result = result.clone();
+            older_result.log_id = janitor_types::RunId::new("finish-run-older").unwrap();
+            older_result.start_time = start_time - ChronoDuration::hours(1);
+            older_result.finish_time = older_result.start_time + ChronoDuration::minutes(2);
+            older_result.main_branch_revision = Some(RevisionId::from(b"stale".to_vec()));
+            runner_db
+                .finish_run(&mut older_result, "lintian-brush", None, queue_id)
+                .await
+                .unwrap();
+            let scan_after_older_run: (String, NaiveDateTime) = sqlx::query_as(
+                "SELECT vcs_last_revision, last_scanned FROM codebase WHERE name = $1",
+            )
+            .bind(&result.codebase)
+            .fetch_one(test_db.pool())
+            .await
+            .unwrap();
+            assert_eq!(scan_after_older_run, scan);
         }
     }
 

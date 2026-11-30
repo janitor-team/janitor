@@ -770,17 +770,50 @@ async fn kill(State(state): State<Arc<AppState>>, Path(id): Path<RunId>) -> Resp
     }
 }
 
-/// `GET /codebases` -- return the codebase table as a JSON list.
+/// Query parameters for `GET /codebases`. Only used for OpenAPI
+/// documentation; the handler parses the raw query string itself so
+/// that repeated keys (`?branch_url=a&branch_url=b`) are supported --
+/// `serde_urlencoded`, which axum's `Query` extractor uses, drops all
+/// but the last repeat.
+#[derive(serde::Deserialize, Default, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[allow(dead_code)]
+struct GetCodebasesQuery {
+    /// Restrict to codebases with this `branch_url`. Repeat the
+    /// parameter to pass multiple URLs. When absent, every codebase
+    /// is returned.
+    branch_url: Option<String>,
+}
+
+/// `GET /codebases` -- return the codebase table as a JSON list,
+/// optionally filtered by `branch_url` (repeatable).
 #[utoipa::path(
     get,
     path = "/codebases",
+    params(GetCodebasesQuery),
     responses(
-        (status = 200, description = "All codebases", body = Vec<crate::database::CodebaseRow>),
+        (status = 200, description = "Matching codebases", body = Vec<crate::database::CodebaseRow>),
         (status = 500, description = "Database error", body = ErrorResponse),
     )
 )]
-async fn get_codebases(State(state): State<Arc<AppState>>) -> Response {
-    match state.database.get_codebases().await {
+async fn get_codebases(
+    State(state): State<Arc<AppState>>,
+    request: axum::extract::Request,
+) -> Response {
+    let raw_query = request.uri().query();
+    let branch_urls = match parse_identifier_list::<String>(raw_query, "branch_url") {
+        Ok(urls) => urls,
+        Err(never) => match never {},
+    };
+    let result = if branch_urls.is_empty() {
+        state.database.get_codebases().await
+    } else {
+        state
+            .database
+            .get_codebases_by_branch_urls(&branch_urls)
+            .await
+    };
+    match result {
         Ok(codebases) => Json(codebases).into_response(),
         Err(e) => {
             log::error!("Failed to get codebases: {}", e);

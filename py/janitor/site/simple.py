@@ -30,7 +30,7 @@ from typing import Any, Optional
 import aiohttp_jinja2
 import aiozipkin
 import mimeparse
-from aiohttp import ClientConnectorError, ClientSession, web
+from aiohttp import ClientConnectorError, ClientError, ClientSession, web
 from aiohttp.web_middlewares import normalize_path_middleware
 from aiohttp.web_urldispatcher import URL
 from aiohttp_openmetrics import metrics, metrics_middleware
@@ -427,15 +427,19 @@ async def handle_health(request):
     return web.Response(text="ok")
 
 
-async def process_webhook(request, db):
+async def process_webhook(request):
     urls = []
     codebases: dict[str, str] = {}
-    async for codebase, branch_url in parse_webhook(request, db):
+    async for name, branch_url, known in parse_webhook(
+        request,
+        request.app["http_client_session"],
+        request.app["runner_url"],
+    ):
         urls.append(branch_url)
-        if codebase is not None:
-            codebases[codebase] = branch_url
+        if name is not None and not known:
+            codebases[name] = branch_url
 
-    async with db.acquire() as conn:
+    async with request.app.database.acquire() as conn:
         publishable = {
             codebase: await state.iter_publishable_campaigns(conn, codebase)
             for codebase in codebases
@@ -448,17 +452,21 @@ async def process_webhook(request, db):
         raise web.HTTPServiceUnavailable(text="no runner configured")
     for codebase, campaigns in rescheduled.items():
         for campaign in campaigns:
-            async with request.app["http_client_session"].post(
-                URL(request.app["runner_url"]) / "schedule",
-                json={
-                    "campaign": campaign,
-                    "codebase": codebase,
-                    "requester": f"Push hook for {codebases[codebase]}",
-                    "bucket": "hook",
-                },
-                raise_for_status=True,
-            ):
-                pass
+            try:
+                async with request.app["http_client_session"].post(
+                    URL(request.app["runner_url"]) / "schedule",
+                    json={
+                        "campaign": campaign,
+                        "codebase": codebase,
+                        "requester": f"Push hook for {codebases[codebase]}",
+                        "bucket": "hook",
+                    },
+                    allow_redirects=False,
+                ) as resp:
+                    if not 200 <= resp.status < 300:
+                        raise web.HTTPBadGateway(text="runner scheduling failed")
+            except (ClientError, TimeoutError) as e:
+                raise web.HTTPBadGateway(text="runner scheduling failed") from e
 
     return web.json_response({"rescheduled": rescheduled, "urls": urls})
 
@@ -475,7 +483,7 @@ async def handle_webhook(request):
             content_type="text/html",
             text=text,
         )
-    return await process_webhook(request, request.app.database)
+    return await process_webhook(request)
 
 
 async def create_app(
@@ -714,7 +722,7 @@ async def create_app(
 
     async def handle_post_root(request):
         if is_webhook_request(request):
-            return await process_webhook(request, request.app["pool"])
+            return await process_webhook(request)
         raise web.HTTPMethodNotAllowed(method="POST", allowed_methods=["GET", "HEAD"])
 
     app["runner_url"] = runner_url

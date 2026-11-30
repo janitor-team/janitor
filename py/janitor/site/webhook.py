@@ -16,10 +16,9 @@
 
 import json
 import logging
-from typing import Union
+from typing import Optional, Union
 
-import asyncpg
-from aiohttp import ClientSession, web
+from aiohttp import ClientError, ClientSession, web
 from breezy import urlutils
 from breezy.forge import UnsupportedForge, get_forge
 from breezy.git.mapping import default_mapping
@@ -225,20 +224,32 @@ def get_changes_from_gitlab_webhook(body):
 
 
 async def get_codebases_by_change(
-    conn: asyncpg.Connection, change: Union[GitChange, BzrChange]
-):
-    query = """
-SELECT
-  name, branch_url
-FROM
-  codebase
-WHERE
-  branch_url = ANY($1::text[])
-"""
+    session: ClientSession,
+    runner_url: str,
+    change: Union[GitChange, BzrChange],
+) -> list[dict]:
+    """Look up codebases matching any of the branch URLs in ``change``.
+
+    Queries the runner's ``GET /codebases?branch_url=...`` endpoint,
+    passing each candidate URL as a repeated query parameter.
+    """
     candidates = []
     for url in change.urls:
         candidates.extend([url.rstrip("/"), url.rstrip("/") + "/"])
-    return await conn.fetch(query, candidates)
+    if not candidates:
+        return []
+    params = [("branch_url", url) for url in candidates]
+    try:
+        async with session.get(
+            URL(runner_url) / "codebases",
+            params=params,
+            allow_redirects=False,
+        ) as resp:
+            if not 200 <= resp.status < 300:
+                raise web.HTTPBadGateway(text="runner codebase lookup failed")
+            return await resp.json()
+    except (ClientError, TimeoutError, json.JSONDecodeError) as e:
+        raise web.HTTPBadGateway(text="runner codebase lookup failed") from e
 
 
 class PushSchema(Schema):
@@ -309,7 +320,7 @@ def validate_push(schema, body):
         raise web.HTTPBadRequest(text=f"Invalid webhook body: {errors}")
 
 
-async def parse_webhook(request, db):
+async def parse_webhook(request, session: ClientSession, runner_url: Optional[str]):
     if request.content_type == "application/json":
         try:
             body = await request.json()
@@ -372,18 +383,15 @@ async def parse_webhook(request, db):
     else:
         raise web.HTTPBadRequest(text="Unrecognized webhook")
 
-    async with db.acquire() as conn:
-        for change in changes:
-            for row in await get_codebases_by_change(conn, change):
-                if change.after_revision_id() is not None:
-                    await conn.execute(
-                        "UPDATE codebase SET "
-                        "vcs_last_revision = $1, last_scanned = NOW() "
-                        "WHERE branch_url = $2",
-                        change.after_revision_id().decode("utf-8"),
-                        row["branch_url"],
-                    )
-                yield row
+    if runner_url is None:
+        raise web.HTTPServiceUnavailable(text="no runner configured")
+
+    for change in changes:
+        after = change.after_revision_id()
+        revision = after.decode("utf-8") if after is not None else None
+        for row in await get_codebases_by_change(session, runner_url, change):
+            known = revision is not None and revision == row.get("vcs_last_revision")
+            yield row["name"], row["branch_url"], known
 
 
 async def get_codebases(runner_url):

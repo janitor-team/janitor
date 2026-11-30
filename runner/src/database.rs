@@ -793,6 +793,18 @@ INSERT INTO run (
         self.store_run(&mut tx, result, command, instigated_context)
             .await?;
 
+        if let Some(revision) = &result.main_branch_revision {
+            sqlx::query(
+                "UPDATE codebase SET vcs_last_revision = $1, last_scanned = $3
+                 WHERE name = $2 AND (last_scanned IS NULL OR last_scanned < $3)",
+            )
+            .bind(revision.to_string())
+            .bind(&result.codebase)
+            .bind(result.start_time.naive_utc())
+            .execute(&mut *tx)
+            .await?;
+        }
+
         if let Some(builder_result) = &result.builder_result {
             self.store_builder_result_tx(&mut tx, &result.log_id, builder_result)
                 .await?;
@@ -1314,6 +1326,21 @@ INSERT INTO run (
             row,
             publish_policy,
         }))
+    }
+
+    /// Get codebases whose `branch_url` matches any of the given URLs.
+    pub async fn get_codebases_by_branch_urls(
+        &self,
+        branch_urls: &[String],
+    ) -> Result<Vec<CodebaseRow>, sqlx::Error> {
+        sqlx::query_as(
+            "SELECT name, branch_url, url, branch, subpath, vcs_type::text AS vcs_type, \
+                    web_url, vcs_last_revision, value \
+             FROM codebase WHERE branch_url = ANY($1::text[])",
+        )
+        .bind(branch_urls)
+        .fetch_all(self.pool())
+        .await
     }
 
     /// Get the names of all active codebases, sorted.

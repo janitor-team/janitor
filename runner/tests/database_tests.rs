@@ -42,6 +42,32 @@ async fn test_get_codebases() {
 }
 
 #[tokio::test]
+async fn test_get_codebases_by_branch_urls() {
+    let Some(db) = setup().await else { return };
+    sqlx::query(
+        "INSERT INTO codebase (name, branch_url, url, subpath, vcs_type, value) \
+         VALUES ('bar', 'https://example.com/bar', 'https://example.com/bar', '', 'git', 20)",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let runner_db = RunnerDatabase::new(db.pool.clone());
+
+    let empty = runner_db.get_codebases_by_branch_urls(&[]).await.unwrap();
+    assert_eq!(empty, vec![]);
+
+    let hits = runner_db
+        .get_codebases_by_branch_urls(&[
+            "https://example.com/foo".to_string(),
+            "https://example.com/missing".to_string(),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].name.as_ref().map(|n| n.as_str()), Some("foo"));
+}
+
+#[tokio::test]
 async fn test_get_candidates() {
     let Some(db) = setup().await else { return };
     sqlx::query(
