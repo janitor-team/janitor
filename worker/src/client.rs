@@ -703,6 +703,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bundle_results_with_empty_directory_has_only_metadata() {
+        let tmp = tempfile::tempdir().unwrap();
+        let metadata = Metadata::default();
+        let bundle = bundle_results(&metadata, Some(tmp.path())).await.unwrap();
+        assert!(bundle.filenames.is_empty());
+    }
+
+    #[tokio::test]
+    async fn bundle_results_rejects_missing_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("missing");
+        let metadata = Metadata::default();
+        let err = bundle_results(&metadata, Some(&missing)).await.unwrap_err();
+        let err = err.downcast_ref::<std::io::Error>().unwrap();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[tokio::test]
     async fn bundle_results_collects_regular_files_and_skips_directories() {
         let tmp = tempfile::tempdir().unwrap();
         tokio::fs::write(tmp.path().join("a.log"), b"aaa")
