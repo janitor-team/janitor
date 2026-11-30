@@ -84,7 +84,7 @@ async fn test_metrics_collection() {
     use janitor_service::testing::{capture, Snapshot, Value};
 
     let snapshot = capture(|| {
-        MetricsCollector::record_http_request("GET", "/test", 200, 0.1);
+        MetricsCollector::record_http_request("private", "GET", "/test", 200, 0.1);
         MetricsCollector::record_database_operation("select", true, 0.05);
         MetricsCollector::set_active_runs("test-worker", 1);
     });
@@ -106,12 +106,12 @@ async fn test_metrics_collection() {
                 Value::Counter(1)
             ),
             (
-                "janitor_runner_http_request_duration_seconds{method=\"GET\",endpoint=\"/test\"}"
+                "janitor_runner_http_request_duration_seconds{port=\"private\",method=\"GET\",endpoint=\"/test\"}"
                     .to_string(),
                 Value::Histogram(vec![0.1])
             ),
             (
-                "janitor_runner_http_requests_total{method=\"GET\",endpoint=\"/test\",status=\"200\"}"
+                "janitor_runner_http_requests_total{port=\"private\",method=\"GET\",endpoint=\"/test\",status=\"200\"}"
                     .to_string(),
                 Value::Counter(1)
             ),
