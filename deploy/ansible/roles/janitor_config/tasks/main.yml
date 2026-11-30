@@ -28,6 +28,19 @@
   no_log: true
   when: "'control' in group_names"
 
+- name: Deploy the runner's janitor.conf
+  # The same, with the stores' public URLs (janitor_runner_vcs_location).
+  ansible.builtin.template:
+    src: janitor.conf.j2
+    dest: "{{ janitor_home }}/janitor-runner.conf"
+    owner: "{{ ansible_user }}"
+    mode: "0600"
+  vars:
+    janitor_conf_for_runner: true
+  register: janitor_runner_conf
+  no_log: true
+  when: "'runner' in janitor_services"
+
 - name: Wait for the control host's HTTPS port
   # Brought up together, a worker gets here long before control's Caddy.
   ansible.builtin.wait_for:
@@ -38,8 +51,9 @@
     - caddy_self_signed | default(false) | bool
     - "'control' not in group_names"
 
-# Test hosts only (caddy_self_signed): the worker hosts trust whatever
-# certificate the control host's HTTPS port shows when the playbook runs.
+# Test hosts only (caddy_self_signed): the worker hosts, and the host that
+# runs the runner, trust whatever certificate the control host's HTTPS
+# port shows when the playbook runs.
 - name: Fetch the control host's self-signed certificate
   ansible.builtin.shell: >-
     set -o pipefail &&
@@ -51,7 +65,7 @@
   changed_when: false
   when:
     - caddy_self_signed | default(false) | bool
-    - "'worker' in janitor_services"
+    - "'worker' in janitor_services or 'runner' in janitor_services"
 
 - name: Trust the control host's self-signed certificate
   ansible.builtin.copy:
@@ -64,7 +78,7 @@
   notify: Update the host's CA bundle
   when:
     - caddy_self_signed | default(false) | bool
-    - "'worker' in janitor_services"
+    - "'worker' in janitor_services or 'runner' in janitor_services"
 
 - name: Update the CA bundle before the services start
   ansible.builtin.meta: flush_handlers

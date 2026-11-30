@@ -3,8 +3,14 @@ logs_location: "/mnt/janitor/data/logs"
 artifact_location: "/mnt/janitor/data/artifacts"
 database_location: "postgresql://janitor:{{ janitor_db_password }}@{{ janitor_loopback }}:5432/janitor"
 redis_location: "redis://{{ janitor_loopback }}:6379"
+{% if janitor_conf_for_runner | default(false) %}
+# The runner hands these to the workers: janitor_runner_vcs_location.
+git_location: "{{ janitor_runner_vcs_location }}git/"
+bzr_location: "{{ janitor_runner_vcs_location }}bzr/"
+{% else %}
 git_location: "http://{{ janitor_loopback }}:9923/"
 bzr_location: "http://{{ janitor_loopback }}:9929/"
+{% endif %}
 committer: "Janitor Bot <noreply@{{ janitor_domain }}>"
 origin: "{{ janitor_github_org }}"
 

@@ -64,6 +64,13 @@ The worker image installs those packages from Debian testing. The ones
 also in `janitor_worker_unstable_packages` (by default lintian-brush and
 debian-codemods, often missing from testing) come from unstable.
 
+To resume a run, the runner hands the worker the URL it found the
+codebase's earlier result branch at. It looks in its own janitor.conf,
+whose `git_location` and `bzr_location` point at the stores through
+Caddy (`janitor_runner_vcs_location`, by default `janitor_external_url`),
+so a worker on another host can open it. The other services use the
+stores' loopback ports.
+
 ## Checking it
 
 As `ansible_user` on the host:
