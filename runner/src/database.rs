@@ -744,11 +744,10 @@ INSERT INTO run (
     /// all in a single transaction.
     ///
     /// Returns `FinishOutcome::AlreadyStored` if the run row already
-    /// exists; the web handler turns that into a 409 Conflict so the
-    /// worker can abort its retry loop. Without this guard the second
-    /// `INSERT INTO run` would hit the primary-key constraint and the
-    /// handler would surface 500, which a worker can't distinguish
-    /// from a transient server error -> infinite retry.
+    /// exists, also when an overlapping call stores it between the
+    /// check and the `INSERT INTO run`. The web handler turns that into
+    /// a 409 Conflict so the worker can abort its retry loop, where a
+    /// 500 would look like a transient server error to it.
     pub async fn finish_run(
         &self,
         result: &mut JanitorResult,
@@ -790,8 +789,16 @@ INSERT INTO run (
             result.change_set = Some(change_set);
         }
 
-        self.store_run(&mut tx, result, command, instigated_context)
-            .await?;
+        match self
+            .store_run(&mut tx, result, command, instigated_context)
+            .await
+        {
+            // An overlapping /finish for this run stored it after our check above.
+            Err(sqlx::Error::Database(e)) if e.constraint() == Some("run_pkey") => {
+                return Ok(FinishOutcome::AlreadyStored);
+            }
+            r => r?,
+        }
 
         if let Some(revision) = &result.main_branch_revision {
             sqlx::query(
