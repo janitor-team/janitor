@@ -18,7 +18,7 @@ import json
 import logging
 from typing import Optional, Union
 
-from aiohttp import ClientSession, web
+from aiohttp import ClientError, ClientSession, web
 from breezy import urlutils
 from breezy.forge import UnsupportedForge, get_forge
 from breezy.git.mapping import default_mapping
@@ -239,12 +239,17 @@ async def get_codebases_by_change(
     if not candidates:
         return []
     params = [("branch_url", url) for url in candidates]
-    async with session.get(
-        URL(runner_url) / "codebases",
-        params=params,
-        raise_for_status=True,
-    ) as resp:
-        return await resp.json()
+    try:
+        async with session.get(
+            URL(runner_url) / "codebases",
+            params=params,
+            allow_redirects=False,
+        ) as resp:
+            if not 200 <= resp.status < 300:
+                raise web.HTTPBadGateway(text="runner codebase lookup failed")
+            return await resp.json()
+    except (ClientError, TimeoutError, json.JSONDecodeError) as e:
+        raise web.HTTPBadGateway(text="runner codebase lookup failed") from e
 
 
 class PushSchema(Schema):
@@ -315,18 +320,6 @@ def validate_push(schema, body):
         raise web.HTTPBadRequest(text=f"Invalid webhook body: {errors}")
 
 
-async def set_codebase_head(
-    session: ClientSession, runner_url: str, name: str, revision: str
-) -> None:
-    """Record ``revision`` as the latest head of ``name`` via the runner."""
-    async with session.post(
-        URL(runner_url) / "codebases" / name / "head",
-        json={"revision": revision},
-        raise_for_status=True,
-    ):
-        pass
-
-
 async def parse_webhook(request, session: ClientSession, runner_url: Optional[str]):
     if request.content_type == "application/json":
         try:
@@ -394,15 +387,11 @@ async def parse_webhook(request, session: ClientSession, runner_url: Optional[st
         raise web.HTTPServiceUnavailable(text="no runner configured")
 
     for change in changes:
+        after = change.after_revision_id()
+        revision = after.decode("utf-8") if after is not None else None
         for row in await get_codebases_by_change(session, runner_url, change):
-            if change.after_revision_id() is not None and row.get("name"):
-                await set_codebase_head(
-                    session,
-                    runner_url,
-                    row["name"],
-                    change.after_revision_id().decode("utf-8"),
-                )
-            yield row
+            known = revision is not None and revision == row.get("vcs_last_revision")
+            yield row["name"], row["branch_url"], known
 
 
 async def get_codebases(runner_url):

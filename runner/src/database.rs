@@ -793,6 +793,18 @@ INSERT INTO run (
         self.store_run(&mut tx, result, command, instigated_context)
             .await?;
 
+        if let Some(revision) = &result.main_branch_revision {
+            sqlx::query(
+                "UPDATE codebase SET vcs_last_revision = $1, last_scanned = $3
+                 WHERE name = $2 AND (last_scanned IS NULL OR last_scanned < $3)",
+            )
+            .bind(revision.to_string())
+            .bind(&result.codebase)
+            .bind(result.start_time.naive_utc())
+            .execute(&mut *tx)
+            .await?;
+        }
+
         if let Some(builder_result) = &result.builder_result {
             self.store_builder_result_tx(&mut tx, &result.log_id, builder_result)
                 .await?;
@@ -1329,23 +1341,6 @@ INSERT INTO run (
         .bind(branch_urls)
         .fetch_all(self.pool())
         .await
-    }
-
-    /// Update a codebase's `vcs_last_revision` and bump `last_scanned`
-    /// to the current time. Returns `true` when a row was updated.
-    pub async fn set_codebase_head(
-        &self,
-        name: &CodebaseName,
-        revision: &str,
-    ) -> Result<bool, sqlx::Error> {
-        let result = sqlx::query(
-            "UPDATE codebase SET vcs_last_revision = $1, last_scanned = NOW() WHERE name = $2",
-        )
-        .bind(revision)
-        .bind(name)
-        .execute(self.pool())
-        .await?;
-        Ok(result.rows_affected() > 0)
     }
 
     /// Get the names of all active codebases, sorted.

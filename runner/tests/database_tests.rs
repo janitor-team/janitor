@@ -68,28 +68,6 @@ async fn test_get_codebases_by_branch_urls() {
 }
 
 #[tokio::test]
-async fn test_set_codebase_head_updates_row() {
-    use janitor_types::CodebaseName;
-    let Some(db) = setup().await else { return };
-    let runner_db = RunnerDatabase::new(db.pool.clone());
-    let name = CodebaseName::new("foo").unwrap();
-
-    assert!(runner_db.set_codebase_head(&name, "rev1").await.unwrap());
-    let row: (Option<String>, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as(
-        "SELECT vcs_last_revision, last_scanned AT TIME ZONE 'UTC' FROM codebase WHERE name = $1",
-    )
-    .bind("foo")
-    .fetch_one(&db.pool)
-    .await
-    .unwrap();
-    assert_eq!(row.0.as_deref(), Some("rev1"));
-    assert!(row.1.is_some());
-
-    let missing = CodebaseName::new("nope").unwrap();
-    assert!(!runner_db.set_codebase_head(&missing, "x").await.unwrap());
-}
-
-#[tokio::test]
 async fn test_get_candidates() {
     let Some(db) = setup().await else { return };
     sqlx::query(

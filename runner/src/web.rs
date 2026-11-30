@@ -928,47 +928,6 @@ async fn update_codebases(
     }
 }
 
-/// Request body for `POST /codebases/{name}/head`.
-#[derive(Debug, Deserialize, ToSchema)]
-pub struct SetCodebaseHeadRequest {
-    /// New value for `vcs_last_revision`.
-    pub revision: String,
-}
-
-/// `POST /codebases/{name}/head` -- record the latest observed
-/// revision for a codebase and bump `last_scanned` to now. Used by
-/// the site's webhook handler to update the DB without a direct
-/// connection.
-#[utoipa::path(
-    post,
-    path = "/codebases/{name}/head",
-    params(("name" = CodebaseName, Path, description = "Codebase name")),
-    request_body = SetCodebaseHeadRequest,
-    responses(
-        (status = 200, description = "Head was updated", body = EmptyResponse),
-        (status = 404, description = "No such codebase", body = ReasonResponse),
-        (status = 500, description = "Database error", body = ErrorResponse),
-    )
-)]
-async fn set_codebase_head(
-    State(state): State<Arc<AppState>>,
-    Path(name): Path<CodebaseName>,
-    Json(request): Json<SetCodebaseHeadRequest>,
-) -> Response {
-    match state
-        .database
-        .set_codebase_head(&name, &request.revision)
-        .await
-    {
-        Ok(true) => Json(EmptyResponse {}).into_response(),
-        Ok(false) => reason(StatusCode::NOT_FOUND, format!("no such codebase: {}", name)),
-        Err(e) => {
-            log::error!("Failed to set head for codebase {}: {}", name, e);
-            db_error()
-        }
-    }
-}
-
 /// `DELETE /candidates/{id}` -- delete a candidate row plus its
 /// followup entries and any queue items for the same (campaign,
 /// codebase). Returns 200 with an empty object on success, or 404
@@ -4712,7 +4671,6 @@ fn private_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(get_codebases, update_codebases))
         .routes(routes!(get_codebase_names))
         .routes(routes!(get_codebase))
-        .routes(routes!(set_codebase_head))
         .routes(routes!(get_candidates, upload_candidates))
         .routes(routes!(get_candidate))
         .routes(routes!(delete_candidate))

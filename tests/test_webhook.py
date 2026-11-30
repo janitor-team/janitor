@@ -83,23 +83,6 @@ async def test_get_codebases_by_change_queries_runner(aiohttp_server):
     ]
 
 
-async def test_set_codebase_head_posts_revision(aiohttp_server):
-    seen = {}
-
-    async def handle_head(request):
-        seen["name"] = request.match_info["name"]
-        seen["body"] = await request.json()
-        return web.json_response({})
-
-    app = web.Application()
-    app.router.add_post("/codebases/{name}/head", handle_head)
-    server = await aiohttp_server(app)
-
-    async with ClientSession() as session:
-        await webhook.set_codebase_head(session, str(server.make_url("/")), "cb", "abc")
-    assert seen == {"name": "cb", "body": {"revision": "abc"}}
-
-
 def _launchpad_git_push(repository, path, ref_changes):
     # Shape of GitRefScanJob.composeWebhookPayload in Launchpad.
     body = {

@@ -20,7 +20,7 @@ import hashlib
 import inspect
 import json
 import tempfile
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import aiohttp
 import asyncpg
@@ -143,22 +143,9 @@ async def test_codebase_query_redirect_empty_param_returns_400(
 
 
 @pytest.mark.parametrize("encoding", ["json", "form"])
-async def test_webhook_github_push_reschedules_without_crashing(
+async def test_webhook_github_push_requires_runner(
     aiohttp_client, database_location, encoding
 ):
-    # A GitHub push webhook for a known codebase reschedules it successfully.
-    conn = await asyncpg.connect(database_location)
-    try:
-        await conn.execute(
-            "INSERT INTO codebase (name, branch_url, url, vcs_type) "
-            "VALUES ($1, $2, $2, $3)",
-            "example",
-            "https://github.com/jelmer/example",
-            "git",
-        )
-    finally:
-        await conn.close()
-
     _private_app, app = await create_app(
         config=create_config(database_location), redis=FakeRedis()
     )
@@ -179,10 +166,7 @@ async def test_webhook_github_push_reschedules_without_crashing(
     else:
         body = {"data": {"payload": json.dumps(payload)}}
     resp = await client.post("/webhook", headers={"X-GitHub-Event": "push"}, **body)
-    assert (resp.status, await resp.json()) == (
-        200,
-        {"rescheduled": {}, "urls": ["https://github.com/jelmer/example"]},
-    )
+    assert resp.status == 503
 
 
 @pytest.mark.parametrize(
@@ -237,15 +221,26 @@ async def test_webhook_push_with_a_bad_body(
     assert await resp.text() == f"Invalid webhook body: {errors}"
 
 
-async def test_webhook_push_schedules_via_runner(aiohttp_client, database_location):
+@pytest.mark.parametrize(
+    "scenario", ["new", "known", "no-urls", "lookup-error", "schedule-error"]
+)
+async def test_webhook_push_schedules_via_runner(
+    aiohttp_client, database_location, scenario
+):
+    branch_url = "https://github.com/jelmer/example"
+    stored_revision = "git-v1:" + "a" * 40
+    scan_time = datetime(2000, 1, 1)
     conn = await asyncpg.connect(database_location)
     try:
         await conn.execute(
-            "INSERT INTO codebase (name, branch_url, url, vcs_type) "
-            "VALUES ($1, $2, $2, $3)",
+            "INSERT INTO codebase "
+            "(name, branch_url, url, vcs_type, vcs_last_revision, last_scanned) "
+            "VALUES ($1, $2, $2, $3, $4, $5)",
             "example",
-            "https://github.com/jelmer/example",
+            branch_url,
             "git",
+            stored_revision,
+            scan_time,
         )
         await conn.execute(
             "INSERT INTO named_publish_policy (name, per_branch_policy) VALUES "
@@ -274,12 +269,30 @@ async def test_webhook_push_schedules_via_runner(aiohttp_client, database_locati
         await conn.close()
 
     scheduled = []
+    lookups = []
+
+    async def handle_codebases(request):
+        lookups.append(request.query.getall("branch_url", []))
+        if scenario == "lookup-error":
+            raise web.HTTPServiceUnavailable()
+        return web.json_response(
+            [
+                {
+                    "name": "example",
+                    "branch_url": branch_url,
+                    "vcs_last_revision": stored_revision,
+                }
+            ]
+        )
 
     async def handle_schedule(request):
         scheduled.append(await request.json())
+        if scenario == "schedule-error":
+            raise web.HTTPServiceUnavailable()
         return web.json_response({})
 
     runner_app = web.Application()
+    runner_app.router.add_get("/codebases", handle_codebases)
     runner_app.router.add_post("/schedule", handle_schedule)
     runner_client = await aiohttp_client(runner_app)
 
@@ -294,8 +307,10 @@ async def test_webhook_push_schedules_via_runner(aiohttp_client, database_locati
         headers={"X-GitHub-Event": "push"},
         json={
             "ref": "refs/heads/main",
-            "after": "0" * 40,
-            "repository": {
+            "after": ("a" if scenario == "known" else "b") * 40,
+            "repository": {}
+            if scenario == "no-urls"
+            else {
                 "clone_url": "https://github.com/jelmer/example",
                 "html_url": "https://github.com/jelmer/example",
                 "git_url": "git://github.com/jelmer/example.git",
@@ -304,14 +319,22 @@ async def test_webhook_push_schedules_via_runner(aiohttp_client, database_locati
             },
         },
     )
-    assert (resp.status, await resp.json()) == (
-        200,
-        {
-            "rescheduled": {"example": ["lintian-fixes"]},
-            "urls": ["https://github.com/jelmer/example"],
-        },
-    )
-    assert scheduled == [
+    if scenario.endswith("-error"):
+        assert resp.status == 502
+    else:
+        assert (resp.status, await resp.json()) == (
+            200,
+            {
+                "rescheduled": {"example": ["lintian-fixes"]} if scenario == "new" else {},
+                "urls": [] if scenario == "no-urls" else [branch_url],
+            },
+        )
+    if scenario == "no-urls":
+        assert lookups == []
+    else:
+        assert len(lookups) == 1
+        assert branch_url in lookups[0]
+    expected_schedule = [
         {
             "campaign": "lintian-fixes",
             "codebase": "example",
@@ -319,23 +342,36 @@ async def test_webhook_push_schedules_via_runner(aiohttp_client, database_locati
             "bucket": "hook",
         }
     ]
-
-
-async def test_webhook_gitlab_push_matches_codebase(aiohttp_client, database_location):
+    assert scheduled == (
+        expected_schedule if scenario in {"new", "schedule-error"} else []
+    )
     conn = await asyncpg.connect(database_location)
     try:
-        await conn.execute(
-            "INSERT INTO codebase (name, branch_url, url, vcs_type) "
-            "VALUES ($1, $2, $2, $3)",
-            "example",
-            "https://gitlab.com/jelmer/example.git",
-            "git",
+        row = await conn.fetchrow(
+            "SELECT vcs_last_revision, last_scanned FROM codebase WHERE name = 'example'"
         )
+        assert row["vcs_last_revision"] == stored_revision
+        assert row["last_scanned"] == scan_time
     finally:
         await conn.close()
 
+
+async def test_webhook_gitlab_push_matches_codebase(aiohttp_client, database_location):
+    branch_url = "https://gitlab.com/jelmer/example.git"
+
+    async def handle_codebases(request):
+        assert branch_url in request.query.getall("branch_url")
+        return web.json_response(
+            [{"name": "example", "branch_url": branch_url, "vcs_last_revision": None}]
+        )
+
+    runner = web.Application()
+    runner.router.add_get("/codebases", handle_codebases)
+    runner_client = await aiohttp_client(runner)
     _private_app, app = await create_app(
-        config=create_config(database_location), redis=FakeRedis()
+        config=create_config(database_location),
+        redis=FakeRedis(),
+        runner_url=str(runner_client.make_url("/")),
     )
     client = await aiohttp_client(app)
     resp = await client.post(
