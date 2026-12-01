@@ -726,4 +726,73 @@ mod tests {
                 .is_none()
         );
     }
+
+    mod http {
+        use crate::config::ArchiveConfig;
+        use crate::database::ArchiveDatabase;
+        use crate::error::ArchiveError;
+        use crate::on_demand::{lookup_builds, OnDemandTarget};
+        use crate::scanner::PackageScanner;
+        use crate::web::ArchiveWebService;
+        use axum::body::Body;
+        use axum::http::{Request, StatusCode};
+        use janitor::test_with_database;
+        use tempfile::TempDir;
+        use tower::ServiceExt;
+
+        async fn build_app(pool: sqlx::PgPool) -> (axum::Router, TempDir) {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut config = ArchiveConfig::default();
+            config.archive_path = tmp.path().to_path_buf();
+            let location = tmp.path().display().to_string();
+
+            let scanner_for_svc = PackageScanner::new(&location).await.unwrap();
+            let database_for_svc = ArchiveDatabase::new(pool);
+            let service = ArchiveWebService::new(config, scanner_for_svc, database_for_svc);
+            (service.router(), tmp)
+        }
+
+        test_with_database! {
+            schema = Core;
+            async fn lookup_builds_404s_an_unknown_run(test_db: TestDatabase) {
+                let db = ArchiveDatabase::new(test_db.pool().clone());
+
+                let target = OnDemandTarget::parse("run", "no-such-run-id").unwrap();
+                let err = lookup_builds(&db, &target)
+                    .await
+                    .expect_err("lookup_builds must error on unknown run id");
+                assert!(matches!(err, ArchiveError::NotFound(_)), "got: {:?}", err);
+            }
+        }
+
+        test_with_database! {
+            schema = Core;
+            async fn get_dists_run_unknown_id_responds_404(test_db: TestDatabase) {
+                let (app, _tmp) = build_app(test_db.pool().clone()).await;
+
+                let req = Request::builder()
+                    .method("GET")
+                    .uri("/dists/run/no-such-run/Release")
+                    .body(Body::empty())
+                    .unwrap();
+                let resp = app.oneshot(req).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+            }
+        }
+
+        test_with_database! {
+            schema = Core;
+            async fn get_dists_run_invalid_id_responds_400(test_db: TestDatabase) {
+                let (app, _tmp) = build_app(test_db.pool().clone()).await;
+
+                let req = Request::builder()
+                    .method("GET")
+                    .uri("/dists/run/bad.id/Release")
+                    .body(Body::empty())
+                    .unwrap();
+                let resp = app.oneshot(req).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            }
+        }
+    }
 }
