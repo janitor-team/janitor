@@ -33,6 +33,8 @@ pub struct TestConfigBuilder {
     redirect_artifact_downloads: Option<bool>,
     vcs_manager: Option<Arc<RunnerVcsManager>>,
     without_committer: bool,
+    distributions: Vec<janitor::config::Distribution>,
+    public_apt_archive_location: Option<String>,
 }
 
 impl TestConfigBuilder {
@@ -64,6 +66,18 @@ impl TestConfigBuilder {
         manager: Arc<janitor::artifacts::ArtifactManager>,
     ) -> Self {
         self.artifact_manager = Some(manager);
+        self
+    }
+
+    /// Register a distribution.
+    pub fn with_distribution(mut self, distribution: janitor::config::Distribution) -> Self {
+        self.distributions.push(distribution);
+        self
+    }
+
+    /// Set `AppState::public_apt_archive_location`.
+    pub fn with_public_apt_archive_location(mut self, location: &str) -> Self {
+        self.public_apt_archive_location = Some(location.to_string());
         self
     }
 
@@ -117,6 +131,7 @@ impl TestConfigBuilder {
             config.committer = Some("Test Runner <test@example.com>".to_string());
         }
         config.campaign = self.campaigns;
+        config.distribution = self.distributions;
         config
     }
 }
@@ -212,6 +227,7 @@ fn assemble_app_state(
         .unwrap_or_else(|| Arc::new(janitor::artifacts::ArtifactManager::in_memory()));
     let backup_artifact_manager = config_builder.backup_artifact_manager.take();
     let redirect_artifact_downloads = config_builder.redirect_artifact_downloads.unwrap_or(true);
+    let public_apt_archive_location = config_builder.public_apt_archive_location.take();
     let vcs_manager = config_builder
         .vcs_manager
         .take()
@@ -260,7 +276,7 @@ fn assemble_app_state(
         security_service,
         resume_service,
         health_checker,
-        public_apt_archive_location: None,
+        public_apt_archive_location,
         public_vcs_managers: Arc::new(public_vcs_managers),
         public_dep_server_url: None,
         avoid_hosts: Vec::new(),

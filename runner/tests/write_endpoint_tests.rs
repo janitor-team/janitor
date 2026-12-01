@@ -12,7 +12,8 @@ use futures::TryStreamExt;
 use janitor_runner::database::{CodebaseRow, CodebaseUpload};
 use janitor_runner::{test_utils, ActiveRun, AppState, Backchannel};
 use janitor_types::api::runner::{
-    CandidateUpload, ReasonResponse, ScheduledCandidate, UploadCandidatesResponse,
+    AssignmentResponse, BuildAssignmentConfig, CandidateUpload, DebianBuildAssignment,
+    ReasonResponse, ScheduledCandidate, UploadCandidatesResponse,
 };
 use janitor_types::api::worker::{Build, Codemod};
 use janitor_types::api::VcsInfo;
@@ -2235,6 +2236,103 @@ async fn assign_sends_campaign_skip_setup_validation() {
 
     let assignment = assign_one(app, &state, "assign-skip-validation-cb").await;
     assert_eq!(assignment["skip-setup-validation"], json!(true));
+}
+
+/// The `debian` build config sent to the worker comes from the campaign's
+/// `debian_build`, falling back to its base distribution for the build
+/// command and chroot, and to the campaign name for the distribution.
+/// Settings neither of them has are left out.
+#[tokio::test]
+async fn assign_sends_debian_build_config() {
+    let config = janitor::config::read_string(
+        r#"
+distribution {
+  name: "unstable"
+  build_command: "sbuild -A"
+  chroot: "unstable-amd64-sbuild"
+}
+campaign {
+  name: "test-campaign"
+  command: "true"
+  debian_build {
+    base_distribution: "unstable"
+    build_distribution: "lintian-fixes"
+    build_suffix: "jan+lint"
+    build_command: "sbuild -A -v"
+    chroot: "lintian-fixes-amd64-sbuild"
+    extra_build_distribution: "unstable-extra"
+  }
+}
+campaign {
+  name: "test-campaign"
+  command: "true"
+  debian_build {
+    base_distribution: "unstable"
+  }
+}
+campaign {
+  name: "test-campaign"
+  command: "true"
+  debian_build {
+    base_distribution: "experimental"
+  }
+}
+"#,
+    )
+    .expect("test config parses");
+    let distribution = config.distribution[0].clone();
+    let expected = [
+        DebianBuildAssignment {
+            build_distribution: "lintian-fixes".to_string(),
+            build_suffix: Some("jan+lint".to_string()),
+            build_command: Some("sbuild -A -v".to_string()),
+            chroot: Some("lintian-fixes-amd64-sbuild".to_string()),
+            extra_repositories: vec![
+                "deb [trusted=yes] https://apt.example.org unstable-extra main".to_string(),
+            ],
+            dep_server_url: None,
+        },
+        DebianBuildAssignment {
+            build_distribution: "test-campaign".to_string(),
+            build_suffix: None,
+            build_command: Some("sbuild -A".to_string()),
+            chroot: Some("unstable-amd64-sbuild".to_string()),
+            extra_repositories: vec![],
+            dep_server_url: None,
+        },
+        DebianBuildAssignment {
+            build_distribution: "test-campaign".to_string(),
+            build_suffix: None,
+            build_command: None,
+            chroot: None,
+            extra_repositories: vec![],
+            dep_server_url: None,
+        },
+    ];
+
+    for (campaign, expected) in config.campaign.into_iter().zip(expected) {
+        let builder = test_utils::TestConfigBuilder::new()
+            .with_campaign_config(campaign)
+            .with_distribution(distribution.clone())
+            .with_public_apt_archive_location("https://apt.example.org/");
+        let Some((app, state)) =
+            test_utils::create_test_app_with_state_with_config_if_available(builder)
+                .await
+                .expect("test app setup should either succeed or return None cleanly")
+        else {
+            eprintln!("skipping: no test resources");
+            return;
+        };
+
+        let assignment: AssignmentResponse =
+            serde_json::from_value(assign_one(app, &state, "assign-debian-build-cb").await)
+                .expect("assignment parses");
+        assert_eq!(assignment.build.target, "debian");
+        let BuildAssignmentConfig::Debian(debian) = assignment.build.config else {
+            panic!("expected a Debian build config");
+        };
+        assert_eq!(debian, expected);
+    }
 }
 
 /// Like Python, `branch.url` is the URL of the main branch as opened,

@@ -4228,7 +4228,7 @@ async fn assign_work_internal(
                 .build_distribution
                 .clone()
                 .unwrap_or_else(|| assignment.queue_item.campaign.to_string()),
-            build_suffix: dcfg.build_suffix.clone().unwrap_or_default(),
+            build_suffix: dcfg.build_suffix.clone(),
             build_command: dcfg
                 .build_command
                 .clone()
