@@ -25,3 +25,10 @@ pub use error::{BzrError, Result};
 
 /// Version information
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[cfg(test)]
+extern crate self as janitor_bzr_store;
+
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod test_helpers;
