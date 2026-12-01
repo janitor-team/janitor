@@ -6,6 +6,12 @@ label {
     display: inline-block;
 }
 
+/* A schedule form sits in the text like a bare button: inline-flex drops
+   the whitespace between its tags. */
+form.schedule {
+    display: inline-flex;
+}
+
 /* -- result codes */
 span.result-code-bug, span.publish-bug {
     color: darkred;

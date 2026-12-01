@@ -109,40 +109,54 @@ cd {{ codebase }}
     {%- endif -%}
 {%- endmacro %}
 {% macro reschedule_button(campaign, codebase, title="Reschedule", id="reschedule", data={}, accesskey="s") %}
-    <button id="{{ id }}"
-            {% if accesskey %}accesskey="{{ accesskey }}"{% endif %}>{{ title }}</button>
-    <script>
-        $(function() {
-            $("#{{ id }}").click(function() {
-                $.post('/api/{{ campaign }}/c/{{ codebase }}/schedule', {{ data | tojson }}, function(data) {
-                        console.log('Scheduled: ' + data.offset);
-                        $("#{{ id }}").replaceWith("<span>Scheduled new run at position " + data.queue_position + ".</span>");
-                        $('.queue-position.{{ codebase }}').replaceWith('<a href="{{ url_for('queue') }}">Queue</a> position: ' + data.queue_position);
-                        $('.queue-position.{{ codebase }}').attr('style', '')
-                    }, 'json')
-                    .fail(function(response) {
-                        {{ login_on_401() }}
-                        $("#{{ id }}").replaceWith("<span>Failed to schedule new run: " + response.responseText + "</span>");
-                    });
+    <form class="schedule"
+          method="post"
+          action="/api/{{ campaign }}/c/{{ codebase }}/schedule">
+        {% for name, value in data.items() %}<input type="hidden" name="{{ name }}" value="{{ value }}" />{% endfor %}
+        <button id="{{ id }}"
+                {% if accesskey %}accesskey="{{ accesskey }}"{% endif %}>{{ title }}</button>
+        <script>
+            $(function() {
+                $("#{{ id }}").closest("form").submit(function(event) {
+                    event.preventDefault();
+                    $.post(this.action, $(this).serialize(), function(data) {
+                            console.log('Scheduled: ' + data.offset);
+                            $("#{{ id }}").replaceWith("<span>Scheduled new run at position " + data.queue_position + ".</span>");
+                            $('.queue-position.{{ codebase }}').replaceWith('<a href="{{ url_for('queue') }}">Queue</a> position: ' + data.queue_position);
+                            $('.queue-position.{{ codebase }}').attr('style', '')
+                        }, 'json')
+                        .fail(function(response) {
+                            {{ login_on_401() }}
+                            $("#{{ id }}").replaceWith("<span>Failed to schedule new run: " + response.responseText + "</span>");
+                        });
+                });
             });
-        });
-    </script>
+        </script>
+    </form>
 {% endmacro %}
 {% macro schedule_control_button(run_id, title="Schedule control run", id="schedule-control", data={}, accesskey="c") -%}
-    <button id="{{ id }}" {% if accesskey %}accesskey="{{ accesskey }}"{% endif %}>{{ title }}</button><script>
-        $(function() {
-            $("#{{ id }}").click(function() {
-                $.post('/api/run/{{ run_id }}/schedule-control', {{ data | tojson }}, function(data) {
-                        console.log('Scheduled: ' + data.offset);
-                        $("#{{ id }}").replaceWith("<span>Scheduled control run at position " + data.queue_position + ".</span>");
-                    }, 'json')
-                    .fail(function(response) {
-                        {{ login_on_401() }}
-                        $("#{{ id }}").replaceWith("<span>Failed to schedule control run: " + response.responseText + "</span>");
-                    });
+    <form class="schedule"
+          method="post"
+          action="/api/run/{{ run_id }}/schedule-control">
+        {% for name, value in data.items() %}<input type="hidden" name="{{ name }}" value="{{ value }}" />{% endfor %}
+        <button id="{{ id }}"
+                {% if accesskey %}accesskey="{{ accesskey }}"{% endif %}>{{ title }}</button>
+        <script>
+            $(function() {
+                $("#{{ id }}").closest("form").submit(function(event) {
+                    event.preventDefault();
+                    $.post(this.action, $(this).serialize(), function(data) {
+                            console.log('Scheduled: ' + data.offset);
+                            $("#{{ id }}").replaceWith("<span>Scheduled control run at position " + data.queue_position + ".</span>");
+                        }, 'json')
+                        .fail(function(response) {
+                            {{ login_on_401() }}
+                            $("#{{ id }}").replaceWith("<span>Failed to schedule control run: " + response.responseText + "</span>");
+                        });
+                });
             });
-        });
-    </script>
+        </script>
+    </form>
 {%- endmacro %}
 {% macro publish_buttons(campaign, codebase, id_suffix="", accesskey="p") %}
     {% set propose_id = "propose" + id_suffix %}
