@@ -1230,13 +1230,17 @@ async fn candidate_pairs(
     pool: &sqlx::PgPool,
     msg: &ResultMessage,
 ) -> sqlx::Result<Vec<(RunId, RunId)>> {
-    if msg.revision == msg.main_branch_revision {
+    let (Some(revision), Some(main_branch_revision)) = (&msg.revision, &msg.main_branch_revision)
+    else {
+        return Ok(vec![]);
+    };
+    if revision == main_branch_revision {
         let rows = sqlx::query_as::<_, (RunId,)>(
             r#"SELECT id FROM run
                WHERE result_code = 'success' AND main_branch_revision = $1
                  AND revision != main_branch_revision AND codebase = $2"#,
         )
-        .bind(&msg.revision)
+        .bind(revision)
         .bind(&msg.codebase)
         .fetch_all(pool)
         .await?;
@@ -1245,8 +1249,7 @@ async fn candidate_pairs(
             .map(|(id,)| (msg.log_id.clone(), id))
             .collect())
     } else {
-        let rev = RevisionId::from(msg.main_branch_revision.as_bytes().to_vec());
-        let unchanged = get_unchanged_run(pool, &msg.codebase, &rev).await?;
+        let unchanged = get_unchanged_run(pool, &msg.codebase, main_branch_revision).await?;
         Ok(unchanged
             .into_iter()
             .map(|run| (run.id, msg.log_id.clone()))
@@ -1867,6 +1870,33 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn result_message_pairs_with_unchanged_run() {
+            let Some(db) = setup().await else {
+                eprintln!("Skipping: no Postgres available");
+                return;
+            };
+            let msg = |log_id: &str, revision: Option<&str>, base: Option<&str>| ResultMessage {
+                code: "success".to_string(),
+                log_id: run_id(log_id),
+                revision: revision.map(|r| RevisionId::from(r.as_bytes().to_vec())),
+                main_branch_revision: base.map(|r| RevisionId::from(r.as_bytes().to_vec())),
+                codebase: CodebaseName::new("foo").unwrap(),
+            };
+            let pairs = |msg: ResultMessage| {
+                let pool = db.pool.clone();
+                async move { candidate_pairs(&pool, &msg).await.unwrap() }
+            };
+            assert_eq!(
+                pairs(msg("r1", Some("new1"), Some("base"))).await,
+                vec![(run_id("ctl"), run_id("r1"))]
+            );
+            assert_eq!(pairs(msg("r3", Some("new3"), Some("other"))).await, vec![]);
+            assert_eq!(pairs(msg("r1", None, None)).await, vec![]);
+            assert_eq!(pairs(msg("r1", Some("new1"), None)).await, vec![]);
+            assert_eq!(pairs(msg("r1", None, Some("base"))).await, vec![]);
+        }
+
+        #[tokio::test]
         async fn missing_unchanged_run_returns_404() {
             let Some(db) = setup().await else {
                 eprintln!("Skipping: no Postgres available");
@@ -1945,8 +1975,8 @@ mod tests {
             let msg = ResultMessage {
                 code: "success".to_string(),
                 log_id: run_id("control-run"),
-                revision: "base-rev".to_string(),
-                main_branch_revision: "base-rev".to_string(),
+                revision: Some(RevisionId::from(b"base-rev".to_vec())),
+                main_branch_revision: Some(RevisionId::from(b"base-rev".to_vec())),
                 codebase: CodebaseName::new("pkg").unwrap(),
             };
             assert_eq!(
