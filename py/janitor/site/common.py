@@ -21,6 +21,27 @@ from janitor.site import (
     update_vars_from_request,
 )
 
+PAGE_SIZE = 100
+
+
+def page_links(url: URL, page: int, has_next: bool) -> dict[str, Any]:
+    """Links to page ``page`` of a list and the pages around it."""
+
+    def page_url(number: int) -> str:
+        if number == 1:
+            return str(url.without_query_params("page"))
+        return str(url.update_query(page=number))
+
+    last = page + 1 if has_next else page
+    return {
+        "page": page,
+        "pages": [
+            {"number": n, "url": page_url(n)} for n in range(max(1, page - 4), last + 1)
+        ],
+        "previous_url": page_url(page - 1) if page > 1 else None,
+        "next_url": page_url(page + 1) if has_next else None,
+    }
+
 
 async def get_previous_runs(client, runner_url: str, codebase: str, campaign: str):
     url = URL(runner_url) / "runs"

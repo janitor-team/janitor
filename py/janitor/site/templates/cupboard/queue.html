@@ -3,6 +3,7 @@
     {% include "cupboard/sidebar.html" %}
 {% endblock sidebar %}
 {% from "run_util.html" import display_result_code %}
+{% from "cupboard/pager.html" import pager %}
 {% block page_title %}
     Cupboard - Queue
 {% endblock page_title %}
@@ -165,6 +166,7 @@
                     {% endfor %}
                 </tbody>
             </table>
+            {{ pager(page, pages, previous_url, next_url) }}
             <script>
                 registerHandler('queue', function(msg) {
                     console.log('Refreshing queue items');

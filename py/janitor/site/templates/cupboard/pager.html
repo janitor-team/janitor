@@ -1,0 +1,15 @@
+{% macro pager(page, pages, previous_url, next_url) %}
+    {% if previous_url or next_url %}
+        <p>
+            {% if previous_url %}<a href="{{ previous_url }}">« Previous</a>{% endif %}
+            {% for p in pages %}
+                {% if p.number == page %}
+                    <strong>{{ p.number }}</strong>
+                {% else %}
+                    <a href="{{ p.url }}">{{ p.number }}</a>
+                {% endif %}
+            {% endfor %}
+            {% if next_url %}<a href="{{ next_url }}">Next »</a>{% endif %}
+        </p>
+    {% endif %}
+{% endmacro %}
