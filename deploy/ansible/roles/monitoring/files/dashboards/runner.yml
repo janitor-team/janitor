@@ -897,8 +897,8 @@ panels:
     description: It counts all campaigns.
     targets:
       - expr: |-
-          sum((((logfile_uploads unless logfile_uploads offset 1h) and on (job, instance) (up offset 1h == 1)) or
-          increase(logfile_uploads[1h])))
+          sum((((logfile_uploads_total unless logfile_uploads_total offset 1h) and on (job, instance) (up offset 1h == 1)) or
+          increase(logfile_uploads_total[1h])))
         legend: log files
     defaults:
       noValue: nothing counted in this time range, or the counts could not be read
@@ -1022,8 +1022,8 @@ panels:
           == 1)) or increase(artifact_upload_failed_total[1h])))
         legend: artifact upload failed
       - expr: |-
-          sum((((primary_logfile_upload_failed unless primary_logfile_upload_failed offset 1h) and on (job, instance) (up offset
-          1h == 1)) or increase(primary_logfile_upload_failed[1h])))
+          sum((((primary_logfile_upload_failures_total unless primary_logfile_upload_failures_total offset 1h) and on (job, instance) (up offset
+          1h == 1)) or increase(primary_logfile_upload_failures_total[1h])))
         legend: log upload failed
       - expr: |-
           sum by (vcs_type, error_code) ((((janitor_runner_vcs_errors_total unless janitor_runner_vcs_errors_total offset 1h) and

@@ -345,14 +345,14 @@ panels:
       which then counts in both lines.'
     targets:
       - expr: |-
-          sum(((debsign_failed unless debsign_failed offset 1h) and on (job, instance) (up offset 1h == 1)) or
-          increase(debsign_failed[1h])) or (0 * (max(max_over_time(up{job="auto_upload"}[2m])) == 1))
+          sum(((debsign_failures_total unless debsign_failures_total offset 1h) and on (job, instance) (up offset 1h == 1)) or
+          increase(debsign_failures_total[1h])) or (0 * (max(max_over_time(up{job="auto_upload"}[2m])) == 1))
         legend: signing
       - expr: |-
-          sum(((upload_failed unless upload_failed offset 1h) and on (job, instance) (up offset 1h == 1)) or
-          increase(upload_failed[1h])) or (0 * (max(max_over_time(up{job="auto_upload"}[2m])) == 1))
+          sum(((upload_failures_total unless upload_failures_total offset 1h) and on (job, instance) (up offset 1h == 1)) or
+          increase(upload_failures_total[1h])) or (0 * (max(max_over_time(up{job="auto_upload"}[2m])) == 1))
         legend: upload
       - expr: |-
-          sum(((result_handling_failed unless result_handling_failed offset 1h) and on (job, instance) (up offset 1h == 1)) or
-          increase(result_handling_failed[1h])) or (0 * (max(max_over_time(up{job="auto_upload"}[2m])) == 1))
+          sum(((result_handling_failures_total unless result_handling_failures_total offset 1h) and on (job, instance) (up offset 1h == 1)) or
+          increase(result_handling_failures_total[1h])) or (0 * (max(max_over_time(up{job="auto_upload"}[2m])) == 1))
         legend: results not fully uploaded

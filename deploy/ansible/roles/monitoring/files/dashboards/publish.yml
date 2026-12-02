@@ -104,7 +104,7 @@ panels:
     type: stat
     targets:
       - expr: |-
-          ((time() - max(max_over_time(last_publish_pending_success[2m]) > 0)) or (time() -
+          ((time() - max(max_over_time(last_publish_pending_success_timestamp_seconds[2m]) > 0)) or (time() -
           max(max_over_time(janitor_unit_active_since_seconds{unit="janitor-publish.service"}[2m])))) and on ()
           (max_over_time(up{job="publish"}[2m]) == 1)
         legend: publish
@@ -112,13 +112,13 @@ panels:
         legend: unreachable
       - expr: |-
           vector(-2) and on () (max_over_time(up{job="publish"}[2m]) == 1) unless on ()
-          (max_over_time(last_publish_pending_success[2m]) > 0) unless on () count(up{job="node"}) > 0 unless on ()
-          count_over_time((max_over_time(last_publish_pending_success[2m]) == 0)[4h:1m]) >= 240
+          (max_over_time(last_publish_pending_success_timestamp_seconds[2m]) > 0) unless on () count(up{job="node"}) > 0 unless on ()
+          count_over_time((max_over_time(last_publish_pending_success_timestamp_seconds[2m]) == 0)[4h:1m]) >= 240
         legend: no pass yet
       - expr: |-
           vector(-3) and on () (max_over_time(up{job="publish"}[2m]) == 1) unless on ()
-          (max_over_time(last_publish_pending_success[2m]) > 0) unless on () count(up{job="node"}) > 0 and on ()
-          count_over_time((max_over_time(last_publish_pending_success[2m]) == 0)[4h:1m]) >= 240
+          (max_over_time(last_publish_pending_success_timestamp_seconds[2m]) > 0) unless on () count(up{job="node"}) > 0 and on ()
+          count_over_time((max_over_time(last_publish_pending_success_timestamp_seconds[2m]) == 0)[4h:1m]) >= 240
         legend: no pass yet
     width: 8
     unit: s
@@ -837,9 +837,9 @@ panels:
               mode: fixed
               fixedColor: purple
     targets:
-      - expr: time() - (last_publish_pending_success > 0)
+      - expr: time() - (last_publish_pending_success_timestamp_seconds > 0)
         legend: publishing approved runs
-      - expr: time() - (last_scan_existing_success > 0)
+      - expr: time() - (last_scan_existing_success_timestamp_seconds > 0)
         legend: checking open merge proposals
   - title: Times publish held a run back, per hour (all campaigns)
     type: timeseries
@@ -857,32 +857,32 @@ panels:
       30.'
     targets:
       - expr: |-
-          sum((((exponential_backoff_count unless exponential_backoff_count offset 1h) and on (job, instance) (up offset 1h == 1))
-          or increase(exponential_backoff_count[1h])))
+          sum((((exponential_backoff_total unless exponential_backoff_total offset 1h) and on (job, instance) (up offset 1h == 1))
+          or increase(exponential_backoff_total[1h])))
         legend: waiting after failures
       - expr: |-
-          sum((((missing_branch_url_count unless missing_branch_url_count offset 1h) and on (job, instance) (up offset 1h == 1))
-          or increase(missing_branch_url_count[1h])))
+          sum((((missing_branch_url_total unless missing_branch_url_total offset 1h) and on (job, instance) (up offset 1h == 1))
+          or increase(missing_branch_url_total[1h])))
         legend: no branch URL
       - expr: |-
-          sum((((rejected_last_mp unless rejected_last_mp offset 1h) and on (job, instance) (up offset 1h == 1)) or
-          increase(rejected_last_mp[1h])))
+          sum((((rejected_last_mp_total unless rejected_last_mp_total offset 1h) and on (job, instance) (up offset 1h == 1)) or
+          increase(rejected_last_mp_total[1h])))
         legend: last merge proposal rejected
       - expr: |-
-          sum by (role) ((((missing_publish_mode_count unless missing_publish_mode_count offset 1h) and on (job, instance) (up
-          offset 1h == 1)) or increase(missing_publish_mode_count[1h])))
+          sum by (role) ((((missing_publish_mode_total unless missing_publish_mode_total offset 1h) and on (job, instance) (up
+          offset 1h == 1)) or increase(missing_publish_mode_total[1h])))
         legend: no publish mode for branch {{role}}
       - expr: |-
-          sum by (role) ((((unpublished_aux_branches_count unless unpublished_aux_branches_count offset 1h) and on (job, instance)
-          (up offset 1h == 1)) or increase(unpublished_aux_branches_count[1h])))
+          sum by (role) ((((unpublished_aux_branches_total unless unpublished_aux_branches_total offset 1h) and on (job, instance)
+          (up offset 1h == 1)) or increase(unpublished_aux_branches_total[1h])))
         legend: '{{role}} waits for other branches'
       - expr: |-
-          sum((((command_changed_count unless command_changed_count offset 1h) and on (job, instance) (up offset 1h == 1)) or
-          increase(command_changed_count[1h])))
+          sum((((command_changed_total unless command_changed_total offset 1h) and on (job, instance) (up offset 1h == 1)) or
+          increase(command_changed_total[1h])))
         legend: campaign command changed since the run
       - expr: |-
-          sum((((missing_main_result_branch_count unless missing_main_result_branch_count offset 1h) and on (job, instance) (up
-          offset 1h == 1)) or increase(missing_main_result_branch_count[1h])))
+          sum((((missing_main_result_branch_total unless missing_main_result_branch_total offset 1h) and on (job, instance) (up
+          offset 1h == 1)) or increase(missing_main_result_branch_total[1h])))
         legend: policy branch missing from the run
     defaults:
       noValue: nothing counted in this time range, or the counts could not be read
@@ -1048,7 +1048,7 @@ panels:
       since. Only merge proposals with a rate limit group are counted. No bars: publish has counted no open merge
       proposal with a rate limit group, or the count could not be read.'
     targets:
-      - expr: last_over_time(bucket_proposal_count[2m])
+      - expr: last_over_time(bucket_proposals[2m])
         legend: '{{bucket}}'
     options:
       orientation: horizontal
@@ -1066,12 +1066,12 @@ panels:
     type: timeseries
     targets:
       - expr: |-
-          sum by (forge) ((((forge_rate_limited_count unless forge_rate_limited_count offset 1h) and on (job, instance) (up offset
-          1h == 1)) or increase(forge_rate_limited_count[1h])))
+          sum by (forge) ((((forge_rate_limited_total unless forge_rate_limited_total offset 1h) and on (job, instance) (up offset
+          1h == 1)) or increase(forge_rate_limited_total[1h])))
         legend: 'forge rate limit: {{forge}}'
       - expr: |-
-          sum((((unexpected_http_response_count unless unexpected_http_response_count offset 1h) and on (job, instance) (up offset
-          1h == 1)) or increase(unexpected_http_response_count[1h])))
+          sum((((unexpected_http_responses_total unless unexpected_http_responses_total offset 1h) and on (job, instance) (up offset
+          1h == 1)) or increase(unexpected_http_responses_total[1h])))
         legend: unexpected answer from the forge
     defaults:
       noValue: nothing counted in this time range, or the counts could not be read

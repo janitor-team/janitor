@@ -1320,7 +1320,7 @@ panels:
     type: stat
     targets:
       - expr: |-
-          ((time() - max(max_over_time(last_publish_pending_success[2m]) > 0)) or (time() -
+          ((time() - max(max_over_time(last_publish_pending_success_timestamp_seconds[2m]) > 0)) or (time() -
           max(max_over_time(janitor_unit_active_since_seconds{unit="janitor-publish.service"}[2m])))) and on ()
           (max_over_time(up{job="publish"}[2m]) == 1)
         legend: time since
@@ -1328,13 +1328,13 @@ panels:
         legend: ' '
       - expr: |-
           vector(-2) and on () (max_over_time(up{job="publish"}[2m]) == 1) unless on ()
-          (max_over_time(last_publish_pending_success[2m]) > 0) unless on () count(up{job="node"}) > 0 unless on ()
-          count_over_time((max_over_time(last_publish_pending_success[2m]) == 0)[4h:1m]) >= 240
+          (max_over_time(last_publish_pending_success_timestamp_seconds[2m]) > 0) unless on () count(up{job="node"}) > 0 unless on ()
+          count_over_time((max_over_time(last_publish_pending_success_timestamp_seconds[2m]) == 0)[4h:1m]) >= 240
         legend: ' '
       - expr: |-
           vector(-3) and on () (max_over_time(up{job="publish"}[2m]) == 1) unless on ()
-          (max_over_time(last_publish_pending_success[2m]) > 0) unless on () count(up{job="node"}) > 0 and on ()
-          count_over_time((max_over_time(last_publish_pending_success[2m]) == 0)[4h:1m]) >= 240
+          (max_over_time(last_publish_pending_success_timestamp_seconds[2m]) > 0) unless on () count(up{job="node"}) > 0 and on ()
+          count_over_time((max_over_time(last_publish_pending_success_timestamp_seconds[2m]) == 0)[4h:1m]) >= 240
         legend: ' '
     width: 4
     unit: s
