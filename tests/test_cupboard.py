@@ -597,7 +597,7 @@ def test_primary_log_for_failure_stage(failure_stage, expected):
 def test_find_dist_log_failure_reads_bytes():
     assert find_dist_log_failure(b"hello\nworld\n", 15) == (2, (1, 2), None)
     with pytest.raises(ValueError):
-        find_dist_log_failure(b"caf\xe9\n", 15)
+        find_dist_log_failure(b"\xff\n", 15)
 
 
 async def test_evaluate_unknown_run_returns_404(db):
