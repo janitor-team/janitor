@@ -111,6 +111,21 @@
         quiet: true
       when: enable_mta | bool
 
+    - name: Check each extra Prometheus scrape config has a job_name of its own
+      ansible.builtin.assert:
+        that:
+          - prometheus_extra_scrape_configs is sequence
+          - prometheus_extra_scrape_configs is not string
+          - prometheus_extra_scrape_configs | reject('mapping') | list | length == 0
+          - prometheus_extra_scrape_configs | selectattr('job_name', 'undefined') | list | length == 0
+          - prometheus_extra_scrape_configs | map(attribute='job_name') | unique | list | length
+            == prometheus_extra_scrape_configs | length
+        fail_msg: >-
+          prometheus_extra_scrape_configs must be a list of scrape configs,
+          each with a job_name that no other entry uses.
+        quiet: true
+      when: enable_monitoring | bool
+
     - name: Check monitoring has a Grafana admin password
       ansible.builtin.assert:
         that:

@@ -155,6 +155,10 @@ service states and no change over the last hour, so the tiles show only
 what the services' own metrics and health checks give, and the queue
 items held by ended runs cannot be counted, so they count as waiting.
 
+Prometheus scrapes what the playbook runs. To have it scrape other
+services too, add their entries to `prometheus_extra_scrape_configs`
+in Prometheus's own scrape config format, each with its own `job_name`.
+
 ## Upgrading
 
 Run the playbook again. It checks out the newest commit of
