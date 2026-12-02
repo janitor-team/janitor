@@ -97,10 +97,7 @@ pub fn get_artifact_manager(location: &str) -> Result<ArtifactManager, Error> {
                     location, e
                 ))
             })?;
-            let mut public_base = url.clone();
-            if !public_base.path().ends_with('/') {
-                public_base.set_path(&format!("{}/", url.path()));
-            }
+            let public_base = crate::vcs::ensure_trailing_slash(url.clone());
             Ok(ArtifactManager::new(store, public_base))
         }
         Err(e) => Err(Error::Other(format!(

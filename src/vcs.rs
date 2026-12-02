@@ -165,7 +165,7 @@ pub fn get_branch_vcs_type(branch: &dyn Branch) -> Result<VcsType, BrzError> {
 
 /// Ensure a URL ends in `/` so that `.join(segment)` on it appends
 /// rather than replacing the last path segment.
-fn ensure_trailing_slash(mut url: Url) -> Url {
+pub fn ensure_trailing_slash(mut url: Url) -> Url {
     if !url.path().ends_with('/') {
         let new_path = format!("{}/", url.path());
         url.set_path(&new_path);
