@@ -163,6 +163,16 @@ pub fn get_branch_vcs_type(branch: &dyn Branch) -> Result<VcsType, BrzError> {
     }
 }
 
+/// Ensure a URL ends in `/` so that `.join(segment)` on it appends
+/// rather than replacing the last path segment.
+fn ensure_trailing_slash(mut url: Url) -> Url {
+    if !url.path().ends_with('/') {
+        let new_path = format!("{}/", url.path());
+        url.set_path(&new_path);
+    }
+    url
+}
+
 pub fn is_alioth_url(url: &Url) -> bool {
     matches!(
         url.host_str(),
@@ -552,6 +562,23 @@ mod tests {
             mgr.get_repository_url(&CodebaseName::new("mycodebase").unwrap())
                 .as_str(),
             "https://vcs.example.com/bzr/mycodebase"
+        );
+    }
+
+    #[test]
+    fn test_get_vcs_managers_base_without_trailing_slash_is_fixed_up() {
+        let managers = get_vcs_managers("https://vcs.example.com/api").unwrap();
+        let git = managers.get(&VcsType::Git).unwrap();
+        assert_eq!(
+            git.get_repository_url(&CodebaseName::new("pkg").unwrap())
+                .as_str(),
+            "https://vcs.example.com/api/git/pkg",
+        );
+        let bzr = managers.get(&VcsType::Bzr).unwrap();
+        assert_eq!(
+            bzr.get_repository_url(&CodebaseName::new("pkg").unwrap())
+                .as_str(),
+            "https://vcs.example.com/api/bzr/pkg",
         );
     }
 }
@@ -1138,7 +1165,13 @@ pub struct RemoteGitVcsManager {
 
 impl RemoteGitVcsManager {
     pub fn new(base_url: Url) -> Self {
-        Self { base_url }
+        // Normalize to a trailing slash so `base.join(codebase)`
+        // appends instead of replacing the last path segment. Without
+        // this, a caller that passes `https://host/git` (no trailing
+        // slash) gets `https://host/codebase` - silently wrong.
+        Self {
+            base_url: ensure_trailing_slash(base_url),
+        }
     }
 
     pub fn base_url(&self) -> &Url {
@@ -1288,7 +1321,10 @@ pub struct RemoteBzrVcsManager {
 
 impl RemoteBzrVcsManager {
     pub fn new(base_url: Url) -> Self {
-        Self { base_url }
+        // Normalize to a trailing slash - see RemoteGitVcsManager::new.
+        Self {
+            base_url: ensure_trailing_slash(base_url),
+        }
     }
 
     pub fn base_url(&self) -> &Url {
@@ -1459,9 +1495,8 @@ pub fn get_vcs_managers(
     location: &str,
 ) -> Result<HashMap<VcsType, Box<dyn VcsManager>>, url::ParseError> {
     if !location.contains("=") {
-        let base_url = Url::parse(location)?;
-        // Trailing slash matters - Url::join() replaces the last segment
-        // instead of appending, silently dropping "git"/"bzr" otherwise.
+        // Trailing slash so `.join("git/")` appends instead of replacing.
+        let base_url = ensure_trailing_slash(Url::parse(location)?);
         let git_url = base_url.join("git/")?;
         let bzr_url = base_url.join("bzr/")?;
 
