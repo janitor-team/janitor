@@ -98,3 +98,7 @@ scrape_configs:
         replacement: "{{ janitor_loopback }}:{{ blackbox_exporter_port }}"
 {% endfor %}
 {% endif %}
+{% if prometheus_extra_scrape_configs | length > 0 %}
+  # From prometheus_extra_scrape_configs.
+{{ prometheus_extra_scrape_configs | to_nice_yaml(indent=2, sort_keys=false) | indent(2, true) }}
+{% endif %}

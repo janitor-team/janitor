@@ -61,6 +61,10 @@ The packages your campaigns need on the worker go in
 lintian-fixes campaign, and your merge proposal templates in
 `janitor_proposal_templates`.
 
+Prometheus scrapes what the playbook runs. To have it scrape other
+services too, add their entries to `prometheus_extra_scrape_configs`
+in Prometheus's own scrape config format, each with its own `job_name`.
+
 ## Checking it
 
 As `ansible_user` on the host:
