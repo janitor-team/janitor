@@ -1,0 +1,102 @@
+---
+- name: Create the Prometheus and Grafana directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ ansible_user }}"
+    mode: "0750"
+  loop:
+    - "{{ prometheus_home }}/data"
+    - "{{ grafana_home }}/data"
+    - "{{ grafana_home }}/provisioning/datasources"
+    - "{{ grafana_home }}/provisioning/dashboards"
+    - "{{ grafana_home }}/dashboards"
+
+- name: Deploy Prometheus's scrape configuration
+  ansible.builtin.template:
+    src: prometheus.yml.j2
+    dest: "{{ prometheus_home }}/prometheus.yml"
+    owner: "{{ ansible_user }}"
+    mode: "0644"
+  notify: Restart prometheus
+
+- name: Create a read-only PostgreSQL role for Grafana, named after the deploy user
+  # Grafana logs in over PostgreSQL's socket as that user (peer authentication).
+  become: true
+  become_user: postgres
+  community.postgresql.postgresql_user:
+    name: "{{ ansible_user }}"
+
+- name: Let Grafana's PostgreSQL role read the tables the overview dashboard queries
+  become: true
+  become_user: postgres
+  community.postgresql.postgresql_privs:
+    login_db: janitor
+    type: table
+    objs: merge_proposal,publish,queue,run
+    schema: public
+    role: "{{ ansible_user }}"
+    privs: SELECT
+    state: present
+
+- name: Deploy Grafana's admin password
+  ansible.builtin.template:
+    src: grafana.env.j2
+    dest: "{{ grafana_home }}/grafana.env"
+    owner: "{{ ansible_user }}"
+    mode: "0600"
+  no_log: true
+  notify: Restart grafana
+
+- name: Deploy Grafana's data sources and dashboard provider
+  ansible.builtin.template:
+    src: "{{ item }}.yaml.j2"
+    dest: "{{ grafana_home }}/provisioning/{{ item }}/janitor.yaml"
+    owner: "{{ ansible_user }}"
+    mode: "0644"
+  loop: [datasources, dashboards]
+  notify: Restart grafana
+
+# Grafana rereads the dashboard file by itself.
+- name: Deploy the overview dashboard
+  ansible.builtin.copy:
+    src: overview.json
+    dest: "{{ grafana_home }}/dashboards/overview.json"
+    owner: "{{ ansible_user }}"
+    mode: "0644"
+
+- name: Deploy the Prometheus and Grafana quadlet units
+  ansible.builtin.template:
+    src: "{{ item }}.container.j2"
+    dest: "/home/{{ ansible_user }}/.config/containers/systemd/{{ item }}.container"
+    owner: "{{ ansible_user }}"
+    mode: "0644"
+  loop: [prometheus, grafana]
+  notify: "Restart {{ item }}"
+
+- name: Flush handlers
+  ansible.builtin.meta: flush_handlers
+
+- name: Start Prometheus and Grafana
+  # The first start pulls the images.
+  become: true
+  become_user: "{{ ansible_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[ansible_user][1] }}"
+  ansible.builtin.systemd:
+    name: "{{ item }}.service"
+    scope: user
+    daemon_reload: true
+    state: started
+  loop: [prometheus, grafana]
+
+- name: Wait for Prometheus and Grafana
+  ansible.builtin.uri:
+    url: "{{ item }}"
+  register: monitoring_health
+  until: monitoring_health.status == 200
+  retries: 30
+  delay: 2
+  loop:
+    - "http://{{ janitor_listen_address }}:{{ prometheus_port }}/-/ready"
+    - "http://{{ janitor_listen_address }}:{{ grafana_port }}/api/health"

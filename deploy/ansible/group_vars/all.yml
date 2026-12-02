@@ -14,6 +14,7 @@
 #                        runner lists proposals with it. Not given to the worker
 #   oauth_client_id      OAuth2 client for the site login, or omit both
 #   oauth_client_secret  to run the site without login
+#   grafana_admin_password  with enable_monitoring
 # With a login, also set oauth_base_url (an OpenID Connect provider,
 # which GitHub is not), oauth_qa_reviewer_group and oauth_admin_group
 # (OpenID groups).
@@ -86,6 +87,21 @@ janitor_proposal_templates: ""
 # Optional: a "generic" campaign, which builds a codebase's branch with
 # ognibuild on the worker, without a chroot or a Debian package.
 enable_generic_campaign: false
+
+# Optional: Prometheus scrapes the Janitor services' /metrics, and
+# Grafana shows an overview dashboard that reads PostgreSQL directly,
+# both on the control host's loopback.
+enable_monitoring: false
+prometheus_image: docker.io/prom/prometheus:v3.15.0
+prometheus_home: "/home/{{ ansible_user }}/prometheus"
+prometheus_port: 9090
+prometheus_retention: 15d
+# The services scraped on their health URL's host and port. The site has
+# no /metrics, and the workers get a job of their own.
+prometheus_jobs: "{{ janitor_services | reject('in', ['site', 'worker']) | list }}"
+grafana_image: docker.io/grafana/grafana:13.2.4
+grafana_home: "/home/{{ ansible_user }}/grafana"
+grafana_port: 3300
 
 # Services on a [control] host, in start order. Each has a Dockerfile_<name> image.
 janitor_control_services:

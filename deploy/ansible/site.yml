@@ -52,6 +52,14 @@
       loop_control:
         label: "{{ item.name | default('') }}"
 
+    - name: Check monitoring has a Grafana admin password
+      ansible.builtin.assert:
+        that:
+          - grafana_admin_password | default('') | string | length > 0
+        fail_msg: enable_monitoring needs grafana_admin_password.
+        quiet: true
+      when: enable_monitoring | bool
+
 - name: Deploy the Janitor control services
   hosts: control
   become: true
@@ -65,6 +73,8 @@
     - archive_signing_key
     - janitor_config
     - janitor_quadlet
+    - role: monitoring
+      when: enable_monitoring | bool
 
 - name: Deploy the Janitor workers (the control play already covers a host in both groups)
   hosts: worker:!control
