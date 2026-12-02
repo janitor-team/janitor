@@ -1,0 +1,17 @@
+# Managed by Ansible (roles/monitoring).
+global:
+  scrape_interval: 30s
+rule_files:
+  - /etc/prometheus/janitor.rules
+scrape_configs:
+{% for job in prometheus_jobs %}
+  - job_name: {{ prometheus_job_names[job] | default('janitor.' ~ job) }}
+    static_configs:
+      - targets: ["{{ janitor_health_urls[job] | urlsplit('netloc') }}"]
+{% endfor %}
+  - job_name: {{ prometheus_job_names.worker | default('janitor.worker') }}
+    static_configs:
+{% for host in groups['worker'] %}
+      - targets: ["{{ hostvars[host].janitor_worker_address }}:9821"]
+        labels: {host: "{{ host }}"}
+{% endfor %}

@@ -99,6 +99,25 @@ curl -s -X POST -H 'Content-Type: application/json' http://127.0.0.1:9911/schedu
   -d '{"codebase": "sysvbanner", "campaign": "lintian-fixes"}'
 ```
 
+## Monitoring
+
+With `enable_monitoring: true` and `grafana_admin_password`, the control
+host runs Prometheus, which scrapes the Janitor services' `/metrics`, and
+Grafana with a "Janitor: overview" dashboard that reads PostgreSQL
+directly. Both listen on loopback only:
+
+```
+ssh -L 3300:localhost:3300 <ansible_user>@<control host>
+```
+
+then open `http://localhost:3300/` and log in as `admin`. Grafana reads
+the password only on its first start.
+
+Prometheus loads the alerting rules of `examples/janitor.rules`, and its
+jobs carry the names those rules expect, such as `janitor.cupboard`.
+No Alertmanager is set up: firing alerts show on Prometheus's `/alerts`
+page (`ssh -L 9090:localhost:9090`, then `http://localhost:9090/alerts`).
+
 ## Upgrading
 
 Run the playbook again. It checks out the newest commit of
