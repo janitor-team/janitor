@@ -176,15 +176,7 @@ impl ApiClient {
 }
 
 fn api_url(base: &Url, path: &str) -> Result<Url, url::ParseError> {
-    // Ensure the base ends with '/' so join() treats it as a directory.
-    let base = if base.path().ends_with('/') {
-        base.clone()
-    } else {
-        let mut b = base.clone();
-        b.set_path(&format!("{}/", base.path()));
-        b
-    };
-    base.join(path.trim_start_matches('/'))
+    janitor::vcs::ensure_trailing_slash(base.clone()).join(path.trim_start_matches('/'))
 }
 
 async fn expect_success(resp: reqwest::Response) -> Result<reqwest::Response, String> {
