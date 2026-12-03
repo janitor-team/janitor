@@ -54,6 +54,14 @@ struct Cli {
 
     #[arg(long)]
     debug: bool,
+
+    /// Path the public app serves its pages and git URLs under, `/` for the root.
+    #[arg(
+        long,
+        default_value_t = janitor_git_store::config::default_path_prefix(),
+        value_parser = janitor_git_store::config::normalize_path_prefix
+    )]
+    path_prefix: String,
 }
 
 #[tokio::main]
@@ -82,6 +90,7 @@ async fn main() -> Result<()> {
 
     let mut config = Config::default();
     config.git.local_path = vcs_path;
+    config.git.path_prefix = cli.path_prefix;
     config.git.host = cli.listen_address.to_string();
     let public_listen_address = cli.public_listen_address.unwrap_or(cli.listen_address);
     config.git.admin_port = cli.port;

@@ -30,6 +30,13 @@ pub struct GitStoreConfig {
 
     #[serde(default = "default_git_timeout")]
     pub git_timeout: u64,
+
+    /// Path the public app serves its pages under, e.g. `/git`, or empty for the root.
+    #[serde(
+        default = "default_path_prefix",
+        deserialize_with = "deserialize_path_prefix"
+    )]
+    pub path_prefix: String,
 }
 
 impl Default for GitStoreConfig {
@@ -41,6 +48,7 @@ impl Default for GitStoreConfig {
             host: default_host(),
             templates_path: None,
             git_timeout: default_git_timeout(),
+            path_prefix: default_path_prefix(),
         }
     }
 }
@@ -61,6 +69,26 @@ fn default_git_timeout() -> u64 {
     30
 }
 
+pub fn default_path_prefix() -> String {
+    "/git".to_string()
+}
+
+/// Require a leading `/` and drop any trailing `/`, so `/` means the root.
+pub fn normalize_path_prefix(prefix: &str) -> Result<String, String> {
+    if !prefix.starts_with('/') {
+        return Err(format!("path prefix {:?} must start with /", prefix));
+    }
+    Ok(prefix.trim_end_matches('/').to_string())
+}
+
+fn deserialize_path_prefix<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let prefix = String::deserialize(deserializer)?;
+    normalize_path_prefix(&prefix).map_err(serde::de::Error::custom)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -73,5 +101,40 @@ mod tests {
         assert_eq!(config.git.git_timeout, 30);
         assert_eq!(config.git.admin_port, 9421);
         assert_eq!(config.git.public_port, 9422);
+        assert_eq!(config.git.path_prefix, "/git");
+    }
+
+    #[test]
+    fn test_normalize_path_prefix() {
+        assert_eq!(normalize_path_prefix("/git").unwrap(), "/git");
+        assert_eq!(
+            normalize_path_prefix("/janitor/git/").unwrap(),
+            "/janitor/git"
+        );
+        assert_eq!(normalize_path_prefix("/").unwrap(), "");
+        assert_eq!(
+            normalize_path_prefix("janitor/git").unwrap_err(),
+            "path prefix \"janitor/git\" must start with /"
+        );
+    }
+
+    #[test]
+    fn test_path_prefix_from_config_file() {
+        let load = |prefix: &str| {
+            serde_json::from_value::<Config>(serde_json::json!({
+                "local_path": "/srv/git",
+                "path_prefix": prefix,
+            }))
+        };
+        assert_eq!(
+            load("/janitor/git/").unwrap().git.path_prefix,
+            "/janitor/git"
+        );
+        assert_eq!(load("/").unwrap().git.path_prefix, "");
+        assert!(load("janitor/git").is_err());
+
+        let config: Config =
+            serde_json::from_value(serde_json::json!({"local_path": "/srv/git"})).unwrap();
+        assert_eq!(config.git.path_prefix, "/git");
     }
 }
