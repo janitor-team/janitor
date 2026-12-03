@@ -3310,6 +3310,20 @@ async fn finish_run_multipart_internal(
     {
         Ok(crate::database::FinishOutcome::Stored) => {}
         Ok(crate::database::FinishOutcome::AlreadyStored) => {
+            // The run is stored but still active, so the finish that
+            // stored it stopped before publish_finish_events (client
+            // hangup, runner restart). Send its result event and free
+            // its queue claim now, from the stored run if it can be
+            // read. Only the request that removes the active run does
+            // this, so it happens once.
+            let stored = state.database.get_run(&run_id).await.unwrap_or_else(|e| {
+                log::warn!("Failed to read stored run {}: {}", run_id, e);
+                None
+            });
+            if state.active_runs.remove(&run_id).await {
+                let result = stored.as_ref().unwrap_or(&janitor_result);
+                publish_finish_events(&state, &run_id, result, active_run.queue_id).await;
+            }
             log::info!(
                 "Run {} already stored; replying 409 so the worker stops retrying",
                 run_id
