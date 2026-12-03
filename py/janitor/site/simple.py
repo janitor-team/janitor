@@ -43,6 +43,7 @@ from ..config import Config
 from ..vcs import VcsManager, get_vcs_managers_from_config
 from . import (
     TEMPLATE_ENV,
+    create_background_task,
     hide_private_worker_links,
     serve_run_log,
     template_loader,
@@ -62,24 +63,6 @@ from .webhook import is_webhook_request, parse_webhook
 
 routes = web.RouteTableDef()
 private_routes = web.RouteTableDef()
-
-
-def create_background_task(fn, title):
-    loop = asyncio.get_running_loop()
-    task = loop.create_task(fn)
-
-    def log_result(future):
-        try:
-            future.result()
-        except asyncio.CancelledError:
-            logging.debug("%s cancelled", title)
-        except BaseException:
-            logging.exception("%s failed", title)
-        else:
-            logging.debug("%s succeeded", title)
-
-    task.add_done_callback(log_result)
-    return task
 
 
 async def get_credentials(session, publisher_url: URL):

@@ -451,12 +451,10 @@ async def test_merge_proposal_without_url_returns_400(
     assert await resp.text() == "no url specified"
 
 
-async def _start_provider(aiohttp_server, *, discovery=None, userinfo=None):
+async def _start_provider(aiohttp_server, *, userinfo=None):
     """A local server standing in for the OpenID provider."""
 
     async def handle_discovery(request):
-        if discovery is not None:
-            return web.json_response(discovery)
         base = request.url.origin()
         return web.json_response(
             {
@@ -506,7 +504,9 @@ async def _openid_site(
         external_url=external_url,
         redis=FakeRedis(),
     )
-    return await aiohttp_client(app)
+    client = await aiohttp_client(app)
+    await asyncio.wait_for(app["openid_ready"].wait(), 10)
+    return client
 
 
 def _login_links(html):
@@ -523,17 +523,14 @@ async def test_oauth_callback_without_state(
     assert (resp.status, await resp.text()) == (400, "state variable mismatch")
 
 
-@pytest.mark.parametrize(
-    "discovery, links",
-    [(None, ["Login"]), ({}, [])],
-)
 async def test_login_link_with_provider(
-    aiohttp_client, aiohttp_server, database_location, discovery, links
+    aiohttp_client, aiohttp_server, database_location
 ):
-    provider = await _start_provider(aiohttp_server, discovery=discovery)
+    provider = await _start_provider(aiohttp_server)
     client = await _openid_site(aiohttp_client, database_location, provider)
     resp = await client.get("/lintian-fixes/candidates")
-    assert (resp.status, _login_links(await resp.text())) == (200, links)
+    assert resp.status == 200
+    assert _login_links(await resp.text()) == ["Login"]
 
 
 @pytest.mark.parametrize("external_url", ["https://example.com/", None])
@@ -557,6 +554,53 @@ async def test_login_redirects_to_provider(
         "scope": "openid email profile",
         "state": resp.cookies["state"].value,
     }
+
+
+async def _pending_gauge(private_client):
+    metrics = await (await private_client.get("/metrics")).text()
+    return [
+        m for m in metrics.splitlines() if m.startswith("openid_discovery_pending ")
+    ]
+
+
+async def test_login_while_openid_discovery_pending(
+    aiohttp_client, aiohttp_server, database_location
+):
+    asked = asyncio.Event()
+
+    async def handle_discovery(request):
+        asked.set()
+        raise web.HTTPServiceUnavailable()
+
+    provider_app = web.Application()
+    provider_app.router.add_get("/.well-known/openid-configuration", handle_discovery)
+    provider = await aiohttp_server(provider_app)
+    oauth2_provider = f"""oauth2_provider {{
+  client_id: "test-client"
+  base_url: "{provider.make_url("/")}"
+}}"""
+    private_app, app = await create_app(
+        config=create_config(database_location, oauth2_provider),
+        external_url="https://example.com/",
+        redis=FakeRedis(),
+    )
+    client = await aiohttp_client(app)
+    private_client = await aiohttp_client(private_app)
+    await asyncio.wait_for(asked.wait(), 5)
+    login = await client.get("/login", allow_redirects=False)
+    assert login.status == 503
+    assert await login.text() == "openid discovery pending"
+    assert (await _callback(client)).status == 503
+    page = await client.get("/lintian-fixes/candidates")
+    assert _login_links(await page.text()) == []
+    health = await private_client.get("/health")
+    assert health.status == 200
+    assert await health.text() == "ok"
+    # The gauge is shared by every site app in the process, so this test must
+    # not run alongside another one.
+    assert await _pending_gauge(private_client) == ["openid_discovery_pending 1.0"]
+    await client.close()
+    assert await _pending_gauge(private_client) == ["openid_discovery_pending 0.0"]
 
 
 async def test_login_link_hidden_without_provider(aiohttp_client, database_location):
