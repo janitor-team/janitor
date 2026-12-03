@@ -9,6 +9,7 @@ import aiohttp_jinja2
 import asyncpg
 from aiohttp import ClientConnectorError, ClientResponseError, web
 from breezy.revision import NULL_REVISION
+from marshmallow import Schema, fields, validate
 from yarl import URL
 
 from janitor import splitout_env, state
@@ -41,6 +42,15 @@ def page_links(url: URL, page: int, has_next: bool) -> dict[str, Any]:
         "previous_url": page_url(page - 1) if page > 1 else None,
         "next_url": page_url(page + 1) if has_next else None,
     }
+
+
+MAX_PSQL_BIGINT = 2**63 - 1
+
+
+class LimitQuerySchema(Schema):
+    limit = fields.Int(
+        load_default=100, validate=validate.Range(min=0, max=MAX_PSQL_BIGINT)
+    )
 
 
 async def get_previous_runs(client, runner_url: str, codebase: str, campaign: str):

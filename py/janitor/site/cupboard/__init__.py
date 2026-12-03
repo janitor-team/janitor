@@ -45,7 +45,7 @@ from .. import (
     is_qa_reviewer,
     worker_link_is_global,
 )
-from ..common import PAGE_SIZE, html_template, page_links
+from ..common import PAGE_SIZE, LimitQuerySchema, html_template, page_links
 from ..pkg import MergeProposalUserUrlResolver
 from ..setup import setup_postgres
 
@@ -297,8 +297,8 @@ async def handle_publish(request):
 
 @routes.get("/cupboard/publish/", name="publish-history")
 @html_template("cupboard/publish-history.html", headers={"Vary": "Cookie"})
-async def handle_publish_history(request):
-    limit = int(request.query.get("limit", "100"))
+@use_kwargs(LimitQuerySchema(), locations=("query",))
+async def handle_publish_history(request, limit):
     from .publish import write_history
 
     return await write_history(
@@ -340,8 +340,9 @@ class ReviewQuerySchema(Schema):
 
 
 @routes.post("/cupboard/review", name="cupboard-review-post")
+@use_kwargs(LimitQuerySchema(), locations=("query",))
 @use_kwargs(ReviewPostSchema(), locations=("form",))
-async def handle_review_post(request, required_only, publishable_only, **form):
+async def handle_review_post(request, limit, required_only, publishable_only, **form):
     from ...review import store_review
     from .review import generate_review
 
@@ -374,6 +375,7 @@ async def handle_review_post(request, required_only, publishable_only, **form):
             campaigns=post.getall("campaign", None),
             publishable_only=publishable_only,
             required_only=required_only,
+            limit=limit,
         )
         return web.Response(
             content_type="text/html",
@@ -383,8 +385,9 @@ async def handle_review_post(request, required_only, publishable_only, **form):
 
 
 @routes.get("/cupboard/review", name="cupboard-review")
+@use_kwargs(LimitQuerySchema(), locations=("query",))
 @use_kwargs(ReviewQuerySchema(), locations=("query",))
-async def handle_review(request, publishable_only, required_only):
+async def handle_review(request, limit, publishable_only, required_only):
     from .review import generate_review
 
     campaigns = request.query.getall("campaign", None)
@@ -398,6 +401,7 @@ async def handle_review(request, publishable_only, required_only):
             campaigns=campaigns,
             publishable_only=publishable_only,
             required_only=required_only,
+            limit=limit,
         )
     return web.Response(
         content_type="text/html", text=text, headers={"Cache-Control": "no-cache"}
