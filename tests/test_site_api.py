@@ -53,6 +53,7 @@ async def create_client(
     differ_url=None,
     user=None,
     config="",
+    site_root="",
 ):
     config = read_config_string(config)
     app = create_app(
@@ -64,6 +65,8 @@ async def create_client(
         db=db,
     )
     app.middlewares.insert(0, _user_middleware(user))
+    # In production janitor.site.simple sets this on the parent app.
+    app["site_root"] = site_root
     # In production the templates come from janitor.site.simple, the parent app.
     aiohttp_jinja2.setup(
         app,
@@ -762,13 +765,16 @@ async def _runner_client(aiohttp_client, received, responses):
     return await aiohttp_client(runner_app)
 
 
-async def _schedule_client(aiohttp_client, db, received, responses, user=True):
+async def _schedule_client(
+    aiohttp_client, db, received, responses, user=True, site_root=""
+):
     runner_client = await _runner_client(aiohttp_client, received, responses)
     return await create_client(
         aiohttp_client,
         db,
         runner_url=str(runner_client.make_url("/")),
         user={"email": "alice@example.com", "groups": []} if user else None,
+        site_root=site_root,
     )
 
 
@@ -956,6 +962,33 @@ async def test_schedule_form_without_javascript_goes_back(aiohttp_client, db):
         + [("/schedule-control", True)] * 4
         + [("/schedule-control", False)]
     )
+
+
+async def test_schedule_form_without_javascript_goes_back_under_the_site_root(
+    aiohttp_client, db
+):
+    received: list[tuple[str, dict]] = []
+    scheduled = {"campaign": "mycampaign", "codebase": "foo"}
+    client = await _schedule_client(
+        aiohttp_client,
+        db,
+        received,
+        {
+            "/schedule": web.json_response(scheduled),
+            "/schedule-control": web.json_response(scheduled),
+        },
+        site_root="/janitor",
+    )
+    locations = {}
+    for path in SCHEDULE_PATHS:
+        resp = await client.post(path, headers=NAVIGATE, allow_redirects=False)
+        assert resp.status == 303
+        locations[path] = resp.headers["Location"]
+    assert locations == {
+        "/mycampaign/c/foo/schedule": "/janitor/mycampaign/c/foo/",
+        "/run/r1/reschedule": "/janitor/cupboard/run/r1/",
+        "/run/r1/schedule-control": "/janitor/cupboard/run/r1/",
+    }
 
 
 async def test_schedule_form_without_javascript_shows_error(aiohttp_client, db):

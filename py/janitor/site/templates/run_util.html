@@ -105,13 +105,13 @@ cd {{ codebase }}
 {% endmacro %}
 {% macro login_on_401() -%}
     {%- if openid_configured and not user -%}
-        if (response.status == 401) return window.location.replace("/login?url=" + encodeURIComponent(window.location.href));
+        if (response.status == 401) return window.location.replace("{{ site_root }}/login?url=" + encodeURIComponent(window.location.href));
     {%- endif -%}
 {%- endmacro %}
 {% macro reschedule_button(campaign, codebase, title="Reschedule", id="reschedule", data={}, accesskey="s") %}
     <form class="schedule"
           method="post"
-          action="/api/{{ campaign }}/c/{{ codebase }}/schedule">
+          action="{{ site_root }}/api/{{ campaign }}/c/{{ codebase }}/schedule">
         {% for name, value in data.items() %}<input type="hidden" name="{{ name }}" value="{{ value }}" />{% endfor %}
         <button id="{{ id }}"
                 {% if accesskey %}accesskey="{{ accesskey }}"{% endif %}>{{ title }}</button>
@@ -137,7 +137,7 @@ cd {{ codebase }}
 {% macro schedule_control_button(run_id, title="Schedule control run", id="schedule-control", data={}, accesskey="c") -%}
     <form class="schedule"
           method="post"
-          action="/api/run/{{ run_id }}/schedule-control">
+          action="{{ site_root }}/api/run/{{ run_id }}/schedule-control">
         {% for name, value in data.items() %}<input type="hidden" name="{{ name }}" value="{{ value }}" />{% endfor %}
         <button id="{{ id }}"
                 {% if accesskey %}accesskey="{{ accesskey }}"{% endif %}>{{ title }}</button>
@@ -173,7 +173,7 @@ cd {{ codebase }}
     <script>
         $(function() {
             $("#{{ publish_id }}").click(function() {
-                $.post('/api/{{ campaign }}/c/{{ codebase }}/publish', {}, function(data) {
+                $.post('{{ site_root }}/api/{{ campaign }}/c/{{ codebase }}/publish', {}, function(data) {
                         if (data) {
                             $("#{{ publish_id }}").replaceWith("<span>Publishing...</span>");
                         }
@@ -186,7 +186,7 @@ cd {{ codebase }}
         
             {% if is_admin %}
             $("#{{ propose_id }}").click(function() {
-                $.post('/api/{{ campaign }}/c/{{ codebase }}/publish', {
+                $.post('{{ site_root }}/api/{{ campaign }}/c/{{ codebase }}/publish', {
                         'mode': 'propose'
                     }, function(data) {
                         if (data) {
@@ -199,7 +199,7 @@ cd {{ codebase }}
             });
         
             $("#{{ fork_id }}").click(function() {
-                $.post('/api/{{ campaign }}/c/{{ codebase }}/publish', {
+                $.post('{{ site_root }}/api/{{ campaign }}/c/{{ codebase }}/publish', {
                         'mode': 'push-derived'
                     }, function(data) {
                         $("#{{ fork_id }}").replaceWith("<span>Creating fork.</span>");
@@ -210,7 +210,7 @@ cd {{ codebase }}
             });
         
             $("#{{ push_id }}").click(function() {
-                $.post('/api/{{ campaign }}/c/{{ codebase }}/publish', {
+                $.post('{{ site_root }}/api/{{ campaign }}/c/{{ codebase }}/publish', {
                         'mode': 'push'
                     }, function(data) {
                         $("#{{ push_id }}").replaceWith("<span>Pushing.</span>");
@@ -225,7 +225,7 @@ cd {{ codebase }}
 {% macro install_commands(binary_packages, distribution) %}
     {% if binary_packages %}
         <p>
-            The resulting binary packages can be installed (if you have the <a class="reference external" href="/{{ distribution }}">apt repository</a> enabled) by running one of:
+            The resulting binary packages can be installed (if you have the <a class="reference external" href="{{ site_root }}/{{ distribution }}">apt repository</a> enabled) by running one of:
         </p>
         <div class="highlight-default notranslate">
             <div class="highlight">
@@ -331,7 +331,7 @@ cd {{ codebase }}
                 <div class="diff">{{ highlight_diff(diff) |safe }}</div>
             {% else %}
                 <p>
-                    Diff is too long (more than 200 lines). Download the <a href="/api/run/{{ run_id }}/diff?role={{ role }}">raw diff</a>.
+                    Diff is too long (more than 200 lines). Download the <a href="{{ site_root }}/api/run/{{ run_id }}/diff?role={{ role }}">raw diff</a>.
                 </p>
             {% endif %}
         {% endfor %}
