@@ -53,3 +53,21 @@ $ sudo apt install -t lintian-fixes <package>
 
 Each changeset's page, `/cupboard/cs/<id>/`, shows the lines for a suite
 with only that changeset's packages.
+
+## debian-lsp and reviewdog in CI
+
+[debian-lsp](https://github.com/jelmer/debian-lsp) can check a packaging
+branch in that branch's CI and hand what it finds to
+[reviewdog](https://github.com/reviewdog/reviewdog). This needs no Janitor
+instance. From the root of the branch:
+
+```console
+$ debian-lsp check --rdjsonl debian \
+    | reviewdog -f=rdjsonl -name=debian-lsp -reporter=local \
+        -filter-mode=added -diff="git diff HEAD~1"
+```
+
+This prints only the findings on lines that the diff, here the last commit,
+adds or changes. reviewdog's README lists the reporters that post findings on
+a merge proposal from CI. `check --rdjsonl` needs debian-lsp built from its
+main branch, after the 0.1.12 release.
