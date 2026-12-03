@@ -1518,3 +1518,34 @@ test_with_database! {
         );
     }
 }
+
+test_with_database! {
+    schema = Core;
+    async fn refresh_status_only_refreshes_recorded_proposals(test_db: TestDatabase) {
+        let recorded = "https://example.invalid/proposal/1";
+        let unrecorded = "https://example.invalid/proposal/2";
+        sqlx::query("INSERT INTO merge_proposal (url, status) VALUES ($1, 'open')")
+            .bind(recorded)
+            .execute(test_db.pool())
+            .await
+            .unwrap();
+        let app = build_app(test_db.pool().clone()).await;
+
+        for (url, expected) in [
+            (recorded, StatusCode::ACCEPTED),
+            (unrecorded, StatusCode::NOT_FOUND),
+        ] {
+            let body = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("url", url)
+                .finish();
+            let req = Request::builder()
+                .method("POST")
+                .uri("/refresh-status")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(body))
+                .unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), expected, "{}", url);
+        }
+    }
+}

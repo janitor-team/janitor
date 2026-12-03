@@ -1927,6 +1927,8 @@ struct RefreshStatusForm {
     responses(
         (status = 202, description = "Refresh was started", body = String, content_type = "text/plain"),
         (status = 400, description = "Invalid URL", body = ErrorResponse),
+        (status = 404, description = "No such merge proposal", body = NotFoundResponse),
+        (status = 500, description = "Database error", body = ErrorResponse),
     )
 )]
 async fn refresh_status(
@@ -1943,6 +1945,24 @@ async fn refresh_status(
         }
     };
     log::info!("Request to refresh proposal status for {}", url);
+    match sqlx::query("SELECT 1 FROM merge_proposal WHERE url = $1")
+        .bind(url.as_str())
+        .fetch_optional(&state.conn)
+        .await
+    {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            return not_found(NotFoundResponse {
+                reason: "No such merge proposal".to_string(),
+                url: Some(url.to_string()),
+                ..Default::default()
+            });
+        }
+        Err(e) => {
+            log::error!("Error looking up merge proposal {}: {}", url, e);
+            return error_response(StatusCode::INTERNAL_SERVER_ERROR, "Database error");
+        }
+    }
 
     async fn scan(state: Arc<AppState>, url: url::Url) {
         // get_proposal_by_url and is_merged/is_closed are PyO3 calls
