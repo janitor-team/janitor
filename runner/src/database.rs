@@ -10,7 +10,7 @@ use redis::AsyncCommands;
 use serde::{Deserialize, Serialize};
 use sqlx::postgres::types::PgInterval;
 use sqlx::PgPool;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Wire-shape of a queue row joined against `codebase`, used by both
 /// scoring lookups and single-item fetches. Kept next to those
@@ -1096,6 +1096,85 @@ INSERT INTO run (
         }
 
         Ok(())
+    }
+
+    /// Free the queue claims in `assigned-queue-items` that no run is
+    /// using: claims whose run is already stored, and claims older than
+    /// `grace` whose run is not in `active_log_ids`. An assign that is
+    /// cut off between claiming the item and storing the active run
+    /// (client hangup, runner restart) leaves such a claim, and so do
+    /// runs that the watchdog drops. Nothing else removes them, and the
+    /// queue item is never handed out again while the claim is there.
+    ///
+    /// A claim is only removed if it still holds the value read here,
+    /// so one made again for the same queue item in the meantime stays.
+    /// Returns the queue ids that were freed.
+    pub async fn release_stale_queue_claims(
+        &self,
+        active_log_ids: &HashSet<String>,
+        grace: Duration,
+    ) -> Result<Vec<i64>, Box<dyn std::error::Error + Send + Sync>> {
+        let Some(redis_client) = self.redis() else {
+            return Ok(Vec::new());
+        };
+        let mut conn = redis_client.get_multiplexed_async_connection().await?;
+        let claims: HashMap<String, String> = conn.hgetall("assigned-queue-items").await?;
+
+        let mut parsed = Vec::new();
+        for (queue_id, value) in claims {
+            match serde_json::from_str::<AssignmentInfo>(&value) {
+                Ok(info) => parsed.push((queue_id, value, info)),
+                Err(e) => log::warn!("Unreadable claim for queue item {}: {}", queue_id, e),
+            }
+        }
+        let log_ids: Vec<&str> = parsed.iter().map(|(_, _, i)| i.log_id.as_str()).collect();
+        let stored: HashSet<String> = sqlx::query_scalar("SELECT id FROM run WHERE id = ANY($1)")
+            .bind(&log_ids)
+            .fetch_all(self.pool())
+            .await?
+            .into_iter()
+            .collect();
+
+        let now = Utc::now();
+        let release = redis::Script::new(
+            "if redis.call('HGET', KEYS[1], ARGV[1]) == ARGV[2] then \
+               redis.call('HDEL', KEYS[1], ARGV[1]) \
+               redis.call('SREM', KEYS[2], ARGV[1]) \
+               return 1 \
+             end \
+             return 0",
+        );
+        let mut freed = Vec::new();
+        for (queue_id, value, info) in parsed {
+            let old = DateTime::parse_from_rfc3339(&info.assigned_at)
+                .map(|t| now - t.with_timezone(&Utc) > grace)
+                .unwrap_or(true);
+            let unused = stored.contains(info.log_id.as_str())
+                || (old && !active_log_ids.contains(info.log_id.as_str()));
+            if !unused {
+                continue;
+            }
+            let removed: i64 = release
+                .key("assigned-queue-items")
+                .key(format!("worker-queue-items:{}", info.worker_name))
+                .arg(&queue_id)
+                .arg(&value)
+                .invoke_async(&mut conn)
+                .await?;
+            if removed == 1 {
+                log::warn!(
+                    "Freed queue item {} claimed by {} for run {} at {}",
+                    queue_id,
+                    info.worker_name,
+                    info.log_id,
+                    info.assigned_at
+                );
+                if let Ok(id) = queue_id.parse() {
+                    freed.push(id);
+                }
+            }
+        }
+        Ok(freed)
     }
 
     /// Assign the next queue item, filtering out rate-limited hosts
