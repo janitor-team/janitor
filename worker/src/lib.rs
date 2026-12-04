@@ -7,6 +7,7 @@ use breezyshim::workingtree::PyWorkingTree;
 pub use breezyshim::RevisionId;
 use reqwest::header::{HeaderMap, HeaderValue};
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use dns_lookup::{getaddrinfo, LookupErrorKind};
 
@@ -36,7 +37,8 @@ mod tee;
 pub struct AppState {
     pub output_directory: Option<std::path::PathBuf>,
     pub assignment: Option<janitor_types::api::worker::Assignment>,
-    pub metadata: Option<Metadata>,
+    /// Metadata of the run in progress, updated as the run goes on.
+    pub metadata: Option<Arc<Mutex<Metadata>>>,
 }
 
 pub fn is_gce_instance() -> std::io::Result<bool> {
@@ -239,7 +241,7 @@ pub fn run_worker(
     env: HashMap<String, String>,
     command: &str,
     output_directory: &std::path::Path,
-    metadata: &mut Metadata,
+    metadata: &Mutex<Metadata>,
     target_repo_url: &Url,
     vendor: &str,
     target: &str,
@@ -274,8 +276,11 @@ pub fn run_worker(
     })?;
     let argv = split_codemod_command(command)?;
     let command = argv.iter().map(|s| s.as_str()).collect::<Vec<_>>();
-    metadata.command = Some(command.iter().map(|s| s.to_string()).collect());
-    metadata.codebase = Some(codebase.clone());
+    {
+        let mut metadata = metadata.lock().unwrap();
+        metadata.command = Some(command.iter().map(|s| s.to_string()).collect());
+        metadata.codebase = Some(codebase.clone());
+    }
 
     let build_target: Box<dyn Target> = match target {
         "debian" => Box::new(crate::debian::DebianTarget::new(env)),
@@ -330,6 +335,7 @@ pub fn run_worker(
             transient: None,
             stage: vec!["setup".to_owned()],
         })?;
+        let mut metadata = metadata.lock().unwrap();
         metadata.branch_url = Some(branch_ref.get_user_url());
         metadata.vcs_type = Some(janitor::vcs::get_branch_vcs_type(branch_ref).map_err(|e| {
             WorkerFailure::new(
@@ -344,9 +350,12 @@ pub fn run_worker(
     } else {
         let vcs_type = vcs_type.expect("vcs_type is required when main_branch_url is not given");
         main_branch = None;
-        metadata.branch_url = None;
-        metadata.vcs_type = Some(vcs_type);
-        metadata.subpath = Some("".to_string());
+        {
+            let mut metadata = metadata.lock().unwrap();
+            metadata.branch_url = None;
+            metadata.vcs_type = Some(vcs_type);
+            metadata.subpath = Some("".to_string());
+        }
         empty_format = if let Some(f) =
             breezyshim::controldir::FORMAT_REGISTRY.make_controldir(&vcs_type.to_string())
         {
@@ -710,14 +719,17 @@ pub fn run_worker(
         build_target.validate(ws.local_tree(), subpath, build_config)?;
     }
 
-    metadata.revision = Some(if let Some(main_branch) = ws.main_branch() {
+    let main_branch_revision = if let Some(main_branch) = ws.main_branch() {
         main_branch.last_revision()
     } else {
         breezyshim::RevisionId::null()
-    });
-    metadata.main_branch_revision = metadata.revision.clone();
-
-    metadata.codemod = Some(serde_json::Value::Null);
+    };
+    {
+        let mut metadata = metadata.lock().unwrap();
+        metadata.revision = Some(main_branch_revision.clone());
+        metadata.main_branch_revision = Some(main_branch_revision);
+        metadata.codemod = Some(serde_json::Value::Null);
+    }
 
     if ws.resume_branch().is_none() {
         // If the resume branch was discarded for whatever reason, then we
@@ -726,7 +738,10 @@ pub fn run_worker(
     }
 
     if let Some(main_branch) = ws.main_branch() {
-        metadata.add_remote("origin".to_string(), main_branch.get_user_url());
+        metadata
+            .lock()
+            .unwrap()
+            .add_remote("origin".to_string(), main_branch.get_user_url());
     }
 
     let r = build_target.make_changes(
@@ -736,7 +751,8 @@ pub fn run_worker(
         output_directory,
         resume_codemod_result,
     );
-    metadata.revision = Some(ws.local_tree().branch().last_revision());
+    let revision = ws.local_tree().branch().last_revision();
+    metadata.lock().unwrap().revision = Some(revision);
 
     let changer_result = match r {
         Ok(r) => {
@@ -789,11 +805,14 @@ pub fn run_worker(
         Err(e) => return Err(e),
     };
 
-    metadata.refreshed = Some(ws.refreshed());
-    metadata.value = changer_result.value().map(|i| i as u64);
-    metadata.codemod = Some(changer_result.context());
-    metadata.target_branch_url = changer_result.target_branch_url();
-    metadata.description = changer_result.description();
+    {
+        let mut metadata = metadata.lock().unwrap();
+        metadata.refreshed = Some(ws.refreshed());
+        metadata.value = changer_result.value().map(|i| i as u64);
+        metadata.codemod = Some(changer_result.context());
+        metadata.target_branch_url = changer_result.target_branch_url();
+        metadata.description = changer_result.description();
+    }
 
     let mut result_branches = vec![];
     for (name, base_revision, revision) in ws.changed_branches() {
@@ -860,11 +879,14 @@ pub fn run_worker(
     )
     .map_err(|e| push_error_to_worker_failure(e, vec!["result-push".to_string()]))?;
 
-    for (f, n, br, r) in result_branches.iter() {
-        metadata.add_branch(f.to_string(), n.to_string(), br.clone(), r.clone());
-    }
-    for (n, r) in changer_result.tags().iter() {
-        metadata.add_tag(n.to_string(), r.clone());
+    {
+        let mut metadata = metadata.lock().unwrap();
+        for (f, n, br, r) in result_branches.iter() {
+            metadata.add_branch(f.to_string(), n.to_string(), br.clone(), r.clone());
+        }
+        for (n, r) in changer_result.tags().iter() {
+            metadata.add_tag(n.to_string(), r.clone());
+        }
     }
 
     let should_build = if force_build {
@@ -881,7 +903,7 @@ pub fn run_worker(
         serde_json::Value::Null
     };
 
-    metadata.target = Some(TargetDetails {
+    metadata.lock().unwrap().target = Some(TargetDetails {
         name: build_target.name(),
         details: target_details,
     });
@@ -1052,17 +1074,16 @@ pub async fn process_single_item(
 
     let output_directory_ = output_directory.path().to_path_buf();
 
+    let shared_metadata = Arc::new(Mutex::new(Metadata {
+        queue_id: Some(assignment.queue_id),
+        start_time: Some(start_time),
+        branch_url: assignment.branch.url.clone(),
+        vcs_type: Some(assignment.branch.vcs_type),
+        ..Metadata::default()
+    }));
+    state.write().unwrap().metadata = Some(shared_metadata.clone());
+
     let metadata = match tokio::task::spawn_blocking(move || {
-        let mut metadata = Metadata {
-            queue_id: Some(assignment.queue_id),
-            start_time: Some(start_time),
-            branch_url: assignment_.branch.url.clone(),
-            vcs_type: Some(assignment.branch.vcs_type),
-            ..Metadata::default()
-        };
-
-        // TODO: Update metadata in appstate while working
-
         let result = run_worker(
             &assignment_.codebase,
             &assignment_.campaign,
@@ -1072,7 +1093,7 @@ pub async fn process_single_item(
             env,
             &assignment_.codemod.command,
             output_directory_.as_path(),
-            &mut metadata,
+            &shared_metadata,
             &assignment_.target_repository.url,
             &vendor,
             &assignment_.build.target,
@@ -1101,6 +1122,7 @@ pub async fn process_single_item(
             Some(assignment_.branch.default_empty),
         );
 
+        let mut metadata = shared_metadata.lock().unwrap();
         match result {
             Ok(_) => {
                 metadata.code = None;
@@ -1128,7 +1150,7 @@ pub async fn process_single_item(
         metadata.finish_time = Some(finish_time);
         log::info!("Elapsed time: {}", finish_time - start_time);
 
-        metadata
+        metadata.clone()
     })
     .await
     {
@@ -1151,6 +1173,7 @@ pub async fn process_single_item(
             }
         }
     };
+    state.write().unwrap().metadata = None;
 
     let result = client
         .upload_results(&assignment.id, &metadata, Some(output_directory.path()))
@@ -1430,7 +1453,7 @@ check:
         std::fs::create_dir(tmp_path.join("target")).unwrap();
         let output_dir = tmp_path.join("output");
         std::fs::create_dir(&output_dir).unwrap();
-        let mut metadata = Metadata::default();
+        let metadata = Mutex::new(Metadata::default());
         run_worker(
             &CodebaseName::new("mycodebase").unwrap(),
             &Campaign::new("mycampaign").unwrap(),
@@ -1443,7 +1466,7 @@ check:
             HashMap::new(),
             "sh -c 'echo foo > bar'",
             &output_dir,
-            &mut metadata,
+            &metadata,
             &Url::from_directory_path(tmp_path.join("target")).unwrap(),
             "foo",
             "generic",
@@ -1497,7 +1520,7 @@ check:
             other => unreachable!("test only parameterizes over git/bzr, got {other:?}"),
         };
         assert_eq!(
-            metadata,
+            metadata.into_inner().unwrap(),
             Metadata {
                 branch_url: Some(wt.branch().get_user_url()),
                 transient: None,
@@ -1573,7 +1596,7 @@ check:
         std::fs::write(tmp_path.join("target"), "").unwrap();
         let output_dir = tmp_path.join("output");
         std::fs::create_dir(&output_dir).unwrap();
-        let mut metadata = Metadata::default();
+        let metadata = Mutex::new(Metadata::default());
         let failure = run_worker(
             &CodebaseName::new("mycodebase").unwrap(),
             &Campaign::new("mycampaign").unwrap(),
@@ -1586,7 +1609,7 @@ check:
             HashMap::new(),
             "sh -c 'echo foo > bar'",
             &output_dir,
-            &mut metadata,
+            &metadata,
             &Url::from_directory_path(tmp_path.join("target")).unwrap(),
             "foo",
             "generic",
@@ -1606,6 +1629,7 @@ check:
         .unwrap_err();
         assert_eq!(failure.code, "unexpected-error");
         assert_eq!(failure.stage, vec!["result-push".to_string()]);
+        let metadata = metadata.into_inner().unwrap();
         assert_eq!(metadata.branches, vec![]);
         assert_eq!(metadata.tags, vec![]);
         std::mem::drop(env);
