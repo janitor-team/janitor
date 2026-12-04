@@ -2610,6 +2610,11 @@ async fn peek_returns_503_when_queue_empty() {
 /// run-lookup gate and into the multipart-parsing branch we want to
 /// exercise. Returns the run_id.
 async fn seed_active_run_for_finish(state: &Arc<AppState>, log_id: &str) {
+    seed_active_run_on_branch(state, log_id, None).await;
+}
+
+/// Store an active run like `seed_active_run_for_finish`, on `branch_url`.
+async fn seed_active_run_on_branch(state: &Arc<AppState>, log_id: &str, branch_url: Option<&str>) {
     let run = ActiveRun {
         worker_name: "finish-worker".to_string(),
         worker_link: None,
@@ -2623,7 +2628,10 @@ async fn seed_active_run_for_finish(state: &Arc<AppState>, log_id: &str) {
         command: "true".to_string(),
         codebase: janitor_types::CodebaseName::new("finish-neg-cb").unwrap(),
         backchannel: Backchannel::None {},
-        vcs_info: VcsInfo::default(),
+        vcs_info: VcsInfo {
+            branch_url: branch_url.map(str::to_string),
+            ..VcsInfo::default()
+        },
         instigated_context: None,
         resume_from: None,
     };
@@ -2679,8 +2687,13 @@ async fn finish_multipart_without_metadata_returns_400() {
         .await;
 }
 
-/// Finish a run with `worker_result` and return the finish response's `target`.
-async fn finish_result_target(run_id: &str, worker_result: &str) -> Option<Value> {
+/// Finish a seeded run on `branch_url` with `worker_result`, and
+/// return the app state and the finish response body.
+async fn finish_seeded_run(
+    run_id: &str,
+    branch_url: Option<&str>,
+    worker_result: &str,
+) -> Option<(Arc<AppState>, Value)> {
     let (app, state) = setup_with_campaign().await?;
     let pool = state.database.pool().clone();
     insert_codebase(&pool, "finish-neg-cb").await;
@@ -2689,7 +2702,7 @@ async fn finish_result_target(run_id: &str, worker_result: &str) -> Option<Value
         .create_worker("finish-worker", "pw", None)
         .await
         .expect("create worker");
-    seed_active_run_for_finish(&state, run_id).await;
+    seed_active_run_on_branch(&state, run_id, branch_url).await;
 
     let boundary = "target-boundary";
     let body = format!(
@@ -2711,7 +2724,99 @@ async fn finish_result_target(run_id: &str, worker_result: &str) -> Option<Value
     let response = app.oneshot(req).await.unwrap();
 
     assert_eq!(response.status(), StatusCode::CREATED);
-    Some(get_body(response).await["result"]["target"].clone())
+    let body = get_body(response).await;
+    Some((state, body))
+}
+
+/// Finish a run with `worker_result` and return the finish response's `target`.
+async fn finish_result_target(run_id: &str, worker_result: &str) -> Option<Value> {
+    let (_, body) = finish_seeded_run(run_id, None, worker_result).await?;
+    Some(body["result"]["target"].clone())
+}
+
+/// `POST /active-runs/{id}/finish` stores the branch URL the worker
+/// reports, and NULL when the worker reports none, also for a run on a
+/// branch.
+#[tokio::test]
+async fn finish_stores_branch_url() {
+    let reported =
+        r#"{"code":"success","description":"ok","branch_url":"https://example.invalid/reported"}"#;
+    let without = r#"{"code":"worker-failure","description":"failed"}"#;
+    for (run_id, run_branch_url, worker_result, expected) in [
+        (
+            "run-reports-url",
+            Some("https://example.invalid/cb"),
+            reported,
+            Some("https://example.invalid/reported".to_string()),
+        ),
+        (
+            "run-on-branch-reports-none",
+            Some("https://example.invalid/cb"),
+            without,
+            None,
+        ),
+        ("run-without-url", None, without, None),
+    ] {
+        let Some((state, _)) = finish_seeded_run(run_id, run_branch_url, worker_result).await
+        else {
+            eprintln!("skipping: no test resources");
+            return;
+        };
+        let branch_url: Option<String> =
+            sqlx::query_scalar("SELECT branch_url FROM run WHERE id = $1")
+                .bind(run_id)
+                .fetch_one(state.database.pool())
+                .await
+                .expect("run row must exist after finish");
+        assert_eq!(branch_url, expected, "{run_id}");
+    }
+}
+
+/// `POST /active-runs` records a queued codebase without a branch URL
+/// as a `not-in-vcs` run without a branch URL, and assigns nothing.
+#[tokio::test]
+async fn assign_records_codebase_without_branch_url_as_not_in_vcs() {
+    let Some((app, state)) = setup_with_campaign().await else {
+        eprintln!("skipping: no test resources");
+        return;
+    };
+    let pool = state.database.pool().clone();
+    sqlx::query("INSERT INTO codebase (name) VALUES ('no-vcs-cb')")
+        .execute(&pool)
+        .await
+        .expect("codebase insert");
+    state
+        .auth_service
+        .create_worker("no-vcs-worker", "pw", None)
+        .await
+        .expect("create worker");
+
+    let candidate_body = json!([{ "codebase": "no-vcs-cb", "campaign": "test-campaign" }]);
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/candidates")
+        .header("content-type", "application/json")
+        .body(Body::from(candidate_body.to_string()))
+        .unwrap();
+    let response = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/active-runs")
+        .header("content-type", "application/json")
+        .body(Body::from(json!({"worker": "no-vcs-worker"}).to_string()))
+        .unwrap();
+    let response = app.oneshot(req).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    let branch_urls: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT branch_url FROM run WHERE codebase = 'no-vcs-cb' AND result_code = 'not-in-vcs'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(branch_urls, vec![None]);
 }
 
 /// The archive reads the target from the published result to regenerate its repository.

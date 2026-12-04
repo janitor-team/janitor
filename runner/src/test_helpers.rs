@@ -235,7 +235,9 @@ mod tests {
 
             let mut result = JanitorResult {
                 log_id: janitor_types::RunId::new(log_id).unwrap(),
-                branch_url: "https://example.invalid/finish-run-codebase".to_string(),
+                branch_url: Some(
+                    url::Url::parse("https://example.invalid/finish-run-codebase").unwrap(),
+                ),
                 subpath: Some("".to_string()),
                 code: "success".to_string(),
                 transient: None,
