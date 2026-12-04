@@ -2582,6 +2582,180 @@ mod tests {
             let result = run_script("printf 'one\\ntwo' >&2; exit 2").await;
             assert_eq!(result.unwrap_err().to_string(), "Worker error: one\ntwo");
         }
+
+        // A forge proposal that answers from canned values over one connection
+        // which, like breezy's forges, fails when two calls overlap. A call
+        // named in `fails` raises instead.
+        const FAKE_PROPOSAL: &std::ffi::CStr = c"
+import threading
+import time
+
+
+class Proposal:
+    def __init__(self, url, target_branch_url, fails=()):
+        self.url = url
+        self.target_branch_url = target_branch_url
+        self.fails = fails
+        self.connection = threading.Lock()
+
+    def request(self, name, value):
+        if not self.connection.acquire(blocking=False):
+            raise ConnectionError('connection busy')
+        try:
+            time.sleep(0.1)
+            if name in self.fails:
+                raise ValueError(name + ' failed')
+            return value
+        finally:
+            self.connection.release()
+
+    def get_source_revision(self):
+        return self.request('get_source_revision', b'source-rev')
+
+    def get_source_branch_url(self):
+        return self.request('get_source_branch_url', self.url + '/source')
+
+    def can_be_merged(self):
+        return self.request('can_be_merged', True)
+
+    def get_target_branch_url(self):
+        return self.request('get_target_branch_url', self.target_branch_url)
+";
+
+        fn fake_proposal(
+            url: &str,
+            target_branch_url: Option<&str>,
+            fails: &[&str],
+        ) -> breezyshim::forge::MergeProposal {
+            use pyo3::prelude::*;
+            let mp = Python::attach(|py| -> PyResult<Py<PyAny>> {
+                let module = PyModule::from_code(py, FAKE_PROPOSAL, c"proposal.py", c"proposal")?;
+                let fails = pyo3::types::PyTuple::new(py, fails)?;
+                Ok(module
+                    .getattr("Proposal")?
+                    .call1((url, target_branch_url, fails))?
+                    .unbind())
+            })
+            .unwrap();
+            breezyshim::forge::MergeProposal::from(mp)
+        }
+
+        #[derive(Debug, PartialEq, sqlx::FromRow)]
+        struct StoredProposal {
+            url: String,
+            status: janitor_types::publish::MergeProposalStatus,
+            revision: Option<String>,
+            target_branch_url: Option<String>,
+            can_be_merged: Option<bool>,
+            codebase: Option<String>,
+        }
+
+        janitor::test_with_database! {
+            schema = Core;
+            async fn test_check_existing_mp_records_forge_state(test_db: TestDatabase) {
+                let pool = test_db.pool.clone();
+                sqlx::query(
+                    "INSERT INTO codebase (name, branch_url, url, vcs_type)
+                     VALUES ('foo', 'https://forge.example/foo', 'https://forge.example/foo', 'git')",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+
+                let config = janitor::config::Config::default();
+                let publish_worker = PublishWorker::new(
+                    None,
+                    None,
+                    url::Url::parse("http://differ.invalid").unwrap(),
+                    None,
+                    None,
+                );
+                let vcs_managers: HashMap<VcsType, Box<dyn VcsManager>> = HashMap::new();
+                let bucket_rate_limiter: Mutex<Box<dyn crate::rate_limiter::RateLimiter>> =
+                    Mutex::new(Box::new(crate::rate_limiter::NonRateLimiter));
+                let client = http_client().unwrap();
+
+                let proposals = [
+                    (
+                        fake_proposal("https://forge.example/mp/1", Some("https://forge.example/foo"), &[]),
+                        breezyshim::forge::MergeProposalStatus::Open,
+                    ),
+                    (
+                        fake_proposal(
+                            "https://forge.example/mp/2",
+                            Some("https://forge.example/foo"),
+                            &["can_be_merged"],
+                        ),
+                        breezyshim::forge::MergeProposalStatus::Open,
+                    ),
+                    (
+                        fake_proposal("https://forge.example/mp/3", Some("https://forge.example/bar"), &[]),
+                        breezyshim::forge::MergeProposalStatus::Closed,
+                    ),
+                    (
+                        fake_proposal("https://forge.example/mp/4", None, &[]),
+                        breezyshim::forge::MergeProposalStatus::Open,
+                    ),
+                ];
+                for (mp, status) in &proposals {
+                    let modified = check_existing_mp(
+                        &pool,
+                        None,
+                        &config,
+                        &publish_worker,
+                        mp,
+                        *status,
+                        &vcs_managers,
+                        &bucket_rate_limiter,
+                        true,
+                        None,
+                        None,
+                        &client,
+                    )
+                    .await
+                    .unwrap();
+                    assert!(!modified);
+                }
+
+                let stored: Vec<StoredProposal> = sqlx::query_as(
+                    "SELECT url, status, revision, target_branch_url, can_be_merged, codebase
+                     FROM merge_proposal ORDER BY url",
+                )
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+                // mp/4 has no target branch, so nothing is stored for it.
+                assert_eq!(
+                    stored,
+                    vec![
+                        StoredProposal {
+                            url: "https://forge.example/mp/1".to_string(),
+                            status: janitor_types::publish::MergeProposalStatus::Open,
+                            revision: Some("source-rev".to_string()),
+                            target_branch_url: Some("https://forge.example/foo".to_string()),
+                            can_be_merged: Some(true),
+                            codebase: Some("foo".to_string()),
+                        },
+                        StoredProposal {
+                            url: "https://forge.example/mp/2".to_string(),
+                            status: janitor_types::publish::MergeProposalStatus::Open,
+                            revision: Some("source-rev".to_string()),
+                            target_branch_url: Some("https://forge.example/foo".to_string()),
+                            can_be_merged: None,
+                            codebase: Some("foo".to_string()),
+                        },
+                        StoredProposal {
+                            url: "https://forge.example/mp/3".to_string(),
+                            status: janitor_types::publish::MergeProposalStatus::Closed,
+                            revision: Some("source-rev".to_string()),
+                            target_branch_url: Some("https://forge.example/bar".to_string()),
+                            can_be_merged: Some(true),
+                            codebase: None,
+                        },
+                    ]
+                );
+            }
+        }
     }
 }
 
@@ -3365,6 +3539,31 @@ pub async fn publish_and_store(
     }
 }
 
+/// Source revision, source branch URL, can_be_merged and target branch URL.
+type MpForgeInfo = (
+    Result<Option<RevisionId>, BrzError>,
+    Result<Option<url::Url>, BrzError>,
+    Result<bool, BrzError>,
+    Result<Option<url::Url>, BrzError>,
+);
+
+/// Ask the forge about `mp` one call at a time: the calls share one HTTP connection.
+async fn get_mp_forge_info(
+    mp: &breezyshim::forge::MergeProposal,
+) -> Result<MpForgeInfo, CheckMpError> {
+    let mp = mp.clone();
+    tokio::task::spawn_blocking(move || {
+        (
+            mp.get_source_revision(),
+            mp.get_source_branch_url(),
+            mp.can_be_merged(),
+            mp.get_target_branch_url(),
+        )
+    })
+    .await
+    .map_err(|_| CheckMpError::Brz("forge call task join error".to_string()))
+}
+
 /// Verify a previously-published merge proposal is still in good shape,
 /// updating our local state and republishing if a newer run has arrived.
 ///
@@ -3456,54 +3655,27 @@ async fn check_existing_mp(
     }
 
     // Forge calls: source revision, source branch URL, can_be_merged,
-    // target branch URL. Each runs on a blocking thread because
-    // breezyshim is synchronous. tokio::join! kicks all four off
-    // concurrently; the GIL still serialises the Python work, but each
-    // call releases it during the underlying network I/O.
+    // target branch URL. See get_mp_forge_info.
     //
     // Log-and-continue on failure: bailing out of the whole MP would
     // mean last_scanned never gets updated and the next scan retries
     // the same broken MP forever.
-    let (revision_res, source_branch_url_res, can_be_merged_res, target_branch_url_res) = tokio::join!(
-        tokio::task::spawn_blocking({
-            let mp = mp.clone();
-            move || mp.get_source_revision()
-        }),
-        tokio::task::spawn_blocking({
-            let mp = mp.clone();
-            move || mp.get_source_branch_url()
-        }),
-        tokio::task::spawn_blocking({
-            let mp = mp.clone();
-            move || mp.can_be_merged()
-        }),
-        tokio::task::spawn_blocking({
-            let mp = mp.clone();
-            move || mp.get_target_branch_url()
-        }),
-    );
+    let (revision_res, source_branch_url_res, can_be_merged_res, target_branch_url_res) =
+        get_mp_forge_info(mp).await?;
 
-    let mut revision: Option<RevisionId> = revision_res
-        .map_err(|_| CheckMpError::Brz("get_source_revision task join error".to_string()))?
-        .unwrap_or_else(|e| {
-            log::debug!("Failed to get source revision for {}: {}", mp_url, e);
-            None
-        });
-    let source_branch_url = source_branch_url_res
-        .map_err(|_| CheckMpError::Brz("get_source_branch_url task join error".to_string()))?
-        .unwrap_or_else(|e| {
-            log::debug!("Failed to get source branch URL for {}: {}", mp_url, e);
-            None
-        });
-    let can_be_merged = can_be_merged_res
-        .map_err(|_| CheckMpError::Brz("can_be_merged task join error".to_string()))?
-        .ok();
-    let target_branch_url = target_branch_url_res
-        .map_err(|_| CheckMpError::Brz("get_target_branch_url task join error".to_string()))?
-        .unwrap_or_else(|e| {
-            log::debug!("Failed to get target branch URL for {}: {}", mp_url, e);
-            None
-        });
+    let mut revision: Option<RevisionId> = revision_res.unwrap_or_else(|e| {
+        log::debug!("Failed to get source revision for {}: {}", mp_url, e);
+        None
+    });
+    let source_branch_url = source_branch_url_res.unwrap_or_else(|e| {
+        log::debug!("Failed to get source branch URL for {}: {}", mp_url, e);
+        None
+    });
+    let can_be_merged = can_be_merged_res.ok();
+    let target_branch_url = target_branch_url_res.unwrap_or_else(|e| {
+        log::debug!("Failed to get target branch URL for {}: {}", mp_url, e);
+        None
+    });
 
     // Resolve the source branch name. Python prefers the
     // opened branch's `.name` (set in the silver_platter fallback
