@@ -1,0 +1,90 @@
+# Managed by Ansible (roles/janitor_config). Paths are inside the containers.
+logs_location: "/mnt/janitor/data/logs"
+artifact_location: "/mnt/janitor/data/artifacts"
+database_location: "postgresql://janitor:{{ janitor_db_password }}@{{ janitor_loopback }}:5432/janitor"
+redis_location: "redis://{{ janitor_loopback }}:6379"
+{% if janitor_conf_for_runner | default(false) %}
+# The runner hands these to the workers: janitor_runner_vcs_location.
+git_location: "{{ janitor_runner_vcs_location }}git/"
+bzr_location: "{{ janitor_runner_vcs_location }}bzr/"
+{% else %}
+git_location: "http://{{ janitor_loopback }}:9923/"
+bzr_location: "http://{{ janitor_loopback }}:9929/"
+{% endif %}
+committer: "Janitor Bot <noreply@{{ janitor_domain }}>"
+origin: "{{ janitor_github_org }}"
+
+distribution {
+  name: "{{ janitor_distribution }}"
+  archive_mirror_uri: "{{ janitor_archive_mirror }}"
+  component: "main"
+  lintian_profile: "{{ janitor_lintian_profile }}"
+{% for tag in janitor_lintian_suppress_tags %}
+  lintian_suppress_tag: "{{ tag }}"
+{% endfor %}
+  build_command: "{{ janitor_sbuild_build_command }}"
+  vendor: "{{ janitor_vendor }}"
+}
+
+campaign {
+  name: "lintian-fixes"
+  command: "{{ janitor_lintian_fixes_command }}"
+  branch_name: "lintian-fixes"
+  debian_build {
+    build_distribution: "{{ janitor_lintian_fixes_build_distribution }}"
+    build_suffix: "jan+lint"
+    base_distribution: "{{ janitor_distribution }}"
+    build_command: "{{ janitor_sbuild_build_command }}"
+  }
+}
+
+# The runner queues a "control" run (the unchanged branch) after each successful run.
+campaign {
+  name: "control"
+  command: "true"
+  branch_name: "master"
+  force_build: true
+  debian_build {
+    build_distribution: "unchanged"
+    build_suffix: "jan+unchanged"
+    base_distribution: "{{ janitor_distribution }}"
+  }
+}
+{% if enable_generic_campaign | bool %}
+
+campaign {
+  name: "generic"
+  command: "true"
+  branch_name: "generic"
+  force_build: true
+  generic_build {
+  }
+}
+{% endif %}
+
+apt_repository {
+  name: "lintian-fixes"
+  description: "Builds of lintian fixes"
+  base: "{{ janitor_distribution }}"
+  select {
+    campaign: "lintian-fixes"
+  }
+}
+{% if oauth_client_id | default('') | string | length > 0 %}
+
+oauth2_provider {
+  client_id: "{{ oauth_client_id }}"
+  client_secret: "{{ oauth_client_secret }}"
+  base_url: "{{ oauth_base_url }}"
+{% if oauth_qa_reviewer_group is defined %}
+  qa_reviewer_group: "{{ oauth_qa_reviewer_group }}"
+{% endif %}
+{% if oauth_admin_group is defined %}
+  admin_group: "{{ oauth_admin_group }}"
+{% endif %}
+}
+{% endif %}
+{% if janitor_config_extra | length > 0 %}
+
+{{ janitor_config_extra }}
+{% endif %}
