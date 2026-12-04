@@ -3,5 +3,6 @@
 
 pub mod content_negotiation;
 pub mod metrics;
+pub mod process;
 #[cfg(feature = "testing")]
 pub mod testing;

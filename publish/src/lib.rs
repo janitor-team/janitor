@@ -700,6 +700,15 @@ impl std::fmt::Display for WorkerInvalidResponse {
 
 impl std::error::Error for WorkerInvalidResponse {}
 
+/// How a `janitor-publish-one` whose future was dropped is stopped.
+const PUBLISH_ONE_TERMINATION: janitor_service::process::Termination =
+    janitor_service::process::Termination {
+        name: "janitor-publish-one",
+        process_group: false,
+        term_timeout: std::time::Duration::from_secs(5),
+        kill_timeout: std::time::Duration::from_secs(10),
+    };
+
 /// Run a worker process with the given arguments and request.
 ///
 /// # Arguments
@@ -713,12 +722,14 @@ async fn run_worker_process(
     args: Vec<String>,
     request: PublishOneRequest,
 ) -> Result<Result<PublishOneResult, PublishOneError>, WorkerInvalidResponse> {
-    let mut p = tokio::process::Command::new(&args[0])
+    let child = tokio::process::Command::new(&args[0])
         .args(&args[1..])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()?;
+    let mut child = janitor_service::process::StopOnDrop::new(child, PUBLISH_ONE_TERMINATION);
+    let p = child.child();
 
     use tokio::io::AsyncWriteExt;
     if let Some(stdin) = p.stdin.as_mut() {
@@ -2542,6 +2553,32 @@ mod tests {
             )
             .await
             .expect("run_worker_process still waits for the child after 5 s")
+        }
+
+        #[tokio::test]
+        async fn run_worker_process_sends_sigterm_when_dropped() {
+            let dir = tempfile::tempdir().unwrap();
+            let term = dir.path().join("term");
+            let script = format!(
+                "trap 'echo term > {}; exit 0' TERM; while :; do sleep 0.05; done",
+                term.display()
+            );
+            let args = vec!["sh".to_string(), "-c".to_string(), script];
+            tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                run_worker_process(args, worker_request()),
+            )
+            .await
+            .expect_err("the child exited by itself");
+            // SIGTERM, not the SIGKILL that follows `term_timeout` later.
+            let deadline = std::time::Instant::now() + PUBLISH_ONE_TERMINATION.term_timeout / 2;
+            while !term.exists() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the child never got SIGTERM"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
         }
 
         /// The child's answer, around its branch name.

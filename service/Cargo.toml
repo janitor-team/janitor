@@ -9,18 +9,20 @@ repository = "https://github.com/jelmer/janitor.git"
 homepage = "https://github.com/jelmer/janitor"
 
 [features]
-testing = ["dep:metrics-util", "dep:tokio"]
+testing = ["dep:metrics-util"]
 
 [dependencies]
 axum = { workspace = true }
+log = { workspace = true }
 metrics = { workspace = true }
 metrics-exporter-prometheus = { workspace = true }
 metrics-process = { workspace = true }
 metrics-util = { workspace = true, optional = true }
+nix = { workspace = true, features = ["signal"] }
 reqwest = { workspace = true }
-tokio = { workspace = true, features = ["rt"], optional = true }
+tokio = { workspace = true, features = ["process", "rt", "time"] }
 url = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["io-util", "macros", "rt"] }
 tower = { workspace = true, features = ["util"] }
