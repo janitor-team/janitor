@@ -9,6 +9,17 @@ use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::path::Path;
 
+const ASSIGNMENT_FAILED_COUNT: &str = "assignment_failed_count_total";
+const UPLOAD_RESULT_RETRIES: &str = "upload_result_retries_total";
+
+/// Describe the client's counters and start them at zero.
+pub fn register_metrics() {
+    metrics::describe_counter!(ASSIGNMENT_FAILED_COUNT, "Failed to obtain assignment");
+    metrics::describe_counter!(UPLOAD_RESULT_RETRIES, "Number of result upload retries.");
+    metrics::counter!(ASSIGNMENT_FAILED_COUNT).increment(0);
+    metrics::counter!(UPLOAD_RESULT_RETRIES).increment(0);
+}
+
 #[derive(Debug)]
 pub enum AssignmentError {
     Failure(String),
@@ -94,7 +105,7 @@ pub async fn get_assignment_raw(
         builder = builder.json(request);
         builder.send().await
     }
-    let assignment = backoff::future::retry(ExponentialBackoff::default(), || async {
+    let op = || async {
         let session = session.clone();
         let assign_url = assign_url.clone();
         match send_assignment_request(session, assign_url, credentials, &request).await {
@@ -142,6 +153,9 @@ pub async fn get_assignment_raw(
                 e.to_string(),
             ))),
         }
+    };
+    let assignment = backoff::future::retry_notify(ExponentialBackoff::default(), op, |_, _| {
+        metrics::counter!(ASSIGNMENT_FAILED_COUNT).increment(1)
     })
     .await?;
     log::debug!("Got assignment: {:?}", assignment);
@@ -478,7 +492,7 @@ where
     F: Fn(reqwest::Request) -> Fut,
     Fut: std::future::Future<Output = Result<Response, ReqwestError>>,
 {
-    backoff::future::retry(ExponentialBackoff::default(), || async {
+    backoff::future::retry_notify(ExponentialBackoff::default(), || async {
         let finish_url = base_url
             .join(&format!("active-runs/{}/finish", run_id))
             .map_err(|e| UploadFailure(format!("Error building finish URL: {}", e)))?;
@@ -570,7 +584,7 @@ where
                 }
             }
         }
-    }).await
+    }, |_, _| metrics::counter!(UPLOAD_RESULT_RETRIES).increment(1)).await
 }
 
 pub async fn abort_run(client: &Client, run_id: &RunId, metadata: &Metadata, description: &str) {
@@ -597,6 +611,7 @@ mod tests {
         routing::post,
         Json, Router,
     };
+    use janitor_service::testing::{capture, capture_local, Snapshot, Value};
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,
@@ -764,6 +779,9 @@ mod tests {
         status: AxumStatus,
         body: serde_json::Value,
         hits: Arc<AtomicUsize>,
+        /// Answer this many requests with a 502 before answering with
+        /// `status` and `body`.
+        fail_first: usize,
     }
 
     async fn mock_finish(
@@ -771,7 +789,12 @@ mod tests {
         State(state): State<MockState>,
         _body: axum::body::Bytes,
     ) -> impl IntoResponse {
-        state.hits.fetch_add(1, Ordering::SeqCst);
+        if state.hits.fetch_add(1, Ordering::SeqCst) < state.fail_first {
+            return (
+                AxumStatus::BAD_GATEWAY,
+                Json(serde_json::json!({"reason": "unavailable"})),
+            );
+        }
         (state.status, Json(state.body.clone()))
     }
 
@@ -823,6 +846,7 @@ mod tests {
                 "result": {"code": "success"},
             }),
             hits: hits.clone(),
+            fail_first: 0,
         };
         let result = upload_to_mock(state, "run-1")
             .await
@@ -848,6 +872,7 @@ mod tests {
             status: AxumStatus::CONFLICT,
             body: serde_json::json!({"reason": "already-processed"}),
             hits: hits.clone(),
+            fail_first: 0,
         };
         let err = tokio::time::timeout(
             std::time::Duration::from_secs(5),
@@ -876,6 +901,7 @@ mod tests {
             status: AxumStatus::NOT_FOUND,
             body: serde_json::json!({"reason": "unknown-run"}),
             hits: hits.clone(),
+            fail_first: 0,
         };
         let err = tokio::time::timeout(
             std::time::Duration::from_secs(5),
@@ -887,6 +913,129 @@ mod tests {
 
         assert_eq!(err.to_string(), "unknown-run");
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn register_metrics_starts_the_counters_at_zero() {
+        let snapshot = capture(register_metrics);
+        assert_eq!(
+            snapshot,
+            Snapshot::from([
+                (ASSIGNMENT_FAILED_COUNT.to_string(), Value::Counter(0)),
+                (UPLOAD_RESULT_RETRIES.to_string(), Value::Counter(0)),
+            ])
+        );
+    }
+
+    /// Each retry of the upload counts, a 4xx is not retried and does not.
+    #[tokio::test]
+    async fn upload_results_counts_retries() {
+        let finish_body = serde_json::json!({
+            "id": "run-1",
+            "filenames": [],
+            "logs": [],
+            "artifacts": [],
+            "result": {"code": "success"},
+        });
+        let hits = Arc::new(AtomicUsize::new(0));
+        let state = MockState {
+            status: AxumStatus::OK,
+            body: finish_body.clone(),
+            hits: hits.clone(),
+            fail_first: 2,
+        };
+        let (result, snapshot) = capture_local(upload_to_mock(state, "run-1")).await;
+        assert_eq!(result.unwrap().id, RunId::new("run-1").unwrap());
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
+        assert_eq!(
+            snapshot,
+            Snapshot::from([(UPLOAD_RESULT_RETRIES.to_string(), Value::Counter(2))])
+        );
+
+        let state = MockState {
+            status: AxumStatus::CONFLICT,
+            body: serde_json::json!({"reason": "already-processed"}),
+            hits: Arc::new(AtomicUsize::new(0)),
+            fail_first: 0,
+        };
+        let (result, snapshot) = capture_local(upload_to_mock(state, "run-2")).await;
+        assert!(result.is_err());
+        assert_eq!(snapshot, Snapshot::new());
+    }
+
+    /// Ask a runner that gives `responses` in turn, the last one for
+    /// every request after that, for an assignment.
+    async fn get_assignment_from(
+        responses: Vec<(AxumStatus, serde_json::Value)>,
+    ) -> (Result<serde_json::Value, AssignmentError>, usize, Snapshot) {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counted = hits.clone();
+        let app = Router::new().route(
+            "/active-runs",
+            post(move || {
+                let n = counted.fetch_add(1, Ordering::SeqCst);
+                let (status, body) = responses[n.min(responses.len() - 1)].clone();
+                async move { (status, Json(body)) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url: Url = format!("http://{}/", listener.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let (result, snapshot) = capture_local(get_assignment_raw(
+            &reqwest::Client::new(),
+            &Credentials::None,
+            None,
+            &base_url,
+            "node-a",
+            None,
+            None,
+            None,
+        ))
+        .await;
+        (result, hits.load(Ordering::SeqCst), snapshot)
+    }
+
+    /// Each retried assignment request counts as failed. An empty queue
+    /// and a refused request are not retried and do not count.
+    #[tokio::test]
+    async fn get_assignment_counts_failed_requests() {
+        let assignment = serde_json::json!({"id": "run-1"});
+        let (result, hits, snapshot) = get_assignment_from(vec![
+            (
+                AxumStatus::SERVICE_UNAVAILABLE,
+                serde_json::json!({"reason": "busy"}),
+            ),
+            (AxumStatus::INTERNAL_SERVER_ERROR, serde_json::json!({})),
+            (AxumStatus::CREATED, assignment.clone()),
+        ])
+        .await;
+        assert_eq!(result.unwrap(), assignment);
+        assert_eq!(hits, 3);
+        assert_eq!(
+            snapshot,
+            Snapshot::from([(ASSIGNMENT_FAILED_COUNT.to_string(), Value::Counter(2))])
+        );
+
+        let (result, hits, snapshot) = get_assignment_from(vec![(
+            AxumStatus::SERVICE_UNAVAILABLE,
+            serde_json::json!({"reason": "queue empty"}),
+        )])
+        .await;
+        assert!(matches!(result, Err(AssignmentError::EmptyQueue)));
+        assert_eq!(hits, 1);
+        assert_eq!(snapshot, Snapshot::new());
+
+        let (result, hits, snapshot) = get_assignment_from(vec![(
+            AxumStatus::UNAUTHORIZED,
+            serde_json::json!({"reason": "bad credentials"}),
+        )])
+        .await;
+        assert!(matches!(result, Err(AssignmentError::Failure(_))));
+        assert_eq!(hits, 1);
+        assert_eq!(snapshot, Snapshot::new());
     }
 
     #[tokio::test]
