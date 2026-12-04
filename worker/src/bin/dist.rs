@@ -7,6 +7,12 @@ use ognibuild::logs::{DirectoryLogManager, LogManager, LogMode, NoLogManager};
 use ognibuild::session::Session;
 use std::path::PathBuf;
 
+/// Resolve a path argument against the current directory. A plain session
+/// runs commands in `/`, so a relative path would point there.
+fn absolute_path(path: &str) -> std::io::Result<PathBuf> {
+    std::path::absolute(path)
+}
+
 #[derive(Parser)]
 struct Args {
     #[clap(short, long)]
@@ -26,7 +32,7 @@ struct Args {
     /// Path to packaging tree
     packaging: Option<PathBuf>,
 
-    #[clap(short, long, default_value = ".")]
+    #[clap(short, long, default_value = ".", value_parser = absolute_path)]
     /// Path to tree to create dist tarball for
     directory: PathBuf,
 
@@ -201,11 +207,13 @@ fn main() -> Result<(), i32> {
         (None, None)
     };
 
-    let target_dir = args
-        .directory
-        .join(&args.target_dir)
-        .canonicalize()
-        .unwrap();
+    let target_dir = args.directory.join(&args.target_dir);
+    let target_dir = target_dir.canonicalize().unwrap_or_else(|e| {
+        report_failure(
+            "io-error",
+            &format!("Unable to open {}: {}", target_dir.display(), e),
+        )
+    });
 
     let mut log_manager: Box<dyn LogManager> = if let Some(log_directory) = args.log_directory {
         Box::new(DirectoryLogManager::new(
