@@ -43,7 +43,7 @@
                 </tr>
             </thead>
             <tbody valign="top">
-                {% for id, timestamp, branch_name, mode, merge_proposal_url, result_code, description, vcs_browser, codebase in history %}
+                {% for id, timestamp, branch_name, mode, merge_proposal_url, result_code, description, target_branch_web_url, codebase in history %}
                     <tr class="row-even">
                         <td>
                             <a href="{{ id }}">{{ format_timestamp(timestamp) }}</a>
@@ -68,7 +68,7 @@
                                 {% endif %}
                             {% endif %}
                             {% if mode == 'push' and result_code == 'success' %}
-                                {% if vcs_browser %}- <a href="{{ vcs_browser }}">Branch</a>{% endif %}
+                                {% if target_branch_web_url %}- <a href="{{ target_branch_web_url }}">Branch</a>{% endif %}
                             {% endif %}
                         </td>
                     </tr>

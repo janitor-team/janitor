@@ -1217,6 +1217,8 @@ pub struct PublishDetails {
     /// browsable VCS URL without a second query.
     codebase_web_url: Option<String>,
     target_branch_url: Option<String>,
+    /// Browsable URL of the branch that was pushed to or proposed against.
+    target_branch_web_url: Option<String>,
     branch_name: Option<String>,
     main_branch_revision: Option<String>,
     revision: Option<String>,
@@ -1233,9 +1235,10 @@ pub struct PublishListEntry {
     timestamp: Option<chrono::DateTime<chrono::Utc>>,
     codebase: Option<CodebaseName>,
     /// `codebase.web_url` for the codebase the publish was attempted
-    /// against; used by the cupboard history view to link to a
-    /// browsable VCS URL.
+    /// against.
     codebase_web_url: Option<String>,
+    /// Browsable URL of the branch that was pushed to or proposed against.
+    target_branch_web_url: Option<String>,
     branch_name: Option<String>,
     mode: String,
     merge_proposal_url: Option<String>,
@@ -1287,6 +1290,7 @@ async fn list_publishes(
             (publish.timestamp AT TIME ZONE 'UTC') AS timestamp, \
             publish.codebase AS codebase, \
             codebase.web_url AS codebase_web_url, \
+            publish.target_branch_web_url AS target_branch_web_url, \
             publish.branch_name AS branch_name, \
             publish.mode::text AS mode, \
             publish.merge_proposal_url AS merge_proposal_url, \
@@ -1364,6 +1368,7 @@ SELECT
   mode::text AS mode,
   merge_proposal_url,
   target_branch_url,
+  target_branch_web_url,
   result_code,
   description
 FROM publish
@@ -1417,8 +1422,8 @@ struct PublishQuery {
 /// `POST /{campaign}/{codebase}/publish`: operator-initiated publish of
 /// the latest effective run. Loads the last effective run, resolves a
 /// mode per role from either the `mode` form field or the configured
-/// publish policy, and spawns one `publish_and_store` call per role in
-/// the background.
+/// publish policy, and spawns, in the background, one `publish_and_store`
+/// call per role whose mode is not skip or build-only.
 ///
 /// Returns 400 if there's no effective run, 200 + `{run_id, code,
 /// description}` if nothing ends up being published, or 202 +
@@ -1510,8 +1515,7 @@ async fn publish(
     // to every role, or the per-role policy mode with MODE_SKIP as
     // the fallback. The form mode is already typed; policy modes come
     // out of the database as strings. None means skip/build-only (or
-    // an unparsable policy entry): the role gets a publish_id but no
-    // work.
+    // an unparsable policy entry).
     let branches: Vec<(String, Option<crate::Mode>)> = if let Some(m) = form.mode {
         let mode: crate::Mode = m.into();
         roles.into_iter().map(|r| (r, Some(mode))).collect()
@@ -1538,16 +1542,14 @@ async fn publish(
     };
 
     // Spawn one publish_and_store per active (role, mode) pair.
-    // Skip/build-only roles get recorded in publish_ids without
-    // queuing any work.
     let mut publish_ids: BTreeMap<String, PublishId> = BTreeMap::new();
     for (role, mode) in branches {
-        let publish_id = crate::new_publish_id();
-        publish_ids.insert(role.clone(), publish_id.clone());
-
         let Some(mode) = mode else { continue };
 
         log::info!(".. publishing for role {}: {}", role, mode);
+
+        let publish_id = crate::new_publish_id();
+        publish_ids.insert(role.clone(), publish_id.clone());
 
         let state = state.clone();
         let run = run.clone();

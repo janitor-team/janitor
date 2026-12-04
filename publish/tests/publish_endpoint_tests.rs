@@ -12,9 +12,12 @@ use janitor_publish::web::{
     BlockerSuccessDetails, ReviewSummary,
 };
 use janitor_publish::{AppState, PublishWorker};
-use janitor_types::api::publish::{ErrorResponse, NotFoundResponse, SuccessWithUrlResponse};
+use janitor_types::api::publish::{
+    ErrorResponse, NotFoundResponse, PublishNothingResponse, PublishStartedResponse,
+    SuccessWithUrlResponse,
+};
 use janitor_types::publish::MergeProposalStatus;
-use janitor_types::{Campaign, ChangeSetId, CodebaseName};
+use janitor_types::{Campaign, ChangeSetId, CodebaseName, RunId};
 use serde::de::DeserializeOwned;
 use sqlx::PgPool;
 use tower::ServiceExt;
@@ -316,6 +319,88 @@ test_with_database! {
             .unwrap();
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+}
+
+/// Give run-1 one result branch per role, publish it with a policy that
+/// sets each role's mode, and return the status and body of the
+/// `POST /lintian-fixes/cb-1/publish` response.
+async fn publish_with_policy(pool: &PgPool, modes: &[(&str, &str)]) -> (StatusCode, Vec<u8>) {
+    seed_codebase_and_run(pool, "cb-1", "lintian-fixes").await;
+    let (roles, modes): (Vec<&str>, Vec<&str>) = modes.iter().copied().unzip();
+    sqlx::query(
+        "INSERT INTO new_result_branch (run_id, role, remote_name)
+         SELECT 'run-1', role, role FROM unnest($1::text[]) AS role",
+    )
+    .bind(&roles)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO named_publish_policy (name, per_branch_policy)
+         SELECT 'policy', array_agg(
+             ROW(role, mode::publish_mode, NULL::int)::branch_publish_policy)
+         FROM unnest($1::text[], $2::text[]) AS p(role, mode)",
+    )
+    .bind(&roles)
+    .bind(&modes)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO candidate (campaign, value, command, publish_policy, codebase)
+         VALUES ('lintian-fixes', 100, 'noop', 'policy', 'cb-1')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let app = build_app(pool.clone()).await;
+    let req = Request::builder()
+        .method("POST")
+        .uri("/lintian-fixes/cb-1/publish")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from(""))
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, bytes.to_vec())
+}
+
+test_with_database! {
+    schema = Core;
+    async fn publish_endpoint_only_returns_ids_for_published_roles(test_db: TestDatabase) {
+        let (status, bytes) = publish_with_policy(
+            test_db.pool(),
+            &[("main", "propose"), ("extra", "skip"), ("build", "build-only")],
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+
+        let body: PublishStartedResponse = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body.run_id, RunId::new("run-1").unwrap());
+        assert!(body.mode.is_none());
+        let roles: Vec<&str> = body.publish_ids.keys().map(String::as_str).collect();
+        assert_eq!(roles, ["main"]);
+        let id = body.publish_ids["main"].as_str();
+        assert!(uuid::Uuid::parse_str(id).is_ok(), "not a UUID: {:?}", id);
+    }
+}
+
+test_with_database! {
+    schema = Core;
+    async fn publish_endpoint_has_nothing_to_do_when_every_role_is_skipped(test_db: TestDatabase) {
+        let (status, bytes) =
+            publish_with_policy(test_db.pool(), &[("main", "skip"), ("extra", "build-only")]).await;
+        assert_eq!(status, StatusCode::OK);
+
+        let body: PublishNothingResponse = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body.run_id, RunId::new("run-1").unwrap());
+        assert_eq!(body.code, "done");
+        assert_eq!(body.description, "Nothing to do");
     }
 }
 
@@ -702,14 +787,19 @@ test_with_database! {
     }
 }
 
-async fn get_json(app: axum::Router, uri: &str) -> (StatusCode, serde_json::Value) {
+async fn get_typed<T: DeserializeOwned>(app: &axum::Router, uri: &str) -> (StatusCode, T) {
     let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
-    let resp = app.oneshot(req).await.unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
         .await
         .unwrap();
     (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+#[deprecated(note = "use get_typed")]
+async fn get_json(app: axum::Router, uri: &str) -> (StatusCode, serde_json::Value) {
+    get_typed(&app, uri).await
 }
 
 async fn get_absorbed(app: axum::Router, query: &str) -> (StatusCode, serde_json::Value) {
@@ -718,7 +808,7 @@ async fn get_absorbed(app: axum::Router, query: &str) -> (StatusCode, serde_json
     } else {
         format!("/absorbed?{}", query)
     };
-    get_json(app, &uri).await
+    get_typed(&app, &uri).await
 }
 
 /// Seed the full `merge_proposal + run(codebase, campaign)` fixture
@@ -996,6 +1086,78 @@ test_with_database! {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["publishes"].as_array().unwrap().len(), 1);
         assert_eq!(body["publishes"][0]["id"], "p-late");
+    }
+}
+
+/// The branch URLs of a `GET /publish/{id}` response or of one
+/// `GET /publish` entry.
+#[derive(Debug, PartialEq, serde::Deserialize)]
+struct PublishBranchUrls {
+    id: String,
+    codebase_web_url: Option<String>,
+    target_branch_web_url: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct PublishBranchUrlsList {
+    publishes: Vec<PublishBranchUrls>,
+}
+
+test_with_database! {
+    schema = Core;
+    async fn publish_details_and_list_return_the_target_branch_web_url(test_db: TestDatabase) {
+        use chrono::{TimeZone, Utc};
+        let early = Utc.with_ymd_and_hms(2026, 1, 10, 12, 0, 0).unwrap();
+        let late = Utc.with_ymd_and_hms(2026, 2, 10, 12, 0, 0).unwrap();
+        seed_publish(test_db.pool(), "p-push", "alpha", None, "push",
+                     "success", "pushed", Some("rev-1"), early).await;
+        seed_publish(test_db.pool(), "p-failed", "alpha", None, "push",
+                     "publish-failed", "retry", Some("rev-2"), late).await;
+        sqlx::query(
+            "UPDATE publish SET target_branch_url = 'https://example.invalid/alpha',
+                target_branch_web_url = 'https://browse.invalid/alpha/tree/fix'
+             WHERE id = 'p-push'",
+        )
+        .execute(test_db.pool())
+        .await
+        .unwrap();
+
+        let app = build_app(test_db.pool().clone()).await;
+
+        let (status, details) = get_typed::<PublishBranchUrls>(&app, "/publish/p-push").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            details,
+            PublishBranchUrls {
+                id: "p-push".to_string(),
+                codebase_web_url: Some("https://browse.invalid/alpha".to_string()),
+                target_branch_web_url: Some("https://browse.invalid/alpha/tree/fix".to_string()),
+            }
+        );
+
+        let (status, details) = get_typed::<PublishBranchUrls>(&app, "/publish/p-failed").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(details.target_branch_web_url, None);
+
+        let (status, list) = get_typed::<PublishBranchUrlsList>(&app, "/publish").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            list.publishes,
+            [
+                PublishBranchUrls {
+                    id: "p-failed".to_string(),
+                    codebase_web_url: Some("https://browse.invalid/alpha".to_string()),
+                    target_branch_web_url: None,
+                },
+                PublishBranchUrls {
+                    id: "p-push".to_string(),
+                    codebase_web_url: Some("https://browse.invalid/alpha".to_string()),
+                    target_branch_web_url: Some(
+                        "https://browse.invalid/alpha/tree/fix".to_string()
+                    ),
+                },
+            ]
+        );
     }
 }
 

@@ -112,7 +112,7 @@ async def _start_fake_runner(aiohttp_server, *, admin_workers):
 
 
 async def _start_fake_publisher(aiohttp_server, *, publishes):
-    """In-process stand-in for the publisher's `/publish` list endpoint."""
+    """In-process stand-in for the publisher's `/publish` endpoints."""
 
     async def handle_publish(request):
         mp_url = request.query.get("merge_proposal_url")
@@ -124,8 +124,15 @@ async def _start_fake_publisher(aiohttp_server, *, publishes):
             rows = rows[: int(limit)]
         return web.json_response({"publishes": rows})
 
+    async def handle_publish_by_id(request):
+        for row in publishes:
+            if row["id"] == request.match_info["id"]:
+                return web.json_response(row)
+        return web.json_response({"reason": "Publish not found"}, status=404)
+
     app = web.Application()
     app.router.add_get("/publish", handle_publish)
+    app.router.add_get("/publish/{id}", handle_publish_by_id)
     server = await aiohttp_server(app)
     return str(server.make_url("/"))
 
@@ -857,6 +864,7 @@ async def test_write_history_shapes_publisher_rows_for_the_template(aiohttp_serv
             "timestamp": "2026-02-01T12:00:00+00:00",
             "codebase": "foo",
             "codebase_web_url": "https://browse.invalid/foo",
+            "target_branch_web_url": None,
             "branch_name": "fix-1",
             "mode": "propose",
             "merge_proposal_url": "https://forge.invalid/foo/pulls/1",
@@ -870,10 +878,11 @@ async def test_write_history_shapes_publisher_rows_for_the_template(aiohttp_serv
             "timestamp": "2026-01-01T12:00:00+00:00",
             "codebase": "foo",
             "codebase_web_url": "https://browse.invalid/foo",
-            "branch_name": None,
+            "target_branch_web_url": "https://browse.invalid/foo/tree/fix-0",
+            "branch_name": "fix-0",
             "mode": "push",
             "merge_proposal_url": None,
-            "result_code": "publish-failed",
+            "result_code": "success",
             "description": None,
             "revision": "rev-0",
             "requester": None,
@@ -893,22 +902,51 @@ async def test_write_history_shapes_publisher_rows_for_the_template(aiohttp_serv
             "https://forge.invalid/foo/pulls/1",
             "success",
             "ok",
-            "https://browse.invalid/foo",
+            None,
             "foo",
         ),
         (
             "p-older",
             datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc),
-            None,
+            "fix-0",
             "push",
             None,
-            "publish-failed",
+            "success",
             None,
-            "https://browse.invalid/foo",
+            "https://browse.invalid/foo/tree/fix-0",
             "foo",
         ),
     ]
     assert result == {"count": 100, "history": expected_rows}
+
+
+async def test_write_publish_returns_the_publisher_details(aiohttp_server):
+    from janitor.site.cupboard.publish import write_publish
+
+    publish = {
+        "id": "p-push",
+        "timestamp": "2026-01-01T12:00:00+00:00",
+        "codebase": "foo",
+        "codebase_web_url": "https://browse.invalid/foo",
+        "target_branch_url": "https://example.invalid/foo",
+        "target_branch_web_url": "https://browse.invalid/foo/tree/fix-0",
+        "branch_name": "fix-0",
+        "main_branch_revision": "rev-0",
+        "revision": "rev-1",
+        "mode": "push",
+        "merge_proposal_url": None,
+        "result_code": "success",
+        "description": None,
+    }
+    publisher_url = await _start_fake_publisher(aiohttp_server, publishes=[publish])
+
+    async with ClientSession() as client:
+        result = await write_publish(client, publisher_url, "p-push")
+        with pytest.raises(web.HTTPNotFound):
+            await write_publish(client, publisher_url, "p-missing")
+
+    expected = dict(publish, timestamp=datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc))
+    assert result == {"publish": expected}
 
 
 async def test_write_history_passes_limit_through_to_publisher(aiohttp_server):
