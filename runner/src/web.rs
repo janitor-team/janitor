@@ -3158,7 +3158,7 @@ async fn finish_run_multipart_internal(
             worker_result
                 .target
                 .as_ref()
-                .and_then(BuilderResult::from_target_details)
+                .map(BuilderResult::from_target_details)
         });
 
     let mut janitor_result = active_run.create_result(

@@ -2,7 +2,7 @@ use breezyshim::branch::Branch;
 use breezyshim::repository::Repository;
 use breezyshim::tree::{Tree, WorkingTree};
 use breezyshim::workingtree::PyWorkingTree;
-use janitor_types::api::worker::{DebianBuildConfig, WorkerFailure};
+use janitor_types::api::worker::{DebianBuildConfig, DebianTargetDetails, WorkerFailure};
 use ognibuild::debian::build::{BuildOnceError, BuildOnceResult};
 use ognibuild::debian::context::Phase;
 use ognibuild::debian::fix_build::IterateBuildError;
@@ -231,6 +231,15 @@ pub(crate) fn build(
 #[derive(Debug, serde::Serialize)]
 pub struct DebianBuildResult {
     lintian: crate::debian::lintian::LintianResult,
+}
+
+impl From<DebianBuildResult> for DebianTargetDetails {
+    fn from(result: DebianBuildResult) -> Self {
+        Self {
+            lintian: Some(serde_json::to_value(result.lintian).unwrap()),
+            ..Default::default()
+        }
+    }
 }
 
 #[cfg(test)]

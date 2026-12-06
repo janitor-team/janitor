@@ -2,6 +2,7 @@
 
 use crate::{BuilderResult, WorkerResult};
 use axum::extract::Multipart;
+use janitor_types::api::worker::TargetDetails;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use tokio::io::AsyncWriteExt;
@@ -238,15 +239,10 @@ impl UploadProcessor {
                 BuilderResult::Generic => Some(BuilderResult::Generic),
             };
         }
-        match uploaded
-            .worker_result
-            .target
-            .as_ref()
-            .map(|t| t.name.as_str())
-        {
-            Some("debian") => self.extract_debian_builder_result(uploaded),
-            Some("generic") => Some(BuilderResult::Generic),
-            _ => None,
+        match uploaded.worker_result.target.as_ref() {
+            Some(TargetDetails::Debian(_)) => self.extract_debian_builder_result(uploaded),
+            Some(TargetDetails::Generic(_)) => Some(BuilderResult::Generic),
+            None => None,
         }
     }
 
@@ -278,12 +274,10 @@ impl UploadProcessor {
         &self,
         uploaded: &UploadedWorkerResult,
     ) -> Option<BuilderResult> {
-        let lintian_result = uploaded
-            .worker_result
-            .target
-            .as_ref()
-            .filter(|t| t.name == "debian")
-            .and_then(|t| t.details.get("lintian").cloned());
+        let lintian_result = match uploaded.worker_result.target.as_ref() {
+            Some(TargetDetails::Debian(details)) => details.lintian.clone(),
+            _ => None,
+        };
 
         // Locate the artifacts directory. Each uploaded file in
         // `artifact_files` lives under `<stored_root>/<run_id>/...`

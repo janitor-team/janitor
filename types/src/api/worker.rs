@@ -199,34 +199,32 @@ impl std::fmt::Display for WorkerFailure {
 
 impl std::error::Error for WorkerFailure {}
 
+/// Target build result reported by the worker in [`Metadata::target`].
+///
+/// Serialises on the wire as `{"name": "debian" | "generic", "details": ...}`.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
-pub struct TargetDetails {
-    pub name: String,
-    pub details: serde_json::Value,
+#[serde(tag = "name", content = "details", rename_all = "lowercase")]
+pub enum TargetDetails {
+    Debian(DebianTargetDetails),
+    Generic(GenericTargetDetails),
 }
 
-impl TargetDetails {
-    pub fn new(name: String, details: serde_json::Value) -> Self {
-        Self { name, details }
-    }
-}
+/// Wire shape for `target.details` when `target.name == "generic"`.
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
+pub struct GenericTargetDetails {}
 
 /// Wire shape for `target.details` when `target.name == "debian"`.
 ///
-/// Shared between worker and runner: the worker constructs this via
-/// `serde_json::to_value` into [`TargetDetails::details`], the
-/// runner deserialises it back. Matches the Python original
-/// `worker.debian.build.build()` which returns only
-/// `{"lintian": <lintian_result>}` — the per-package metadata
-/// (source name, build version, distribution, changes-file list,
-/// binary packages) is reconstructed at upload time by parsing the
-/// `.changes` files the worker uploaded, not transmitted over the
-/// wire.
+/// Shared between worker and runner via [`TargetDetails::Debian`]. Matches the
+/// Python original `worker.debian.build.build()` which returns only
+/// `{"lintian": <lintian_result>}` -- the per-package metadata (source name,
+/// build version, distribution, changes-file list, binary packages) is
+/// reconstructed at upload time by parsing the `.changes` files the worker
+/// uploaded, not transmitted over the wire.
 ///
-/// `lintian` is left as `serde_json::Value` because the lintian
-/// schema (groups → input_files → hints) is owned by
-/// `janitor-worker`'s `lintian` module and re-modelling it here
-/// would duplicate that maintenance burden.
+/// `lintian` is left as `serde_json::Value` because the lintian schema
+/// (groups -> input_files -> hints) is owned by `janitor-worker`'s `lintian`
+/// module and re-modelling it here would duplicate that maintenance burden.
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
 pub struct DebianTargetDetails {
     /// Source package name from the produced `.changes` file.
@@ -249,7 +247,7 @@ pub struct DebianTargetDetails {
     pub binary_packages: Option<Vec<String>>,
     /// Raw lintian output (the `LintianResult` from the worker's
     /// `lintian.rs`). `None` when the build never reached lintian
-    /// — e.g. the codemod stage failed before sbuild ran.
+    /// -- e.g. the codemod stage failed before sbuild ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lintian: Option<serde_json::Value>,
 }
@@ -480,13 +478,47 @@ mod tests {
     }
 
     #[test]
-    fn test_target_details_new() {
-        let td = TargetDetails::new(
-            "debian".to_string(),
-            serde_json::json!({"distribution": "unstable"}),
+    fn test_target_details_serde() {
+        let debian = TargetDetails::Debian(DebianTargetDetails {
+            build_distribution: Some("unstable".to_string()),
+            lintian: Some(serde_json::json!({"groups": []})),
+            ..Default::default()
+        });
+        let value = serde_json::to_value(&debian).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "name": "debian",
+                "details": {
+                    "build_distribution": "unstable",
+                    "lintian": {"groups": []},
+                },
+            })
         );
-        assert_eq!(td.name, "debian");
-        assert_eq!(td.details["distribution"], "unstable");
+        assert_eq!(
+            serde_json::from_value::<TargetDetails>(value).unwrap(),
+            debian
+        );
+
+        let generic = TargetDetails::Generic(GenericTargetDetails::default());
+        let value = serde_json::to_value(&generic).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "name": "generic",
+                "details": {},
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<TargetDetails>(value).unwrap(),
+            generic
+        );
+
+        let unknown = serde_json::json!({
+            "name": "unknown",
+            "details": {},
+        });
+        assert!(serde_json::from_value::<TargetDetails>(unknown).is_err());
     }
 
     #[test]

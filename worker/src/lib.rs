@@ -211,7 +211,7 @@ pub trait Target {
         subpath: &std::path::Path,
         output_directory: &std::path::Path,
         config: &BuildConfig,
-    ) -> Result<serde_json::Value, WorkerFailure>;
+    ) -> Result<TargetDetails, WorkerFailure>;
 
     fn validate(
         &self,
@@ -875,16 +875,16 @@ pub fn run_worker(
             .any(|(role, _name, _br, _r)| role == "main")
     };
 
-    let target_details = if should_build {
-        build_target.build(ws.local_tree(), subpath, output_directory, build_config)?
+    metadata.target = if should_build {
+        Some(build_target.build(
+            ws.local_tree(),
+            subpath,
+            output_directory,
+            build_config,
+        )?)
     } else {
-        serde_json::Value::Null
+        None
     };
-
-    metadata.target = Some(TargetDetails {
-        name: build_target.name(),
-        details: target_details,
-    });
 
     log::info!("Pushing result branch to {}", target_repo_url);
 
@@ -1532,10 +1532,9 @@ check:
                 revision: Some(b.last_revision()),
                 subpath: Some("".to_string()),
                 tags: vec![],
-                target: Some(janitor_types::api::worker::TargetDetails {
-                    name: "generic".to_string(),
-                    details: serde_json::json!({}),
-                }),
+                target: Some(janitor_types::api::worker::TargetDetails::Generic(
+                    janitor_types::api::worker::GenericTargetDetails::default(),
+                )),
                 target_branch_url: None,
                 value: None,
                 vcs_type: Some(vcs_type),
