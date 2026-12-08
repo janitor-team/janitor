@@ -10,7 +10,8 @@ from yarl import URL
 from janitor import utcnow
 from janitor.config import read_string as read_config_string
 from janitor.site import TEMPLATE_ENV
-from janitor.site.cupboard import create_app, parse_review_form
+from janitor.site.cupboard import REVIEW_FORM_VERDICTS, create_app, parse_review_form
+from janitor.site.cupboard.review import VERDICT_LABELS, reviewed_run
 
 from .test_cupboard import _insert_codebase, _insert_run, _user_middleware
 
@@ -145,6 +146,29 @@ async def test_review_post_publishable_only_unchecked(aiohttp_client, db):
     assert await resp.json() == {
         "verdict": ["Must be one of: Approve, Reject, Reschedule, Abstain."]
     }
+
+
+async def test_reviewed_run(db):
+    async with db.acquire() as conn:
+        await insert_review_run(conn, "run-a", codebase="foo")
+        await insert_review_run(conn, "run-b", codebase="bar", campaign="other")
+        assert await reviewed_run(conn, "run-a", "approved") == {
+            "run_id": "run-a",
+            "codebase": "foo",
+            "campaign": "mycampaign",
+            "verdict": "approved",
+        }
+        assert await reviewed_run(conn, "run-b", "reschedule") == {
+            "run_id": "run-b",
+            "codebase": "bar",
+            "campaign": "other",
+            "verdict": "reschedule",
+        }
+
+
+def test_verdict_labels_cover_form_verdicts():
+    # The review page looks up the label of every verdict the form can send.
+    assert set(VERDICT_LABELS) == set(REVIEW_FORM_VERDICTS.values())
 
 
 def test_parse_review_form_reschedule():

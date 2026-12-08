@@ -40,6 +40,23 @@ async def generate_rejected(conn, config, campaign=None):
     return {"runs": runs, "campaign": campaign, "reviews": reviews}
 
 
+# How the review page starts the line about the verdict it has just saved.
+VERDICT_LABELS = {
+    "approved": "You approved the previous run,",
+    "rejected": "You rejected the previous run,",
+    "reschedule": "You rescheduled the previous run,",
+    "abstained": "You abstained on the previous run,",
+}
+
+
+async def reviewed_run(conn, run_id, verdict):
+    """Return the run a verdict was just saved for, as the review page shows it."""
+    run = await conn.fetchrow(
+        "SELECT id AS run_id, codebase, campaign FROM run WHERE id = $1", run_id
+    )
+    return dict(run, verdict=verdict)
+
+
 async def generate_review(
     conn,
     request,
@@ -50,6 +67,7 @@ async def generate_review(
     publishable_only=True,
     required_only=None,
     limit=100,
+    reviewed=None,
 ):
     span = aiozipkin.request_span(request)
 
@@ -69,7 +87,13 @@ async def generate_review(
         )
     if not entries:
         return await render_template_for_request(
-            "cupboard/review-done.html", request, {"publishable_only": publishable_only}
+            "cupboard/review-done.html",
+            request,
+            {
+                "publishable_only": publishable_only,
+                "reviewed": reviewed,
+                "verdict_labels": VERDICT_LABELS,
+            },
         )
 
     (
@@ -100,6 +124,8 @@ async def generate_review(
         "evaluate_url": str(request.app["evaluate_url"]),
         "publishable_only": publishable_only,
         "required_only": required_only,
+        "reviewed": reviewed,
+        "verdict_labels": VERDICT_LABELS,
         "todo": [
             {
                 "codebase": entry["codebase"],

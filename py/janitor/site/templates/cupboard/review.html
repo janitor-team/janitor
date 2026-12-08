@@ -1,4 +1,5 @@
 {% extends "layout.html" %}
+{% from "review_util.html" import review_status with context %}
 {% block sidebar %}
     {% include "cupboard/sidebar.html" %}
 {% endblock sidebar %}
@@ -8,6 +9,7 @@
 {% block body %}
     <div class="section" id="review">
         <h1>Review</h1>
+        {{ review_status(reviewed) }}
         <p>
             <a href="{{ url_for('cupboard-run', codebase=codebase, run_id=run_id) }}" id="full-run-link">Full run</a>
             <span id="run-of">of <span id="run-campaign">{{ campaign }}</span> for <a href="{{ url_for('cupboard-codebase', codebase=codebase) }}" id="run-codebase">{{ codebase }}</a>.</span>
@@ -58,6 +60,7 @@
             }
 
             var preloaded = {};
+            var verdict_labels = {{ verdict_labels | tojson }};
             var todo = {{ todo | tojson }};
             var queued = new Set([{{ run_id | tojson }}]);
             todo.forEach(function(entry) {
@@ -106,6 +109,8 @@
                 var comment = $('#review-comment').val() || undefined;
                 var run_id = $('#run-id').val();
                 var codebase = $('#codebase').val();
+                var campaign = $('#run-campaign').text();
+                var run_url = $('#full-run-link').attr('href');
                 console.log("Submitting review " + verdict + " for run " + codebase + "/" + run_id);
                 disallowReview();
                 $.ajax('/api/run/' + run_id, {
@@ -127,11 +132,14 @@
                        },
                        200: function() {
                            $('#review-comment').val('');
+                           var run_link = $('<a>').attr('href', run_url).text(campaign + ' for ' + codebase);
+                           $('#review-status').empty().append(document.createTextNode(verdict_labels[verdict] + ' '), run_link, document.createTextNode('.'));
                            if (todo.length == 0) {
                                 refreshData(loadNewJob);
                            } else {
                                 loadNewJob();
                            }
+                           document.getElementById('review').scrollIntoView();
                        },
                        500: function(response) {
 			   alert('500 error submitting review: ' + response.responseText);

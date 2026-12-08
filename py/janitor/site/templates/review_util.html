@@ -94,3 +94,11 @@
         {% endif %}
     </table>
 {% endmacro %}
+{# The verdict last saved on the review page, with a link to its run. #}
+{% macro review_status(reviewed) %}
+    <p id="review-status" class="saved-verdict" role="status">
+        {%- if reviewed -%}
+            {{ verdict_labels[reviewed.verdict] }} <a href="{{ url_for('cupboard-run', codebase=reviewed.codebase, run_id=reviewed.run_id) }}">{{ reviewed.campaign }} for {{ reviewed.codebase }}</a>.
+        {%- endif -%}
+    </p>
+{% endmacro %}
