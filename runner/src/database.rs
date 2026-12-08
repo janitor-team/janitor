@@ -258,14 +258,16 @@ impl RunnerDatabase {
         let builder_result = debian_build.map(BuilderResult::from);
         let target = builder_result.as_ref().map(crate::ResultTarget::from);
 
-        let branch_url = run.branch_url.ok_or_else(|| sqlx::Error::ColumnDecode {
-            index: "branch_url".to_string(),
-            source: "unexpected null".into(),
-        })?;
-
         Ok(JanitorResult {
             log_id: run.id,
-            branch_url,
+            branch_url: run
+                .branch_url
+                .map(|url| url::Url::parse(&url))
+                .transpose()
+                .map_err(|e| sqlx::Error::ColumnDecode {
+                    index: "branch_url".to_string(),
+                    source: Box::new(e),
+                })?,
             subpath: None, // Not stored in run table currently
             code: run.result_code,
             transient: run.failure_transient,
@@ -686,7 +688,7 @@ INSERT INTO run (
         .bind(result.codemod.as_ref())
         .bind(&result.campaign)
         .bind(result.vcs_type.as_deref())
-        .bind(result.branch_url.as_str())
+        .bind(result.branch_url.as_ref().map(url::Url::as_str))
         .bind(result.subpath.as_deref())
         .bind(&logfilenames)
         .bind(result.value.map(|v| v as i32))
@@ -1839,7 +1841,8 @@ impl RunnerDatabase {
 mod tests {
     //! Tests for `RunnerDatabase` queries against a real Postgres schema.
 
-    use crate::database::{DebianBuildRow, RunnerDatabase};
+    use crate::database::{DebianBuildRow, FinishOutcome, RunnerDatabase};
+    use crate::{ActiveRun, Backchannel, VcsInfo};
     use janitor::test_utils::{TestDatabase, TestSchema};
     use serde_json::json;
 
@@ -2220,5 +2223,114 @@ mod tests {
             .await
             .unwrap();
         assert!(missing.is_none());
+    }
+
+    /// `get_run` reads the branch URL of a run, `None` for a run without one,
+    /// and fails on a stored URL that does not parse.
+    #[tokio::test]
+    async fn test_get_run_reads_branch_url() {
+        let Some(db) = setup().await else { return };
+        sqlx::raw_sql(
+            "INSERT INTO change_set (id, campaign) VALUES ('cs', 'lintian-fixes');
+             INSERT INTO run (id, command, result_code, campaign, logfilenames, change_set, codebase, \
+                              branch_url, start_time, finish_time) \
+             VALUES ('run-with-url', 'true', 'success', 'lintian-fixes', '{}', 'cs', 'foo', \
+                     'https://example.com/foo', '2024-01-01 00:00:00', '2024-01-01 00:10:00'),
+                    ('run-without-url', 'true', 'not-in-vcs', 'lintian-fixes', '{}', 'cs', 'foo', \
+                     NULL, '2024-01-01 00:00:00', '2024-01-01 00:10:00'),
+                    ('run-with-bad-url', 'true', 'not-in-vcs', 'lintian-fixes', '{}', 'cs', 'foo', \
+                     '', '2024-01-01 00:00:00', '2024-01-01 00:10:00')",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let runner_db = RunnerDatabase::new(db.pool.clone());
+
+        let with_url = runner_db
+            .get_run(&janitor_types::RunId::new("run-with-url").unwrap())
+            .await
+            .unwrap()
+            .expect("run was just inserted");
+        assert_eq!(
+            with_url.branch_url,
+            Some(url::Url::parse("https://example.com/foo").unwrap())
+        );
+
+        let without_url = runner_db
+            .get_run(&janitor_types::RunId::new("run-without-url").unwrap())
+            .await
+            .unwrap()
+            .expect("run was just inserted");
+        assert_eq!(without_url.branch_url, None);
+
+        assert!(runner_db
+            .get_run(&janitor_types::RunId::new("run-with-bad-url").unwrap())
+            .await
+            .is_err());
+    }
+
+    /// An active run of `foo` on `branch_url`, taken from queue item `queue_id`.
+    fn active_run(log_id: &str, queue_id: i64, branch_url: Option<&str>) -> ActiveRun {
+        ActiveRun {
+            worker_name: "worker-a".to_string(),
+            worker_link: None,
+            queue_id,
+            log_id: janitor_types::RunId::new(log_id).unwrap(),
+            start_time: chrono::Utc::now(),
+            finish_time: None,
+            estimated_duration: None,
+            campaign: janitor_types::Campaign::new("lintian-fixes").unwrap(),
+            change_set: None,
+            command: "true".to_string(),
+            backchannel: Backchannel::None {},
+            vcs_info: VcsInfo {
+                vcs_type: None,
+                branch_url: branch_url.map(str::to_string),
+                subpath: None,
+            },
+            codebase: janitor_types::CodebaseName::new("foo").unwrap(),
+            instigated_context: None,
+            resume_from: None,
+        }
+    }
+
+    /// `finish_run` stores the branch URL of a run, and NULL for a run without one.
+    #[tokio::test]
+    async fn test_finish_run_stores_branch_url() {
+        let Some(db) = setup().await else { return };
+        sqlx::query("INSERT INTO worker (name, password) VALUES ('worker-a', 'x')")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let runner_db = RunnerDatabase::new(db.pool.clone());
+
+        for (log_id, branch_url) in [("run-1", Some("https://example.com/foo")), ("run-2", None)] {
+            let queue_id: i64 = sqlx::query_scalar(
+                "INSERT INTO queue (codebase, campaign, command) \
+                 VALUES ('foo', 'lintian-fixes', 'true') RETURNING id::bigint",
+            )
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+            let run = active_run(log_id, queue_id, branch_url);
+            let mut result = run.create_result("not-in-vcs".to_string(), None);
+            assert_eq!(
+                runner_db
+                    .finish_run(&mut result, &run.command, None, queue_id)
+                    .await
+                    .unwrap(),
+                FinishOutcome::Stored
+            );
+        }
+
+        let branch_urls: Vec<Option<String>> =
+            sqlx::query_scalar("SELECT branch_url FROM run ORDER BY id")
+                .fetch_all(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            branch_urls,
+            vec![Some("https://example.com/foo".to_string()), None]
+        );
     }
 }

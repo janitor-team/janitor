@@ -421,7 +421,7 @@ pub struct JanitorResult {
     /// Unique identifier for the log.
     pub log_id: RunId,
     /// URL of the branch that was processed.
-    pub branch_url: String,
+    pub branch_url: Option<url::Url>,
     /// Optional subpath within the repository.
     pub subpath: Option<String>,
     /// Result code.
@@ -670,7 +670,7 @@ pub struct WorkerResult {
     /// Target branch URL.
     pub target_branch_url: Option<String>,
     /// Branch URL.
-    pub branch_url: Option<String>,
+    pub branch_url: Option<url::Url>,
     /// VCS type.
     pub vcs_type: Option<String>,
     /// Subpath within repository.
@@ -744,7 +744,7 @@ impl ActiveRun {
     pub fn create_result(&self, code: String, description: Option<String>) -> JanitorResult {
         JanitorResult {
             log_id: self.log_id.clone(),
-            branch_url: self.vcs_info.branch_url.clone().unwrap_or_default(),
+            branch_url: self.main_branch_url().and_then(|u| url::Url::parse(u).ok()),
             subpath: self.vcs_info.subpath.clone(),
             code,
             transient: None,
@@ -1912,6 +1912,30 @@ mod tests {
         assert_eq!(result.code, "success");
         assert_eq!(result.description, Some("Test completed".to_string()));
         assert_eq!(result.codebase, "test-codebase");
+        assert_eq!(
+            result.branch_url,
+            Some(url::Url::parse("https://github.com/example/repo.git").unwrap())
+        );
+
+        let mut active_run = active_run;
+        for branch_url in [None, Some(""), Some("not a url")] {
+            active_run.vcs_info.branch_url = branch_url.map(str::to_string);
+            let result = active_run.create_result("success".to_string(), None);
+            assert_eq!(result.branch_url, None, "{branch_url:?}");
+        }
+    }
+
+    #[test]
+    fn test_worker_result_branch_url() {
+        let result: WorkerResult =
+            serde_json::from_str(r#"{"branch_url": "https://example.com/foo"}"#).unwrap();
+        assert_eq!(
+            result.branch_url,
+            Some(url::Url::parse("https://example.com/foo").unwrap())
+        );
+        let result: WorkerResult = serde_json::from_str("{}").unwrap();
+        assert_eq!(result.branch_url, None);
+        assert!(serde_json::from_str::<WorkerResult>(r#"{"branch_url": "not a url"}"#).is_err());
     }
 
     #[test]
