@@ -1361,16 +1361,16 @@ INSERT INTO run (
 
     /// Upload/update codebases, then queue the candidates of existing ones whose
     /// branch URL or subpath changed.
-    pub async fn upload_codebases(&self, codebases: &[CodebaseUpload]) -> Result<(), sqlx::Error> {
+    pub async fn upload_codebases(
+        &self,
+        codebases: &[CodebaseUpload],
+    ) -> Result<(), UploadCodebasesError> {
         let mut tx = self.pool().begin().await?;
         let mut changed = Vec::new();
 
         for codebase in codebases {
-            // TODO: split segment parameters out of branch_url (and join
-            // them into it when only url and branch are given).
-            let url = codebase.branch_url.as_ref().or(codebase.url.as_ref());
-            // A branch without a URL is meaningless; drop it.
-            let branch = url.and(codebase.branch.as_ref());
+            let (branch_url, url, branch) =
+                normalize_urls(codebase).map_err(UploadCodebasesError::Invalid)?;
 
             let row: (Option<CodebaseName>, Option<bool>) = sqlx::query_as(
                 r#"
@@ -1392,8 +1392,8 @@ INSERT INTO run (
                 "#
             )
             .bind(&codebase.name)
-            .bind(url)
-            .bind(url)
+            .bind(branch_url.as_ref().map(url::Url::as_str))
+            .bind(url.as_ref().map(url::Url::as_str))
             .bind(branch)
             // Store an empty subpath as "" rather than NULL when unset, so
             // downstream consumers get a string.
@@ -1655,15 +1655,85 @@ pub struct CodebaseDetail {
     pub publish_policy: Option<Vec<BranchPublishPolicyEntry>>,
 }
 
+/// Error from `RunnerDatabase::upload_codebases`.
+#[derive(Debug, thiserror::Error)]
+pub enum UploadCodebasesError {
+    /// An entry has an invalid or contradictory branch_url, url or branch.
+    #[error("{0}")]
+    Invalid(String),
+    /// The database failed.
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+}
+
+/// The branch_url, url and branch to store for a codebase.
+type CodebaseUrls = (Option<url::Url>, Option<url::Url>, Option<String>);
+
+/// Derive whichever of branch_url, url and branch is missing, and check that they agree.
+fn normalize_urls(codebase: &CodebaseUpload) -> Result<CodebaseUrls, String> {
+    match (&codebase.branch_url, &codebase.url) {
+        (Some(branch_url), url) => {
+            let (base, params) = breezyshim::urlutils::try_split_segment_parameters(branch_url)
+                .map_err(|e| format!("Invalid branch_url: {}", e))?;
+            if let Some(url) = url.as_ref().filter(|url| **url != base) {
+                return Err(format!(
+                    "url {} does not match {} from branch_url {}",
+                    url, base, branch_url
+                ));
+            }
+            let branch = match params.get("branch") {
+                Some(b) => Some(
+                    percent_encoding::percent_decode_str(b)
+                        .decode_utf8()
+                        .map_err(|e| format!("Invalid branch in branch_url {}: {}", branch_url, e))?
+                        .into_owned(),
+                ),
+                None => codebase.branch.clone(),
+            };
+            if let Some(b) = codebase
+                .branch
+                .as_ref()
+                .filter(|b| Some(*b) != branch.as_ref())
+            {
+                return Err(format!(
+                    "branch {:?} does not match branch_url {}",
+                    b, branch_url
+                ));
+            }
+            Ok((Some(branch_url.clone()), Some(base), branch))
+        }
+        (None, Some(url)) => {
+            let (_, params) = breezyshim::urlutils::try_split_segment_parameters(url)
+                .map_err(|e| format!("Invalid url: {}", e))?;
+            if !params.is_empty() {
+                return Err(format!(
+                    "url {} has segment parameters; use branch_url",
+                    url
+                ));
+            }
+            let branch_url = match &codebase.branch {
+                Some(branch) => janitor::vcs::try_join_branch_parameter(url, branch)
+                    .map_err(|e| format!("Invalid url: {}", e))?,
+                None => url.clone(),
+            };
+            Ok((Some(branch_url), Some(url.clone()), codebase.branch.clone()))
+        }
+        (None, None) => match &codebase.branch {
+            Some(branch) => Err(format!("branch {:?} needs a branch_url or url", branch)),
+            None => Ok((None, None, None)),
+        },
+    }
+}
+
 /// Entry in a `POST /codebases` request body.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct CodebaseUpload {
     /// Name of the codebase.
     pub name: Option<CodebaseName>,
     /// URL of the branch, including any branch parameters.
-    pub branch_url: Option<String>,
+    pub branch_url: Option<url::Url>,
     /// URL of the repository; used when `branch_url` is absent.
-    pub url: Option<String>,
+    pub url: Option<url::Url>,
     /// Name of the branch.
     pub branch: Option<String>,
     /// Subpath within the repository.
@@ -1839,7 +1909,7 @@ impl RunnerDatabase {
 mod tests {
     //! Tests for `RunnerDatabase` queries against a real Postgres schema.
 
-    use crate::database::{DebianBuildRow, RunnerDatabase};
+    use crate::database::{CodebaseUpload, DebianBuildRow, RunnerDatabase};
     use janitor::test_utils::{TestDatabase, TestSchema};
     use serde_json::json;
 
@@ -1904,6 +1974,73 @@ mod tests {
             .unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].name.as_ref().map(|n| n.as_str()), Some("foo"));
+    }
+
+    #[tokio::test]
+    async fn test_upload_codebases() {
+        let Some(db) = setup().await else { return };
+        let runner_db = RunnerDatabase::new(db.pool.clone());
+        let upload = |entries| serde_json::from_value::<Vec<CodebaseUpload>>(entries).unwrap();
+
+        runner_db
+            .upload_codebases(&upload(json!([
+                {"name": "bar", "branch_url": "https://example.com/bar,branch=debian%2Fmain"},
+                {"name": "baz", "url": "https://example.com/baz", "branch": "debian/main"},
+            ])))
+            .await
+            .unwrap();
+        let err = runner_db
+            .upload_codebases(&upload(json!([
+                {"name": "qux", "url": "https://example.com/qux"},
+                {"name": "quux", "branch": "debian/main"},
+            ])))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            r#"branch "debian/main" needs a branch_url or url"#
+        );
+
+        let mut rows = runner_db.get_codebases().await.unwrap();
+        rows.sort_by(|a, b| a.name.cmp(&b.name));
+        assert_eq!(
+            serde_json::to_value(rows).unwrap(),
+            json!([
+                {
+                    "name": "bar",
+                    "branch_url": "https://example.com/bar,branch=debian%2Fmain",
+                    "url": "https://example.com/bar",
+                    "branch": "debian/main",
+                    "subpath": "",
+                    "vcs_type": null,
+                    "web_url": null,
+                    "vcs_last_revision": null,
+                    "value": null,
+                },
+                {
+                    "name": "baz",
+                    "branch_url": "https://example.com/baz,branch=debian%2Fmain",
+                    "url": "https://example.com/baz",
+                    "branch": "debian/main",
+                    "subpath": "",
+                    "vcs_type": null,
+                    "web_url": null,
+                    "vcs_last_revision": null,
+                    "value": null,
+                },
+                {
+                    "name": "foo",
+                    "branch_url": "https://example.com/foo",
+                    "url": "https://example.com/foo",
+                    "branch": null,
+                    "subpath": "",
+                    "vcs_type": "git",
+                    "web_url": null,
+                    "vcs_last_revision": null,
+                    "value": 10,
+                },
+            ])
+        );
     }
 
     #[tokio::test]
