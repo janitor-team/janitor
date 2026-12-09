@@ -1384,40 +1384,12 @@ pub enum BuilderResult {
     },
 }
 
-/// Runner-side view of the wire-shape `target.details` payload for
-/// `target.name == "debian"`. All fields are optional because the
-/// worker only fills the ones it has: the `.changes`-derived fields
-/// come from parsing the artifacts directory on upload, and
-/// `lintian` is only present when sbuild + lintian actually ran.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct DebianTargetDetails {
-    /// Source package name from the produced `.changes` file.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<String>,
-    /// Source-package version from the produced `.changes` file.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub build_version: Option<String>,
-    /// Distribution the build targeted.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub build_distribution: Option<String>,
-    /// Names of the `.changes` files produced. Multi-arch builds
-    /// produce one per arch.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub changes_filenames: Option<Vec<String>>,
-    /// Binary package names listed in the produced `.changes` file.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub binary_packages: Option<Vec<String>>,
-    /// Raw lintian output.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lintian: Option<serde_json::Value>,
-}
-
 impl BuilderResult {
     /// Build a `BuilderResult` from the worker's wire-shape
     /// [`janitor_types::api::worker::TargetDetails`].
     ///
     /// The worker emits build metadata as
-    /// `{"target": {"name": "debian", "details": {"lintian": …}}}`
+    /// `{"target": {"name": "debian", "details": {"lintian": ...}}}`
     /// -- only `lintian` lives on the wire, mirroring Python's
     /// `worker.debian.build.build()` which `return {"lintian":
     /// lintian_result}`. The other fields on `BuilderResult::Debian`
@@ -1429,33 +1401,19 @@ impl BuilderResult {
     /// Python does the same two-step in
     /// `DebianResult.from_json` + `from_directory`.
     ///
-    /// This function only handles the wire-only fields; it leaves
-    /// the directory-derived fields as `None` for the caller to
-    /// fill in. Returns `None` for unknown target kinds.
-    pub fn from_target_details(td: &janitor_types::api::worker::TargetDetails) -> Option<Self> {
-        match td.name.as_str() {
-            "generic" => Some(BuilderResult::Generic),
-            "debian" => {
-                // Pull every wire-shape field through. Extra fields
-                // not present in the JSON deserialise as None, which
-                // is the same as the older "wire-only-fields-only"
-                // behaviour for callers that don't emit them.
-                // `extract_debian_builder_result` (the directory-derived
-                // path in `upload.rs`) reconstructs the same fields
-                // from `.changes` parsing -- both paths converge on
-                // the same `BuilderResult::Debian` shape.
-                let details: DebianTargetDetails =
-                    serde_json::from_value(td.details.clone()).unwrap_or_default();
-                Some(BuilderResult::Debian {
-                    source: details.source,
-                    build_version: details.build_version,
-                    build_distribution: details.build_distribution,
-                    changes_filenames: details.changes_filenames,
-                    binary_packages: details.binary_packages,
-                    lintian_result: details.lintian,
-                })
-            }
-            _ => None,
+    /// This function copies all wire fields through, leaving any
+    /// directory-derived fields unset when the worker did not send them.
+    pub fn from_target_details(td: &janitor_types::api::worker::TargetDetails) -> Self {
+        match td {
+            janitor_types::api::worker::TargetDetails::Generic(_) => BuilderResult::Generic,
+            janitor_types::api::worker::TargetDetails::Debian(details) => BuilderResult::Debian {
+                source: details.source.clone(),
+                build_version: details.build_version.clone(),
+                build_distribution: details.build_distribution.clone(),
+                changes_filenames: details.changes_filenames.clone(),
+                binary_packages: details.binary_packages.clone(),
+                lintian_result: details.lintian.clone(),
+            },
         }
     }
 
@@ -1967,18 +1925,20 @@ mod tests {
     /// produce a build".
     #[test]
     fn test_builder_result_from_target_details_debian() {
-        let td = janitor_types::api::worker::TargetDetails {
-            name: "debian".to_string(),
-            details: serde_json::json!({
-                "source": "okio",
-                "build_version": "1.16.0-3~jan+lint1",
-                "build_distribution": "lintian-fixes",
-                "changes_filenames": ["okio_1.16.0-3~jan+lint1_amd64.changes"],
-                "binary_packages": ["libokio-java", "libokio-java-doc"],
-                // missing fields (lintian_result) tolerated.
-            }),
-        };
-        let br = BuilderResult::from_target_details(&td).expect("debian target should convert");
+        let td = janitor_types::api::worker::TargetDetails::Debian(
+            janitor_types::api::worker::DebianTargetDetails {
+                source: Some("okio".to_string()),
+                build_version: Some("1.16.0-3~jan+lint1".to_string()),
+                build_distribution: Some("lintian-fixes".to_string()),
+                changes_filenames: Some(vec!["okio_1.16.0-3~jan+lint1_amd64.changes".to_string()]),
+                binary_packages: Some(vec![
+                    "libokio-java".to_string(),
+                    "libokio-java-doc".to_string(),
+                ]),
+                lintian: None,
+            },
+        );
+        let br = BuilderResult::from_target_details(&td);
         match br {
             BuilderResult::Debian {
                 source,
@@ -2010,19 +1970,22 @@ mod tests {
 
     #[test]
     fn test_builder_result_from_target_details_generic_and_unknown() {
-        let generic = janitor_types::api::worker::TargetDetails {
-            name: "generic".to_string(),
-            details: serde_json::json!({}),
-        };
+        let generic = janitor_types::api::worker::TargetDetails::Generic(
+            janitor_types::api::worker::GenericTargetDetails::default(),
+        );
         assert!(matches!(
             BuilderResult::from_target_details(&generic),
-            Some(BuilderResult::Generic)
+            BuilderResult::Generic
         ));
-        let unknown = janitor_types::api::worker::TargetDetails {
-            name: "ocaml-future".to_string(),
-            details: serde_json::Value::Null,
-        };
-        assert!(BuilderResult::from_target_details(&unknown).is_none());
+        let unknown = serde_json::json!({
+            "code": "success",
+            "description": "ok",
+            "target": {
+                "name": "ocaml-future",
+                "details": {}
+            }
+        });
+        assert!(serde_json::from_value::<WorkerResult>(unknown).is_err());
     }
 
     /// `WorkerResult` must accept the wire shape the worker
@@ -2044,7 +2007,7 @@ mod tests {
         let wr: WorkerResult = serde_json::from_value(body).unwrap();
         assert!(wr.builder_result.is_none());
         let target = wr.target.expect("target should be parsed");
-        let br = BuilderResult::from_target_details(&target).unwrap();
+        let br = BuilderResult::from_target_details(&target);
         match br {
             BuilderResult::Debian { build_version, .. } => {
                 assert_eq!(build_version.as_deref(), Some("1.0"));

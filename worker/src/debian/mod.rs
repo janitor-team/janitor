@@ -4,7 +4,7 @@ pub mod lintian;
 use crate::{convert_codemod_script_failed, WorkerFailure};
 use breezyshim::tree::{PyTree, Tree, WorkingTree};
 use breezyshim::workingtree::PyWorkingTree;
-use janitor_types::api::worker::DebianBuildConfig;
+use janitor_types::api::worker::{DebianBuildConfig, TargetDetails};
 use silver_platter::debian::codemod::{
     script_runner as debian_script_runner, CommandResult as DebianCommandResult,
     Error as DebianCodemodError,
@@ -272,9 +272,9 @@ impl crate::Target for DebianTarget {
         subpath: &std::path::Path,
         output_directory: &std::path::Path,
         config: &crate::BuildConfig,
-    ) -> Result<serde_json::Value, WorkerFailure> {
+    ) -> Result<TargetDetails, WorkerFailure> {
         build_from_config(local_tree, subpath, output_directory, config, &self.env)
-            .map(|r| serde_json::to_value(r).unwrap())
+            .map(|r| TargetDetails::Debian(r.into()))
     }
 
     fn validate(

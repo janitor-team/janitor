@@ -1,5 +1,5 @@
 use crate::{convert_codemod_script_failed, WorkerFailure};
-use janitor_types::api::worker::GenericBuildConfig;
+use janitor_types::api::worker::{GenericBuildConfig, GenericTargetDetails, TargetDetails};
 use ognibuild::analyze::AnalyzedError;
 use ognibuild::installer::Error as InstallerError;
 use silver_platter::codemod::{
@@ -397,10 +397,10 @@ impl crate::Target for GenericTarget {
         subpath: &std::path::Path,
         output_directory: &std::path::Path,
         config: &crate::BuildConfig,
-    ) -> Result<serde_json::Value, WorkerFailure> {
+    ) -> Result<TargetDetails, WorkerFailure> {
         let config: GenericBuildConfig = crate::parse_build_config(config, "build")?;
         build_from_config(local_tree, subpath, output_directory, &config, &self.env)
-            .map(|r| serde_json::to_value(r).unwrap())
+            .map(|_| TargetDetails::Generic(GenericTargetDetails::default()))
     }
 
     fn validate(
