@@ -151,6 +151,8 @@ $ curl -H 'Accept: text/x-diff' http://localhost:8090/api/run/$RUN_ID/diff
 
 ## What happens next
 
-The publisher handles each successful run as the candidate's publish policy
-says. [scheduling.md](scheduling.md) describes how the janitor schedules
+A successful run is published once it is approved, see
+[Review and publishing](runs.md#review-and-publishing). The publisher then
+handles it as the candidate's publish policy says.
+[scheduling.md](scheduling.md) describes how the janitor schedules
 more runs by itself.
