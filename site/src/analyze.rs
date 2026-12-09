@@ -1,5 +1,6 @@
 use buildlog_consultant::common::find_build_failure_description;
 use buildlog_consultant::r#match::Error;
+use std::io::BufRead;
 
 /// The result of analyzing a build log.
 #[derive(Debug, PartialEq, Eq)]
@@ -15,8 +16,15 @@ pub struct AnalyzeResult {
 }
 
 /// Find the failure in a dist.log file.
-pub fn find_dist_log_failure(logf: &str, length: usize) -> Result<AnalyzeResult, Error> {
-    let lines = logf.lines().collect::<Vec<&str>>();
+pub fn find_dist_log_failure<R: std::io::Read>(
+    logf: R,
+    length: usize,
+) -> Result<AnalyzeResult, Error> {
+    let lines = std::io::BufReader::new(logf)
+        .lines()
+        .collect::<Result<Vec<String>, _>>()
+        .map_err(|e| Error::new(format!("failed to read dist log: {}", e)))?;
+    let lines = lines.iter().map(String::as_str).collect::<Vec<&str>>();
     let failure = find_build_failure_description(&lines)?;
     let highlight_lines = failure.map(|f| f.r#match.linenos());
 
@@ -140,12 +148,20 @@ mod tests {
     #[test]
     fn test_find_dist_log_failure_short_log() {
         assert_eq!(
-            find_dist_log_failure("hello\nworld\n", 15).unwrap(),
+            find_dist_log_failure(&b"hello\nworld\n"[..], 15).unwrap(),
             AnalyzeResult {
                 total_lines: 2,
                 include_lines: (1, 2),
                 highlight_lines: None,
             }
         );
+    }
+
+    #[test]
+    fn test_find_dist_log_failure_unreadable_log() {
+        assert!(find_dist_log_failure(&b"hello\ncaf\xe9\n"[..], 15)
+            .unwrap_err()
+            .to_string()
+            .starts_with("failed to read dist log: "));
     }
 }
