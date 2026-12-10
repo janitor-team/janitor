@@ -141,7 +141,7 @@ dependencies = [
  "sha1 0.10.7",
  "sha2 0.10.9",
  "tempfile",
- "thiserror 2.0.20",
+ "thiserror 1.0.69",
  "tokio",
 ]
 
@@ -680,7 +680,7 @@ dependencies = [
  "byteorder",
  "chrono",
  "crc32fast",
- "fancy-regex 0.18.0",
+ "fancy-regex 0.17.0",
  "flate2",
  "hostname",
  "indexmap 2.14.2",
@@ -1627,9 +1627,9 @@ dependencies = [
 
 [[package]]
 name = "debian-changelog"
-version = "0.2.25"
+version = "0.2.26"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8cc73a6facfa21b5d404dbeae3e86aa3083a395404ced317af26aca69bc12250"
+checksum = "5b4fdf956d6a9b45c30f8caebef206aecfe4eafb1b723ec4f669c23bbd74e838"
 dependencies = [
  "chrono",
  "debversion",
@@ -2064,17 +2064,6 @@ name = "fancy-regex"
 version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72cf461f865c862bb7dc573f643dd6a2b6842f7c30b07882b56bd148cc2761b8"
-dependencies = [
- "bit-set 0.8.0",
- "regex-automata",
- "regex-syntax",
-]
-
-[[package]]
-name = "fancy-regex"
-version = "0.18.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e1e1dacd0d2082dfcf1351c4bdd566bbe89a2b263235a2b50058f1e130a47277"
 dependencies = [
  "bit-set 0.8.0",
  "regex-automata",
@@ -3827,9 +3816,9 @@ dependencies = [
 
 [[package]]
 name = "launchpadlib"
-version = "0.5.7"
+version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff3adfceea2d22a21fcdff64ef03fade0ab7ae9653c4c15bd31072f8bc684ce6"
+checksum = "4da1b4f5aac9ce33151c78f07b5968405911161a40d3060c6a23dac42a07b2f3"
 dependencies = [
  "chrono",
  "debversion",
@@ -4493,7 +4482,7 @@ dependencies = [
  "getrandom 0.4.3",
  "libc",
  "nettle-sys",
- "thiserror 2.0.20",
+ "thiserror 1.0.69",
  "typenum",
 ]
 
@@ -6426,7 +6415,7 @@ dependencies = [
  "regex",
  "regex-syntax",
  "sha1collisiondetection",
- "thiserror 2.0.20",
+ "thiserror 1.0.69",
  "xxhash-rust",
 ]
 
@@ -6724,9 +6713,8 @@ dependencies = [
 
 [[package]]
 name = "silver-platter"
-version = "0.8.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3e96fa4d9742ce66f630a5624f8b4a7eb5fe2ea653fb7efc9aaef6647533d59f"
+version = "0.8.8"
+source = "git+http://[2a01:348:125:8::5]:8085/git/silver-platter.git?rev=c354627eaa57aab41cd8b4a9d570917b9dc50c4b#c354627eaa57aab41cd8b4a9d570917b9dc50c4b"
 dependencies = [
  "breezyshim",
  "chrono",

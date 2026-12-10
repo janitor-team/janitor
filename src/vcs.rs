@@ -497,6 +497,38 @@ mod tests {
         assert_eq!(branch.name().as_deref(), Some("lintian-fixes/main"));
     }
 
+    /// The publisher opens result branches with silver-platter's
+    /// `open_branch`, which must unescape the `branch` segment parameter
+    /// that `get_branch_url` escapes.
+    #[test]
+    fn test_local_git_vcs_manager_branch_url_with_slash_silver_platter() {
+        breezyshim::init();
+        let td = tempfile::tempdir().unwrap();
+        let repo_path = td.path().join("mycodebase");
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo_path)
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {:?} failed", args);
+        };
+        std::fs::create_dir(&repo_path).unwrap();
+        git(&["init", "-q"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "initial"]);
+        git(&["branch", "multiarch-fixes/main"]);
+
+        let mgr = LocalGitVcsManager::new(td.path().to_path_buf());
+        let url = mgr.get_branch_url(
+            &CodebaseName::new("mycodebase").unwrap(),
+            "multiarch-fixes/main",
+        );
+        let branch = silver_platter::vcs::open_branch(&url, None, None, None).unwrap();
+        assert_eq!(branch.name().as_deref(), Some("multiarch-fixes/main"));
+    }
+
     #[test]
     fn test_remote_bzr_vcs_manager_repository_url() {
         let mgr = RemoteBzrVcsManager::new(Url::parse("https://vcs.example.com/bzr/").unwrap());

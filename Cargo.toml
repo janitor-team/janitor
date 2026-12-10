@@ -175,3 +175,8 @@ testing = ["sqlx/postgres", "sqlx/runtime-tokio", "sqlx/tls-rustls-aws-lc-rs"]
 otlp = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry"]
 utoipa = ["dep:utoipa", "janitor-types/utoipa"]
 
+
+[patch.crates-io]
+# TODO: drop once https://github.com/jelmer/silver-platter/pull/699 is released;
+# this is that change cherry-picked onto 0.8.8.
+silver-platter = { git = "http://[2a01:348:125:8::5]:8085/git/silver-platter.git", rev = "c354627eaa57aab41cd8b4a9d570917b9dc50c4b" }
