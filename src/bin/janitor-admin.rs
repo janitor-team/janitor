@@ -3,7 +3,7 @@
 //! Talks to a running janitor site instance over its public HTTP API.
 
 use clap::{Args, Parser, Subcommand};
-use janitor_types::{Campaign, RunId};
+use janitor_types::{Campaign, Role, RunId};
 use reqwest::{Client, RequestBuilder, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -54,6 +54,14 @@ enum Command {
         run_id: RunId,
         /// Log file to print (e.g. worker.log).
         name: String,
+    },
+    /// Print the merge proposal description of a run.
+    ProposalDescription {
+        /// Run ID.
+        run_id: RunId,
+        /// Role of the result branch, `main` if not set.
+        #[arg(long)]
+        role: Option<Role>,
     },
 }
 
@@ -372,6 +380,26 @@ async fn cmd_logs(client: &ApiClient, run_id: &RunId, name: &str) -> Result<(), 
         .map_err(|e| e.to_string())
 }
 
+async fn cmd_proposal_description(
+    client: &ApiClient,
+    run_id: &RunId,
+    role: Option<&Role>,
+) -> Result<(), String> {
+    let path = format!("cupboard/api/run/{}/proposal-description", run_id);
+    let mut req = client.request(reqwest::Method::GET, &path)?;
+    if let Some(role) = role {
+        req = req.query(&[("role", role.as_str())]);
+    }
+    let resp = req.send().await.map_err(|e| e.to_string())?;
+    let description = expect_success(resp)
+        .await?
+        .text()
+        .await
+        .map_err(|e| e.to_string())?;
+    println!("{}", description);
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -400,6 +428,9 @@ async fn main() -> ExitCode {
             RunCmd::List => cmd_run_list(&client).await,
         },
         Command::Logs { run_id, name } => cmd_logs(&client, &run_id, &name).await,
+        Command::ProposalDescription { run_id, role } => {
+            cmd_proposal_description(&client, &run_id, role.as_ref()).await
+        }
     };
 
     match result {
@@ -457,6 +488,27 @@ mod tests {
             } => {
                 assert_eq!(name, "worker-1");
                 assert_eq!(link.as_deref(), Some("https://worker-1.example"));
+            }
+            _ => panic!("wrong subcommand"),
+        }
+    }
+
+    #[test]
+    fn cli_parses_proposal_description_with_role() {
+        let cli = Cli::try_parse_from([
+            "janitor-admin",
+            "--url",
+            "https://example.com",
+            "proposal-description",
+            "run-1",
+            "--role",
+            "upstream",
+        ])
+        .unwrap();
+        match cli.command {
+            Command::ProposalDescription { run_id, role } => {
+                assert_eq!(run_id.as_str(), "run-1");
+                assert_eq!(role.as_ref().map(Role::as_str), Some("upstream"));
             }
             _ => panic!("wrong subcommand"),
         }
