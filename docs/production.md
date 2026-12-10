@@ -23,6 +23,10 @@ $ cat schema/state.sql | psql janitor
 $ cat schema/debian/debian.sql | psql janitor  # only if using the Debian-specific features
 ```
 
+Point `database_location` in `janitor.conf` at it. A password in the URL works
+and is left out when the URL is logged, but it is better kept in `PGPASSWORD`
+or `~/.pgpass`.
+
 Workers log in to the runner with HTTP Basic Auth. See
 [Registering workers](#registering-workers).
 
@@ -40,6 +44,8 @@ Janitor needs a running Redis server. Set `redis_location` in
 ```
 redis_location: "redis://localhost"
 ```
+
+A password in `redis_location` is left out when the URL is logged.
 
 ## Logs and artifacts
 
