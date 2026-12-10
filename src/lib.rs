@@ -7,6 +7,7 @@ pub mod logs;
 pub mod migrate_logs;
 #[cfg(feature = "otlp")]
 pub mod otlp;
+pub mod proposal_templates;
 pub mod queue;
 pub mod redis;
 pub mod schedule;
