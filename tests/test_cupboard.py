@@ -999,6 +999,37 @@ async def test_run_reprocess_logs_passes_through_runner_error(
     assert (resp.status, await resp.json()) == (404, {"reason": "no such run: run-1"})
 
 
+async def test_publish_template_variables(aiohttp_client, aiohttp_server, db):
+    async def handle_run(request):
+        return web.json_response(
+            {
+                "id": "run-1",
+                "codebase": "foo",
+                "campaign": "lintian-fixes",
+                "start_time": "2026-12-10T10:00:00+00:00",
+                "finish_time": "2026-12-10T10:05:00+00:00",
+                "result": {"applied": 3},
+            }
+        )
+
+    app = web.Application()
+    app.router.add_get("/runs/{run_id}", handle_run)
+    runner = await aiohttp_server(app)
+    client = await create_api_client(
+        aiohttp_client, db, user=None, runner_url=str(runner.make_url("/"))
+    )
+    resp = await client.get("/run/run-1/publish-template-variables?role=upstream")
+    assert resp.status == 200
+    assert await resp.json() == {
+        "log_id": "run-1",
+        "campaign": "lintian-fixes",
+        "role": "upstream",
+        "codebase": "foo",
+        "applied": 3,
+        "codemod": {"applied": 3},
+    }
+
+
 async def test_reprocess_logs_bulk_requires_admin(aiohttp_client, db):
     client = await create_api_client(aiohttp_client, db, user=None)
     resp = await client.post("/reprocess-logs")
