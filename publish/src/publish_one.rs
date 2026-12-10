@@ -10,43 +10,14 @@ use breezyshim::forge::{determine_title, Forge, MergeProposal};
 use breezyshim::repository::Repository;
 use breezyshim::transport::Transport;
 use breezyshim::RevisionId;
+use janitor::proposal_templates::{load_template_env, render_description};
 use janitor_types::{Campaign, RunId};
-use minijinja::{Environment, Value};
+use minijinja::Environment;
 use silver_platter::publish::{publish_changes, DescriptionFormat, Error as SvpPublishError};
 use silver_platter::utils::merge_conflicts;
 use silver_platter::vcs::{full_branch_url, open_branch, BranchOpenError};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-
-fn debdiff_is_empty(debdiff: &str) -> Result<bool, minijinja::Error> {
-    Ok(janitor::debdiff::debdiff_is_empty(debdiff))
-}
-
-fn markdownify_debdiff(debdiff: &str) -> Result<String, minijinja::Error> {
-    Ok(janitor::debdiff::markdownify_debdiff(debdiff))
-}
-
-fn parseaddr(addr: &str) -> Result<Value, minijinja::Error> {
-    let (name, email) = debian_changelog::parseaddr(addr);
-
-    Ok(if let Some(name) = name {
-        minijinja::Value::from_iter(vec![Value::from(name), Value::from(email)])
-    } else {
-        minijinja::Value::from_iter(vec![Value::from(()), Value::from(email)])
-    })
-}
-
-fn load_template_env(path: &Path) -> Environment<'_> {
-    let mut environment = Environment::new();
-    environment.set_loader(minijinja::path_loader(path));
-    environment.set_trim_blocks(true);
-    environment.set_lstrip_blocks(true);
-
-    environment.add_function("debdiff_is_empty", debdiff_is_empty);
-    environment.add_function("markdownify_debdiff", markdownify_debdiff);
-    environment.add_function("parseaddr", parseaddr);
-    environment
-}
+use std::path::PathBuf;
 
 /// Run the blocking publish operation off the async executor.
 pub(crate) async fn run_publish_task(
@@ -63,14 +34,7 @@ pub(crate) async fn run_publish_task(
                 })?
                 .with_file_name("proposal-templates"),
         };
-        let mut template_env = load_template_env(&templates_dir);
-        template_env.add_global(
-            "external_url",
-            request
-                .external_url
-                .as_ref()
-                .map(|url| url.as_str().trim_end_matches('/').to_string()),
-        );
+        let template_env = load_template_env(&templates_dir, request.external_url.as_ref());
 
         publish_one(template_env, &request, &mut Some(Vec::new()))
             .map(Into::into)
@@ -546,6 +510,38 @@ fn template_context(
     context
 }
 
+/// The variables of a run's merge proposal description templates.
+pub fn description_variables(
+    log_id: &RunId,
+    campaign: &Campaign,
+    role: &str,
+    codemod_result: &serde_json::Value,
+    extra_context: Option<&serde_json::Value>,
+    debdiff: Option<&[u8]>,
+) -> serde_json::Value {
+    let mut vs = serde_json::json!({
+        "log_id":  log_id,
+        "campaign": campaign,
+        "role": role,
+    });
+    for (key, value) in template_context(codemod_result, extra_context) {
+        vs[key] = value;
+    }
+    vs["codemod"] = codemod_result.clone();
+    if let Some(debdiff) = debdiff {
+        match std::str::from_utf8(debdiff) {
+            Ok(debdiff_str) => {
+                vs["debdiff"] = debdiff_str.into();
+            }
+            Err(e) => {
+                log::warn!("Debdiff contains invalid UTF-8: {}", e);
+                vs["debdiff"] = format!("(Binary diff - {} bytes)", debdiff.len()).into();
+            }
+        }
+    }
+    vs
+}
+
 /// Publish changes from a source branch to a target branch for the
 /// given mode (propose, push, etc.), generating descriptions and commit
 /// messages from the campaign templates.
@@ -576,43 +572,22 @@ pub fn publish(
     let get_proposal_description = |description_format: DescriptionFormat,
                                     _existing_proposal: Option<&MergeProposal>|
      -> String {
-        let mut vs = serde_json::json!({
-            "log_id":  log_id,
-            "campaign": campaign,
-            "role": role,
-        });
-        for (key, value) in template_context(codemod_result, extra_context.as_ref()) {
-            vs[key] = value;
-        }
-        vs["codemod"] = codemod_result.clone();
-        if let Some(debdiff) = debdiff.as_ref() {
-            match std::str::from_utf8(debdiff) {
-                Ok(debdiff_str) => {
-                    vs["debdiff"] = debdiff_str.into();
-                }
-                Err(e) => {
-                    log::warn!("Debdiff contains invalid UTF-8: {}", e);
-                    vs["debdiff"] = format!("(Binary diff - {} bytes)", debdiff.len()).into();
-                }
-            }
-        }
-        let template_name = if description_format == DescriptionFormat::Markdown {
-            format!("{}.md", campaign)
-        } else {
-            format!("{}.txt", campaign)
-        };
-        let template = match template_env.get_template(&template_name) {
-            Ok(template) => template,
-            Err(e) => {
-                log::warn!("Template {} not found: {}, using default", template_name, e);
-                // Return a simple default description
-                return format!("Changes for {} ({})", campaign, log_id);
-            }
-        };
-        match template.render(vs) {
+        let vs = description_variables(
+            log_id,
+            campaign,
+            role,
+            codemod_result,
+            extra_context.as_ref(),
+            debdiff.as_deref(),
+        );
+        match render_description(&template_env, campaign, description_format, vs) {
             Ok(rendered) => rendered,
             Err(e) => {
-                log::warn!("Template rendering failed: {}, using default", e);
+                log::warn!(
+                    "Rendering the {} description failed: {}, using default",
+                    campaign,
+                    e
+                );
                 format!("Changes for {} ({})", campaign, log_id)
             }
         }
@@ -868,21 +843,6 @@ impl From<(PublishOneResult, String)> for crate::PublishOneResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_templates_are_not_html_escaped() {
-        let mut env = load_template_env(Path::new("."));
-        let context = serde_json::json!({"value": "debian/upstream & <b>"});
-        for name in ["title", "commit_message"] {
-            let rendered = env.render_named_str(name, "{{ value }}", &context).unwrap();
-            assert_eq!(rendered, "debian/upstream & <b>", "{}", name);
-        }
-        for name in ["lintian-fixes.md", "lintian-fixes.txt"] {
-            env.add_template(name, "{{ value }}").unwrap();
-            let rendered = env.get_template(name).unwrap().render(&context).unwrap();
-            assert_eq!(rendered, "debian/upstream & <b>", "{}", name);
-        }
-    }
 
     #[test]
     fn test_drop_env() {

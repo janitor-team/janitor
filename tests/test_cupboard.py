@@ -89,10 +89,12 @@ async def create_client(
     return await aiohttp_client(app)
 
 
-async def create_api_client(aiohttp_client, db, *, user, runner_url=None):
+async def create_api_client(
+    aiohttp_client, db, *, user, runner_url=None, publisher_url=None
+):
     config = read_config_string("oauth2_provider {}\n")
     app = create_api_app(
-        config=config, publisher_url=None, runner_url=runner_url, db=db
+        config=config, publisher_url=publisher_url, runner_url=runner_url, db=db
     )
     app.middlewares.insert(0, _user_middleware(user))
     return await aiohttp_client(app)
@@ -995,6 +997,26 @@ async def test_run_reprocess_logs_passes_through_runner_error(
     )
     resp = await client.post("/run/run-1/reprocess-logs")
     assert (resp.status, await resp.json()) == (404, {"reason": "no such run: run-1"})
+
+
+async def test_run_variables(aiohttp_client, aiohttp_server, db):
+    variables = {"log_id": "run-1", "campaign": "lintian-fixes", "role": "upstream"}
+    received = []
+
+    async def handle(request):
+        received.append({"path": request.path, **request.query})
+        return web.json_response(variables)
+
+    app = web.Application()
+    app.router.add_get("/run/{run_id}/variables", handle)
+    publisher = await aiohttp_server(app)
+    client = await create_api_client(
+        aiohttp_client, db, user=None, publisher_url=str(publisher.make_url("/"))
+    )
+    resp = await client.get("/run/run-1/variables?role=upstream")
+    assert resp.status == 200
+    assert await resp.json() == variables
+    assert received == [{"path": "/run/run-1/variables", "role": "upstream"}]
 
 
 async def test_reprocess_logs_bulk_requires_admin(aiohttp_client, db):

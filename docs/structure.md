@@ -14,3 +14,4 @@
   - `run list` - list active runs
   - `run kill <run-id>` - kill an active run
   - `logs <run-id> <name>` - print a log file of a run, e.g. `worker.log`
+  - `render-publish-template <run-id> --template-env-path <dir> [--role <role>] [--format markdown|plain|html]` - print the merge proposal description of a run

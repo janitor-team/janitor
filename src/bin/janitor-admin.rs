@@ -3,12 +3,15 @@
 //! Talks to a running janitor site instance over its public HTTP API.
 
 use clap::{Args, Parser, Subcommand};
-use janitor_types::{Campaign, RunId};
+use janitor::proposal_templates::{load_template_env, render_description};
+use janitor_types::{Campaign, Role, RunId};
 use reqwest::{Client, RequestBuilder, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use silver_platter::publish::DescriptionFormat;
 use std::collections::HashMap;
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 #[derive(Parser)]
@@ -54,6 +57,20 @@ enum Command {
         run_id: RunId,
         /// Log file to print (e.g. worker.log).
         name: String,
+    },
+    /// Print the merge proposal description of a run.
+    RenderPublishTemplate {
+        /// Run ID.
+        run_id: RunId,
+        /// Directory with the merge proposal templates.
+        #[arg(long)]
+        template_env_path: PathBuf,
+        /// Role of the branch.
+        #[arg(long)]
+        role: Option<Role>,
+        /// Description format.
+        #[arg(long, default_value = "markdown")]
+        format: DescriptionFormat,
     },
 }
 
@@ -141,6 +158,14 @@ struct WorkerInfo {
     name: String,
     link: Option<String>,
     run_count: i64,
+}
+
+/// The template variables of a run, as the publisher returns them.
+#[derive(Debug, Deserialize, Serialize)]
+struct Variables {
+    campaign: Campaign,
+    #[serde(flatten)]
+    rest: serde_json::Map<String, Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -372,6 +397,42 @@ async fn cmd_logs(client: &ApiClient, run_id: &RunId, name: &str) -> Result<(), 
         .map_err(|e| e.to_string())
 }
 
+fn render(
+    template_env_path: &Path,
+    external_url: &Url,
+    format: DescriptionFormat,
+    variables: &Variables,
+) -> Result<String, String> {
+    let env = load_template_env(template_env_path, Some(external_url));
+    render_description(&env, &variables.campaign, format, variables).map_err(|e| e.to_string())
+}
+
+async fn cmd_render_publish_template(
+    client: &ApiClient,
+    run_id: &RunId,
+    template_env_path: &Path,
+    role: Option<&Role>,
+    format: DescriptionFormat,
+) -> Result<(), String> {
+    let path = format!("cupboard/api/run/{}/variables", run_id);
+    let resp = client
+        .request(reqwest::Method::GET, &path)?
+        .query(&[("role", role.map(Role::as_str))])
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let variables: Variables = expect_success(resp)
+        .await?
+        .json()
+        .await
+        .map_err(|e| e.to_string())?;
+    println!(
+        "{}",
+        render(template_env_path, &client.base, format, &variables)?
+    );
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -400,6 +461,15 @@ async fn main() -> ExitCode {
             RunCmd::List => cmd_run_list(&client).await,
         },
         Command::Logs { run_id, name } => cmd_logs(&client, &run_id, &name).await,
+        Command::RenderPublishTemplate {
+            run_id,
+            template_env_path,
+            role,
+            format,
+        } => {
+            cmd_render_publish_template(&client, &run_id, &template_env_path, role.as_ref(), format)
+                .await
+        }
     };
 
     match result {
@@ -460,6 +530,50 @@ mod tests {
             }
             _ => panic!("wrong subcommand"),
         }
+    }
+
+    #[test]
+    fn render_uses_the_campaign_template_for_the_format() {
+        let templates = tempfile::tempdir().unwrap();
+        std::fs::write(
+            templates.path().join("lintian-fixes.md"),
+            "{% for entry in applied %}* {{ entry.summary }}\n{% endfor %}\
+             Build and test logs: {{ external_url }}/run/{{ log_id }}",
+        )
+        .unwrap();
+        std::fs::write(
+            templates.path().join("lintian-fixes.txt"),
+            "{% for entry in codemod.applied %}{{ entry.summary }} ({{ role }})\n{% endfor %}",
+        )
+        .unwrap();
+        let variables: Variables = serde_json::from_str(
+            r#"{"log_id": "run-1", "campaign": "lintian-fixes", "role": "main", "codebase": "foo",
+                "applied": [{"summary": "Use secure URI."}],
+                "codemod": {"applied": [{"summary": "Use secure URI."}]}}"#,
+        )
+        .unwrap();
+        let external_url = Url::parse("https://janitor.example/").unwrap();
+        assert_eq!(
+            render(
+                templates.path(),
+                &external_url,
+                DescriptionFormat::Markdown,
+                &variables
+            ),
+            Ok(
+                "* Use secure URI.\nBuild and test logs: https://janitor.example/run/run-1"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            render(
+                templates.path(),
+                &external_url,
+                DescriptionFormat::Plain,
+                &variables
+            ),
+            Ok("Use secure URI. (main)\n".to_string())
+        );
     }
 
     #[test]
