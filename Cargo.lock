@@ -3465,6 +3465,7 @@ dependencies = [
  "shlex 2.0.1",
  "silver-platter",
  "sqlx",
+ "tempfile",
  "tokio",
  "tower 0.5.3",
  "url",
@@ -3532,10 +3533,12 @@ name = "janitor-service"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "log",
  "metrics",
  "metrics-exporter-prometheus",
  "metrics-process",
  "metrics-util",
+ "nix",
  "reqwest",
  "tokio",
  "tower 0.5.3",

@@ -519,37 +519,20 @@ fn strip_branch_segment(segment: &str) -> &str {
     segment
 }
 
-const GIT_BACKEND_TERM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
-const GIT_BACKEND_REAP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// Signal the whole process group. A missing group (ESRCH) is treated
-/// as success: it just means the backend already exited. Any other
-/// errno is logged and swallowed -- we never want to panic trying to
-/// clean up a child.
-#[cfg(unix)]
-fn signal_backend_group(raw_pid: u32, signal: nix::sys::signal::Signal) {
-    use nix::sys::signal::killpg;
-    use nix::unistd::Pid;
-    match killpg(Pid::from_raw(raw_pid as i32), signal) {
-        Ok(()) | Err(nix::errno::Errno::ESRCH) => {}
-        Err(e) => warn!(
-            "git http-backend: failed to {} process group {}: {}",
-            signal, raw_pid, e
-        ),
-    }
-}
-
-/// Wait up to `limit` for the backend to exit. Returns `true` if it
-/// did.
-async fn wait_backend(process: &mut tokio::process::Child, limit: std::time::Duration) -> bool {
-    tokio::time::timeout(limit, process.wait()).await.is_ok()
-}
+/// How an http-backend whose client went away is stopped. SIGTERM
+/// first lets git remove its own ref lockfiles. The whole process group
+/// is signalled so grandchildren that inherit the pipes go too.
+const GIT_BACKEND_TERMINATION: janitor_service::process::Termination =
+    janitor_service::process::Termination {
+        name: "git http-backend",
+        process_group: true,
+        term_timeout: std::time::Duration::from_secs(2),
+        kill_timeout: std::time::Duration::from_secs(10),
+    };
 
 /// Scope guard: on drop, if it was given the http-backend's output,
-/// read the rest of it and wait for the backend to exit. Otherwise
-/// SIGTERM its process group, wait up to `GIT_BACKEND_TERM_TIMEOUT`,
-/// then SIGKILL and wait up to `GIT_BACKEND_REAP_TIMEOUT`. SIGTERM
-/// first lets git remove its own ref lockfiles.
+/// read the rest of it and wait for the backend to exit. Otherwise stop
+/// the backend with `GIT_BACKEND_TERMINATION`.
 struct BackendReaper {
     process: Option<tokio::process::Child>,
     stdout: Option<tokio::io::BufReader<tokio::process::ChildStdout>>,
@@ -575,58 +558,30 @@ impl Drop for BackendReaper {
         let Some(mut process) = self.process.take() else {
             return;
         };
-        if matches!(process.try_wait(), Ok(Some(_))) {
-            return;
+        match self.stdout.take() {
+            Some(stdout) => {
+                if !matches!(process.try_wait(), Ok(Some(_))) {
+                    tokio::spawn(finish_backend(process, stdout));
+                }
+            }
+            None => GIT_BACKEND_TERMINATION.stop(process),
         }
-        let stdout = self.stdout.take();
-        tokio::spawn(async move { reap_backend(&mut process, stdout).await });
     }
 }
 
-async fn reap_backend(
-    process: &mut tokio::process::Child,
-    stdout: Option<tokio::io::BufReader<tokio::process::ChildStdout>>,
+/// Drain git's output so it doesn't block on write, then wait for it to
+/// finish the push.
+async fn finish_backend(
+    mut process: tokio::process::Child,
+    mut stdout: tokio::io::BufReader<tokio::process::ChildStdout>,
 ) {
-    let Some(raw_pid) = process.id() else {
-        // Already reaped by someone else; just surface any error.
-        if let Err(e) = process.wait().await {
-            warn!("git http-backend wait failed: {}", e);
+    tokio::spawn(async move {
+        if let Err(e) = tokio::io::copy(&mut stdout, &mut tokio::io::sink()).await {
+            debug!("git http-backend output after the client left: {}", e);
         }
-        return;
-    };
-
-    #[cfg(unix)]
-    {
-        use nix::sys::signal::Signal;
-        // Drain git's output so it doesn't block on write, then wait for it to finish the push.
-        if let Some(mut stdout) = stdout {
-            tokio::spawn(async move {
-                if let Err(e) = tokio::io::copy(&mut stdout, &mut tokio::io::sink()).await {
-                    debug!("git http-backend output after the client left: {}", e);
-                }
-            });
-            if let Err(e) = process.wait().await {
-                warn!("git http-backend wait failed: {}", e);
-            }
-            return;
-        }
-        signal_backend_group(raw_pid, Signal::SIGTERM);
-        if wait_backend(process, GIT_BACKEND_TERM_TIMEOUT).await {
-            return;
-        }
-        signal_backend_group(raw_pid, Signal::SIGKILL);
-        if !wait_backend(process, GIT_BACKEND_REAP_TIMEOUT).await {
-            warn!(
-                "git http-backend session {} still alive {}s after SIGKILL",
-                raw_pid,
-                GIT_BACKEND_REAP_TIMEOUT.as_secs()
-            );
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = process.start_kill();
-        let _ = wait_backend(process, GIT_BACKEND_REAP_TIMEOUT).await;
+    });
+    if let Err(e) = process.wait().await {
+        warn!("git http-backend wait failed: {}", e);
     }
 }
 

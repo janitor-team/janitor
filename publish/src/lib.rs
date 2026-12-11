@@ -700,6 +700,18 @@ impl std::fmt::Display for WorkerInvalidResponse {
 
 impl std::error::Error for WorkerInvalidResponse {}
 
+/// How a `janitor-publish-one` whose future was dropped is stopped.
+/// It installs no SIGTERM handler yet, so SIGTERM ends it at once and the
+/// grace period is not load-bearing until it has one, see
+/// https://github.com/janitor-team/janitor/issues/2658.
+const PUBLISH_ONE_TERMINATION: janitor_service::process::Termination =
+    janitor_service::process::Termination {
+        name: "janitor-publish-one",
+        process_group: false,
+        term_timeout: std::time::Duration::from_secs(5),
+        kill_timeout: std::time::Duration::from_secs(10),
+    };
+
 /// Run a worker process with the given arguments and request.
 ///
 /// # Arguments
@@ -713,12 +725,14 @@ async fn run_worker_process(
     args: Vec<String>,
     request: PublishOneRequest,
 ) -> Result<Result<PublishOneResult, PublishOneError>, WorkerInvalidResponse> {
-    let mut p = tokio::process::Command::new(&args[0])
+    let child = tokio::process::Command::new(&args[0])
         .args(&args[1..])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()?;
+    let mut child = janitor_service::process::StopOnDrop::new(child, PUBLISH_ONE_TERMINATION);
+    let p = child.child();
 
     use tokio::io::AsyncWriteExt;
     if let Some(stdin) = p.stdin.as_mut() {
@@ -2550,6 +2564,32 @@ mod tests {
             )
             .await
             .expect("run_worker_process still waits for the child after 5 s")
+        }
+
+        #[tokio::test]
+        async fn run_worker_process_sends_sigterm_when_dropped() {
+            let dir = tempfile::tempdir().unwrap();
+            let (ready, term) = (dir.path().join("ready"), dir.path().join("term"));
+            let script = format!(
+                "trap 'echo term > {}; exit 0' TERM; touch {}; while :; do sleep 0.05; done",
+                term.display(),
+                ready.display()
+            );
+            let args = vec!["sh".to_string(), "-c".to_string(), script];
+            let wait_for = |path: std::path::PathBuf, what: &'static str| async move {
+                let deadline = std::time::Instant::now() + PUBLISH_ONE_TERMINATION.term_timeout / 2;
+                while !path.exists() {
+                    assert!(std::time::Instant::now() < deadline, "{what}");
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            };
+            // Drop the future as soon as the child has set its trap.
+            tokio::select! {
+                _ = run_worker_process(args, worker_request()) => panic!("the child exited by itself"),
+                _ = wait_for(ready, "the child never started") => {}
+            }
+            // SIGTERM, not the SIGKILL that follows `term_timeout` later.
+            wait_for(term, "the child never got SIGTERM").await;
         }
 
         /// The child's answer, around its branch name.
