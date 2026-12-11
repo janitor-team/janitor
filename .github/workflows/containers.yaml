@@ -12,6 +12,27 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  warm-cache:
+    name: Rebuild with a warm cache
+    # The Rust images keep cargo's target dir in a cache mount. A second
+    # build from sources with older mtimes must still ship the second
+    # version.
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Build mail_filter twice
+        run: |
+          set -ex
+          src=mail-filter/src/bin/janitor-mail-filter.rs
+          podman build -f Dockerfile_mail_filter -t warm-cache:first .
+          sed -i 's|janitor.debian.net/api|example.com/v2|' "$src"
+          grep -q example.com/v2 "$src"
+          find . -path ./.git -prune -o -exec touch -h -d 2000-01-01 {} +
+          podman build -f Dockerfile_mail_filter -t warm-cache:second .
+          podman run --rm warm-cache:second --help | grep -F example.com/v2
+
   build:
     name: Build and Push
     # https://github.com/actions/runner-images
