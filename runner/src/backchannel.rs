@@ -14,7 +14,7 @@ pub enum Error {
     NotFound,
 
     /// Failure in the communication with the intermediary.
-    IntermediaryFailure(reqwest::Error),
+    IntermediaryFailure(reqwest_middleware::Error),
 
     /// Failure to ping the job that's not retriable.
     FatalFailure(String),
@@ -46,7 +46,29 @@ impl std::error::Error for Error {
 
 impl From<reqwest::Error> for Error {
     fn from(e: reqwest::Error) -> Self {
+        Error::IntermediaryFailure(e.into())
+    }
+}
+
+impl From<reqwest_middleware::Error> for Error {
+    fn from(e: reqwest_middleware::Error) -> Self {
         Error::IntermediaryFailure(e)
+    }
+}
+
+fn error_status(err: &Error) -> Option<reqwest::StatusCode> {
+    match err {
+        Error::IntermediaryFailure(reqwest_middleware::Error::Reqwest(e)) => e.status(),
+        _ => None,
+    }
+}
+
+fn is_transport_error(err: &Error) -> bool {
+    match err {
+        Error::IntermediaryFailure(reqwest_middleware::Error::Reqwest(e)) => {
+            e.is_connect() || e.is_timeout() || e.is_request()
+        }
+        _ => false,
     }
 }
 
@@ -120,21 +142,24 @@ impl JenkinsBackchannel {
         Self { my_url }
     }
 
-    async fn get_job(&self, session: reqwest::Client) -> Result<serde_json::Value, reqwest::Error> {
+    async fn get_job(
+        &self,
+        session: reqwest_middleware::ClientWithMiddleware,
+    ) -> Result<serde_json::Value, Error> {
         let url = self
             .my_url
             .join("api/json")
             .expect("static relative \"api/json\" always joins onto a valid base URL");
         log::info!("Fetching Jenkins URL {}", url);
         let resp = session.get(url).send().await?;
-        resp.json().await
+        Ok(resp.json().await?)
     }
 }
 
 #[async_trait]
 impl Backchannel for JenkinsBackchannel {
     async fn kill(&self) -> Result<(), Error> {
-        let session = reqwest::Client::new();
+        let session = janitor::http::client();
         let url = self
             .my_url
             .join("stop")
@@ -176,21 +201,15 @@ impl Backchannel for JenkinsBackchannel {
             .my_url
             .join("logText/progressiveText")
             .map_err(|e| Error::FatalFailure(format!("Invalid Jenkins URL join: {}", e)))?;
-        let resp = reqwest::get(url)
-            .await
-            .map_err(Error::IntermediaryFailure)?;
-        Ok(resp
-            .bytes()
-            .await
-            .map_err(Error::IntermediaryFailure)?
-            .to_vec())
+        let resp = reqwest::get(url).await.map_err(Error::from)?;
+        Ok(resp.bytes().await.map_err(Error::from)?.to_vec())
     }
 
     async fn ping(&self, expected_log_id: &RunId) -> Result<(), Error> {
-        let session = reqwest::Client::new();
+        let session = janitor::http::client();
         let job = match self.get_job(session).await {
             Ok(job) => job,
-            Err(e) if e.status() == Some(reqwest::StatusCode::NOT_FOUND) => {
+            Err(e) if error_status(&e) == Some(reqwest::StatusCode::NOT_FOUND) => {
                 return Err(Error::NotFound)
             }
             Err(_) => return Err(Error::PingTimeout),
@@ -207,10 +226,10 @@ impl Backchannel for JenkinsBackchannel {
     }
 
     async fn get_health_status(&self, _expected_log_id: &RunId) -> Result<HealthStatus, Error> {
-        let session = reqwest::Client::new();
+        let session = janitor::http::client();
         let job = match self.get_job(session).await {
             Ok(job) => job,
-            Err(e) if e.status() == Some(reqwest::StatusCode::NOT_FOUND) => {
+            Err(e) if error_status(&e) == Some(reqwest::StatusCode::NOT_FOUND) => {
                 return Ok(HealthStatus {
                     alive: false,
                     current_run_id: None,
@@ -271,34 +290,37 @@ impl PollingBackchannel {
         Self { my_url }
     }
 
-    async fn get_log_id(&self, session: reqwest::Client) -> Result<String, reqwest::Error> {
+    async fn get_log_id(
+        &self,
+        session: reqwest_middleware::ClientWithMiddleware,
+    ) -> Result<String, Error> {
         let url = self
             .my_url
             .join("log-id")
             .expect("static relative \"log-id\" always joins onto a valid base URL");
         log::info!("Fetching log ID from URL {}", url);
         let resp = session.get(url).send().await?;
-        resp.text().await
+        Ok(resp.text().await?)
     }
 
     async fn get_status_info(
         &self,
-        session: reqwest::Client,
-    ) -> Result<serde_json::Value, reqwest::Error> {
+        session: reqwest_middleware::ClientWithMiddleware,
+    ) -> Result<serde_json::Value, Error> {
         let url = self
             .my_url
             .join("status")
             .expect("static relative \"status\" always joins onto a valid base URL");
         log::info!("Fetching status from URL {}", url);
         let resp = session.get(url).send().await?;
-        resp.json().await
+        Ok(resp.json().await?)
     }
 }
 
 #[async_trait]
 impl Backchannel for PollingBackchannel {
     async fn kill(&self) -> Result<(), Error> {
-        let session = reqwest::Client::new();
+        let session = janitor::http::client();
         let url = self
             .my_url
             .join("kill")
@@ -315,7 +337,7 @@ impl Backchannel for PollingBackchannel {
     }
 
     async fn terminate(&self, log_id: &RunId) -> Result<(), Error> {
-        let session = reqwest::Client::new();
+        let session = janitor::http::client();
         let url = self
             .my_url
             .join("terminate")
@@ -329,8 +351,7 @@ impl Backchannel for PollingBackchannel {
                 log_id: log_id.clone(),
             })
             .send()
-            .await
-            .map_err(Error::IntermediaryFailure)?;
+            .await?;
 
         if response.status().is_success() {
             Ok(())
@@ -341,7 +362,7 @@ impl Backchannel for PollingBackchannel {
     }
 
     async fn list_log_files(&self) -> Result<Vec<String>, Error> {
-        let session = reqwest::Client::new();
+        let session = janitor::http::client();
         let url = self
             .my_url
             .join("logs")
@@ -359,13 +380,12 @@ impl Backchannel for PollingBackchannel {
             .get(url)
             .header(reqwest::header::ACCEPT, "application/json")
             .send()
-            .await
-            .map_err(Error::IntermediaryFailure)?;
-        Ok(resp.json().await.map_err(Error::IntermediaryFailure)?)
+            .await?;
+        Ok(resp.json().await.map_err(Error::from)?)
     }
 
     async fn get_log_file(&self, name: &str) -> Result<Vec<u8>, Error> {
-        let session = reqwest::Client::new();
+        let session = janitor::http::client();
         // `Url::join` replaces the last path segment when the base
         // has no trailing slash, so chained joins like
         // `my_url.join("logs")?.join("worker.log")` resolve to
@@ -381,27 +401,19 @@ impl Backchannel for PollingBackchannel {
 
         log::info!("Fetching log file at URL {}", url);
 
-        let resp = session
-            .get(url)
-            .send()
-            .await
-            .map_err(Error::IntermediaryFailure)?;
-        Ok(resp
-            .bytes()
-            .await
-            .map_err(Error::IntermediaryFailure)?
-            .to_vec())
+        let resp = session.get(url).send().await?;
+        Ok(resp.bytes().await.map_err(Error::from)?.to_vec())
     }
 
     async fn ping(&self, expected_log_id: &RunId) -> Result<(), Error> {
-        let session = reqwest::Client::new();
+        let session = janitor::http::client();
 
         let log_id = match self.get_log_id(session).await {
             Ok(log_id) => log_id,
             Err(e) => {
                 // Connection errors should be IntermediaryFailure, other errors are timeouts
-                if e.is_connect() || e.is_timeout() || e.is_request() {
-                    return Err(Error::IntermediaryFailure(e));
+                if is_transport_error(&e) {
+                    return Err(e);
                 } else {
                     return Err(Error::PingTimeout);
                 }
@@ -419,7 +431,7 @@ impl Backchannel for PollingBackchannel {
     }
 
     async fn get_health_status(&self, expected_log_id: &RunId) -> Result<HealthStatus, Error> {
-        let session = reqwest::Client::new();
+        let session = janitor::http::client();
 
         // Try to get detailed status first
         if let Ok(status_info) = self.get_status_info(session.clone()).await {

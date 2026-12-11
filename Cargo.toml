@@ -48,11 +48,13 @@ tracing = "0.1.41"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 redis = { workspace = true }
 pyo3 = { workspace = true, features = ["auto-initialize"] }
-opentelemetry = { version = "0.33", optional = true }
-opentelemetry_sdk = { version = "0.33", features = ["rt-tokio"], optional = true }
+opentelemetry = "0.32"
+opentelemetry_sdk = { version = "0.32", features = ["rt-tokio"], optional = true }
 # OTLP over HTTP/protobuf. http-proto keeps the dep tree off tonic/grpc.
-opentelemetry-otlp = { version = "0.33", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace"], optional = true }
-tracing-opentelemetry = { version = "0.34", optional = true }
+opentelemetry-otlp = { version = "0.32", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace"], optional = true }
+tracing-opentelemetry = { version = "0.33", optional = true }
+reqwest-middleware = { workspace = true }
+reqwest-tracing = { workspace = true }
 object_store = { version = "0.14", features = ["aws", "fs"] }
 tokio-util = { version = "0.7", features = ["io"] }
 utoipa = { workspace = true, optional = true }
@@ -75,6 +77,8 @@ sqlx-postgres = { version = "0.9", features = ["chrono", "time"] }
 sqlx-core = { version = "0.9", features = ["chrono"] }
 pyo3 = "0.30"
 reqwest = { version = "0.13", features = ["blocking"] }
+reqwest-middleware = { version = "0.5", features = ["json"] }
+reqwest-tracing = { version = "0.7", features = ["opentelemetry_0_32"] }
 pyo3-log = "0.13"
 breezyshim = "0.8"
 #breezyshim = { path = "../breezyshim/trunk" }
@@ -128,6 +132,6 @@ debian = ["dep:debversion"]
 gcp = ["stackdriver_logger", "gcs"]
 gcs = ["object_store/gcp"]
 testing = ["sqlx/postgres", "sqlx/runtime-tokio", "sqlx/tls-rustls-aws-lc-rs"]
-otlp = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry"]
+otlp = ["dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry"]
 utoipa = ["dep:utoipa", "janitor-types/utoipa"]
 
