@@ -25,9 +25,10 @@ bzr_location: "http://localhost:9929"
 # Redis
 redis_location: "redis://localhost"
 
-# Zipkin server for distributed tracing. Optional; tracing is skipped if
-# unset.
-# zipkin_address: "http://localhost:9411"
+# OTLP collector endpoint for distributed tracing. Optional; tracing is
+# skipped if unset. Spans are sent over HTTP/protobuf. Modern zipkin
+# servers accept OTLP natively on /v1/traces.
+# otlp_endpoint: "http://localhost:4318/v1/traces"
 
 # User agent sent on outgoing HTTP requests. Optional; defaults to
 # "janitor/<version>" if unset.

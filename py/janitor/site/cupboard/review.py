@@ -4,13 +4,12 @@ import html
 import logging
 from asyncio import TimeoutError
 
-import aiozipkin
 import asyncpg
 from aiohttp import ClientConnectorError, ClientResponseError, web
 from breezy.revision import NULL_REVISION
 from yarl import URL
 
-from janitor import state
+from janitor import state, tracing
 
 from ..common import render_template_for_request
 from . import iter_needs_review
@@ -69,7 +68,7 @@ async def generate_review(
     limit=100,
     reviewed=None,
 ):
-    span = aiozipkin.request_span(request)
+    span = tracing.request_span(request)
 
     if request.get("user"):
         reviewer = request["user"].get("email")

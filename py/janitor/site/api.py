@@ -19,7 +19,6 @@ import json
 import logging
 from typing import Optional
 
-import aiozipkin
 import asyncpg
 import mimeparse
 from aiohttp import (
@@ -47,6 +46,7 @@ from yarl import URL
 from janitor import version_string
 from janitor.config import Config
 
+from .. import tracing
 from ..vcs import VcsManager
 from . import (
     BuildDiffUnavailable,
@@ -424,7 +424,7 @@ async def handle_queue(request):
         except ValueError as e:
             raise web.HTTPBadRequest(text="limit must be an integer") from e
     url = URL(request.app["runner_url"]) / "queue"
-    span = aiozipkin.request_span(request)
+    span = tracing.request_span(request)
     with span.new_child("runner:queue"):
         async with request.app["http_client_session"].get(url, params=params) as resp:
             return web.json_response(await resp.json(), status=resp.status)
@@ -472,7 +472,7 @@ async def handle_diff(request):
 
 async def serve_run_diff(request, run_id):
     role = request.query.get("role", "main")
-    span = aiozipkin.request_span(request)
+    span = tracing.request_span(request)
     url = URL(request.app["runner_url"]) / "runs" / run_id
     with span.new_child("runner:get-run"):
         async with request.app["http_client_session"].get(url) as resp:
@@ -558,7 +558,7 @@ class ArchiveDiffUnavailableSchema(Schema):
 async def handle_archive_diff(request):
     run_id = request.match_info["run_id"]
     kind = request.match_info["kind"]
-    span = aiozipkin.request_span(request)
+    span = tracing.request_span(request)
     filter_boring = "filter_boring" in request.query
 
     try:
@@ -656,7 +656,7 @@ async def handle_run_post(request, verdict=None, review_comment=None):
         run_id = request.match_info["run_id"]
 
         check_logged_in(request)
-        span = aiozipkin.request_span(request)
+        span = tracing.request_span(request)
         if verdict:
             with span.new_child("sql:update-run"):
                 try:
@@ -717,7 +717,7 @@ class RunSchema(Schema):
 @routes.get("/run/{run_id}", name="run")
 async def handle_run(request):
     run_id = request.match_info["run_id"]
-    span = aiozipkin.request_span(request)
+    span = tracing.request_span(request)
     with span.new_child("runner:get-run"):
         run = await fetch_run_detail(
             request.app["http_client_session"], request.app["runner_url"], run_id
@@ -784,7 +784,7 @@ class RunnerStatusSchema(Schema):
 @routes.get("/runner/status", name="runner-status")
 async def handle_runner_status(request):
     url = URL(request.app["runner_url"]) / "status"
-    span = aiozipkin.request_span(request)
+    span = tracing.request_span(request)
     with span.new_child("runner:status"):
         try:
             async with request.app["http_client_session"].get(url) as resp:
@@ -813,7 +813,7 @@ async def handle_runner_status(request):
 async def handle_runner_log_index(request):
     run_id = request.match_info["run_id"]
     url = URL(request.app["runner_url"]) / "log" / run_id
-    span = aiozipkin.request_span(request)
+    span = tracing.request_span(request)
     with span.new_child("runner:log-list"):
         resp = await request_backend(request, "GET", url, "runner")
     if resp.status != 200:
@@ -846,7 +846,7 @@ async def handle_runner_log_index(request):
 @response_schema(ErrorSchema(), 501, description="kill not supported")
 @routes.post("/active-runs/{run_id}/kill", name="run-kill")
 async def handle_runner_kill(request):
-    span = aiozipkin.request_span(request)
+    span = tracing.request_span(request)
     with span.new_child("check-admin"):
         check_admin(request)
     run_id = request.match_info["run_id"]
@@ -864,7 +864,7 @@ async def handle_runner_kill(request):
 async def handle_runner_log(request):
     run_id = request.match_info["run_id"]
     filename = request.match_info["filename"]
-    span = aiozipkin.request_span(request)
+    span = tracing.request_span(request)
     with span.new_child("runner:log"):
         url = URL(request.app["runner_url"]) / "log" / run_id / filename
         try:
@@ -898,7 +898,7 @@ class PublishDetailsSchema(Schema):
 @routes.get("/publish/{publish_id}", name="publish-details")
 async def handle_publish_id(request):
     publish_id = request.match_info["publish_id"]
-    span = aiozipkin.request_span(request)
+    span = tracing.request_span(request)
     with span.new_child("publisher:publish"):
         url = URL(request.app["publisher_url"]) / "publish" / publish_id
         return await request_backend(request, "GET", url, "publisher")
@@ -929,7 +929,7 @@ class PeekSchema(Schema):
 @response_schema(PeekSchema(), 201)
 @routes.get("/active-runs/+peek")
 async def handle_run_peek(request):
-    span = aiozipkin.request_span(request)
+    span = tracing.request_span(request)
     url = URL(request.app["runner_url"]) / "active-runs/+peek"
     with span.new_child("forward-runner"):
         try:
@@ -962,7 +962,7 @@ async def handle_run_peek(request):
 @response_schema(ActiveRunSchema(many=True))
 @routes.get("/active-runs", name="active-runs-list")
 async def handle_list_active_runs(request):
-    span = aiozipkin.request_span(request)
+    span = tracing.request_span(request)
     with span.new_child("runner:active-runs-list"):
         url = URL(request.app["runner_url"]) / "status"
         async with request.app["http_client_session"].get(url) as resp:
@@ -980,7 +980,7 @@ async def handle_list_active_runs(request):
 @routes.get("/active-runs/{run_id}", name="active-run-get")
 async def handle_get_active_run(request):
     run_id = request.match_info["run_id"]
-    span = aiozipkin.request_span(request)
+    span = tracing.request_span(request)
     with span.new_child("runner:get-active-run"):
         url = URL(request.app["runner_url"]) / "status"
         async with request.app["http_client_session"].get(url) as resp:
@@ -1003,7 +1003,6 @@ def create_app(
     differ_url: Optional[str],
     config: Config,
     external_url: Optional[URL] = None,
-    trace_configs=None,
     db=None,
 ) -> web.Application:
     trailing_slash_redirect = normalize_path_middleware(append_slash=True)
@@ -1011,9 +1010,7 @@ def create_app(
     app.router.add_routes(routes)
 
     async def persistent_session(app):
-        app["http_client_session"] = session = ClientSession(
-            trace_configs=trace_configs
-        )
+        app["http_client_session"] = session = ClientSession()
         yield
         await session.close()
 

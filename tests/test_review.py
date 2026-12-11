@@ -1,7 +1,6 @@
 from datetime import timedelta
 
 import aiohttp_jinja2
-import aiozipkin
 from aiohttp import web
 from aiohttp.test_utils import unused_port
 from bs4 import BeautifulSoup
@@ -30,8 +29,6 @@ async def create_publishable_client(aiohttp_client, db):
     app["external_url"] = URL(f"http://127.0.0.1:{port}/")
     aiohttp_jinja2.get_env(app).globals.update(TEMPLATE_ENV)
     app.middlewares.insert(0, _user_middleware(REVIEWER))
-    endpoint = aiozipkin.create_endpoint("janitor.site", ipv4="127.0.0.1", port=80)
-    aiozipkin.setup(app, await aiozipkin.create_custom(endpoint))
     return await aiohttp_client(app, server_kwargs={"port": port})
 
 

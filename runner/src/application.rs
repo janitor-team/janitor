@@ -148,16 +148,16 @@ impl ApplicationBuilder {
 
     /// Build and initialize the application.
     pub async fn build(self) -> Result<Application, ApplicationError> {
-        // Initialize tracing and logging first. Like Python, spans are
-        // only exported when zipkin_address is set.
-        let zipkin_address = self.config.zipkin_address.as_deref();
+        // Initialize tracing and logging first. Spans are only
+        // exported when otlp_endpoint is set.
+        let otlp_endpoint = self.config.otlp_endpoint.as_deref();
         let tracer_guard = if self.gcp_logging {
             janitor::logging::init_logging(true, self.debug);
-            zipkin_address
+            otlp_endpoint
                 .map(crate::tracing::init_span_export)
                 .transpose()
         } else {
-            crate::tracing::init_tracing(if self.debug { "debug" } else { "info" }, zipkin_address)
+            crate::tracing::init_tracing(if self.debug { "debug" } else { "info" }, otlp_endpoint)
         }
         .map_err(|e| {
             ApplicationError::Configuration(format!("Failed to initialize tracing: {}", e))
@@ -358,7 +358,7 @@ fn open_backup_managers(dir: &std::path::Path) -> Result<BackupManagers, Applica
 pub struct Application {
     /// Application state.
     pub state: Arc<AppState>,
-    /// Keeps span export to zipkin_address running.
+    /// Keeps span export to otlp_endpoint running.
     _tracer_guard: Option<janitor::otlp::TracerGuard>,
     /// Watchdog run timeout in minutes.
     run_timeout_minutes: u64,

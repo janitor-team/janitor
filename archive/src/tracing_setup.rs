@@ -48,10 +48,9 @@ impl Drop for TracingGuard {
 /// `debug` enables `debug` level across the service; `json_format`
 /// switches console output to JSON for Google Cloud Logging.
 ///
-/// The endpoint matches the historical `config.zipkin_address` field;
-/// modern zipkin servers accept OTLP natively, so a URL like
-/// `http://zipkin.local:9411/v1/traces` or an OTLP-collector URL both
-/// work.
+/// The endpoint matches the `config.otlp_endpoint` field. Modern
+/// zipkin servers accept OTLP natively on `/v1/traces`, so either an
+/// OTLP collector or a zipkin server URL works.
 pub fn init(
     service_name: &str,
     debug: bool,
@@ -82,9 +81,8 @@ pub fn init(
         .with(env_filter)
         .with(fmt_layer);
 
-    // Export spans when a collector is configured. Python's
-    // aiozipkin.create defaults to `sample_rate=0.1`; we match that
-    // so dashboards don't shift when switching implementations.
+    // Export spans when a collector is configured. 10% sample rate
+    // matches the historical default used by the Python services.
     let guard = if let Some(endpoint) = collector_endpoint {
         let provider = build_otlp_provider(service_name, endpoint)?;
         let tracer = provider.tracer(service_name.to_string());

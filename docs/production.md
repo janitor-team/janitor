@@ -134,8 +134,9 @@ unset:
 - `git_location`/`bzr_location` - where `git_store`/`bzr_store` repos live
   (a local path, or a remote URL pointing at a `git_store`/`bzr_store`
   instance). Without these, that VCS type is not available at all.
-- `zipkin_address` - a Zipkin endpoint; if set, enables distributed tracing
-  at a 0.1 sample rate. No tracing without it.
+- `otlp_endpoint` - an OTLP collector endpoint (HTTP/protobuf); if set,
+  enables distributed tracing at a 0.1 sample rate. Modern zipkin servers
+  accept OTLP natively on `/v1/traces`. No tracing without it.
 - `user_agent` - the HTTP User-Agent sent on outbound requests. Falls back to
   `janitor/<version>` if unset.
 - `hide_reviewer_identities` - if `true`, visitors who are not logged in
