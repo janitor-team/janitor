@@ -65,8 +65,14 @@ dependencies = [
     "aiohttp-jinja2",
     "aiohttp-openmetrics",
     "aiojobs",
-    "aiozipkin",
     "asyncpg",
+    "opentelemetry-api",
+    "opentelemetry-sdk",
+    "opentelemetry-exporter-otlp-proto-http",
+    # 0.63b0 bumped the Python requirement to >=3.10; stay on the 0.60b1
+    # line until the project drops 3.9.
+    "opentelemetry-instrumentation-aiohttp-client<0.63b0",
+    "opentelemetry-instrumentation-aiohttp-server<0.63b0",
     "breezy[git,launchpad,workspace]<4",
     #"gpg", # Using python3-gpg instead ~ https://github.com/jelmer/janitor/issues/931
     "jinja2",

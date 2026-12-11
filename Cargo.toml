@@ -50,9 +50,7 @@ redis = { workspace = true }
 pyo3 = { workspace = true, features = ["auto-initialize"] }
 opentelemetry = { version = "0.33", optional = true }
 opentelemetry_sdk = { version = "0.33", features = ["rt-tokio"], optional = true }
-# OTLP-over-HTTP: zipkin now accepts OTLP natively, and the dedicated
-# zipkin exporter crate is deprecated. http-proto keeps the dep tree
-# off tonic/grpc.
+# OTLP over HTTP/protobuf. http-proto keeps the dep tree off tonic/grpc.
 opentelemetry-otlp = { version = "0.33", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace"], optional = true }
 tracing-opentelemetry = { version = "0.34", optional = true }
 object_store = { version = "0.14", features = ["aws", "fs"] }

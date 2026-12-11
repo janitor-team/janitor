@@ -49,8 +49,9 @@ message Config {
   // object store URL, such as gs:// for GCS or s3:// for S3.
   optional string artifact_location = 10;
 
-  // Location for zipkin server
-  optional string zipkin_address = 12;
+  // OTLP collector endpoint (HTTP/protobuf) for distributed tracing.
+  // Modern zipkin servers accept OTLP natively on /v1/traces.
+  optional string otlp_endpoint = 12;
 
   repeated Campaign campaign = 13;
 

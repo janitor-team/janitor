@@ -31,7 +31,7 @@ pub mod repository;
 pub mod scanner;
 /// GPG signing for `Release.gpg` and `InRelease`.
 pub mod sign;
-/// Log output and optional span export to `zipkin_address`.
+/// Log output and optional span export to `otlp_endpoint`.
 pub mod tracing_setup;
 /// HTTP handlers and axum wiring.
 pub mod web;

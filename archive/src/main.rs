@@ -120,7 +120,7 @@ async fn main() -> ArchiveResult<()> {
         "janitor.debian.archive",
         debug,
         gcp,
-        janitor_config.zipkin_address.as_deref(),
+        janitor_config.otlp_endpoint.as_deref(),
     )
     .map_err(|e| {
         janitor_archive::error::ArchiveError::InvalidConfiguration(format!(
