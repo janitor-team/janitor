@@ -69,6 +69,30 @@ pub fn service_user_agent(service_name: &str) -> String {
     format!("janitor-{}/{}", service_name, VERSION)
 }
 
+/// A database or Redis URL for logs, without the password in its user info or
+/// in a `password` or `pass` query parameter.
+pub fn url_without_password(url: &str) -> String {
+    let Ok(mut url) = url::Url::parse(url) else {
+        return "<invalid URL>".to_string();
+    };
+    let _ = url.set_password(None);
+    if url
+        .query_pairs()
+        .any(|(key, _)| key == "password" || key == "pass")
+    {
+        let query: Vec<(String, String)> = url
+            .query_pairs()
+            .filter(|(key, _)| key != "password" && key != "pass")
+            .map(|(key, value)| (key.into_owned(), value.into_owned()))
+            .collect();
+        url.set_query(None);
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query);
+        }
+    }
+    url.into()
+}
+
 /// Override the User-Agent used by Python-backed HTTP clients.
 ///
 /// Mirrors `py/janitor/__init__.set_user_agent`: rebinds
@@ -116,6 +140,32 @@ pub fn set_user_agent(user_agent: Option<&str>) -> pyo3::PyResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_url_without_password() {
+        for (url, expected) in [
+            (
+                "postgresql://janitor:secret@db/janitor",
+                "postgresql://janitor@db/janitor",
+            ),
+            (
+                "postgresql://janitor@db/janitor?password=secret&sslmode=require",
+                "postgresql://janitor@db/janitor?sslmode=require",
+            ),
+            (
+                "postgresql:///janitor?host=/run/postgresql",
+                "postgresql:///janitor?host=/run/postgresql",
+            ),
+            ("redis://:secret@redis:6379/0", "redis://redis:6379/0"),
+            (
+                "redis+unix:///run/redis.sock?pass=secret",
+                "redis+unix:///run/redis.sock",
+            ),
+            ("janitor", "<invalid URL>"),
+        ] {
+            assert_eq!(url_without_password(url), expected);
+        }
+    }
 
     #[test]
     fn test_splitout_env_no_env() {
