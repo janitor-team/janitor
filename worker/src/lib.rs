@@ -53,12 +53,12 @@ pub fn is_gce_instance() -> std::io::Result<bool> {
     }
 }
 
-pub async fn gce_external_ip() -> Result<Option<String>, reqwest::Error> {
+pub async fn gce_external_ip() -> Result<Option<String>, reqwest_middleware::Error> {
     let url = "http://metadata.google.internal/computeMetadata/v1/instance/network-interfaces/0/access-configs/0/external-ip";
     let mut headers = HeaderMap::new();
     headers.insert("Metadata-Flavor", HeaderValue::from_static("Google"));
 
-    let client = reqwest::Client::new();
+    let client = janitor::http::client();
     let resp = client.get(url).headers(headers).send().await?;
 
     match resp.status().as_u16() {

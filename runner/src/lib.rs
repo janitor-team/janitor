@@ -1313,12 +1313,13 @@ impl Backchannel {
         match self {
             Backchannel::None {} | Backchannel::Jenkins { .. } => Ok(None),
             Backchannel::Polling { my_url } => {
-                let client = reqwest::Client::builder()
+                let inner = reqwest::Client::builder()
                     .timeout(std::time::Duration::from_secs(10))
                     .build()
                     .map_err(|e| {
                         PingError::Retriable(format!("Failed to create HTTP client: {}", e))
                     })?;
+                let client = janitor::http::client_from(inner);
                 let status_url = my_url.join("status").map_err(|e| {
                     PingError::Fatal(format!("Invalid worker URL {}: {}", my_url, e))
                 })?;

@@ -16,10 +16,9 @@
 
 from datetime import timedelta
 
-import aiozipkin
 from aiohttp import web
 
-from janitor import utcnow
+from janitor import tracing, utcnow
 from janitor.config import read_string as read_config_string
 from janitor.site.common import fetch_unchanged_run, generate_codebase_context
 
@@ -111,8 +110,6 @@ async def test_generate_codebase_context(aiohttp_client, db, con):
         "VALUES ('run-1', 'fine', 'alice', 'approved')"
     )
     config = read_config_string('campaign { name: "mycampaign" }')
-    endpoint = aiozipkin.create_endpoint("janitor.site", ipv4="127.0.0.1", port=80)
-    tracer = await aiozipkin.create_custom(endpoint)
 
     seen_queue_queries = []
     seen_runs_queries = []
@@ -233,7 +230,7 @@ async def test_generate_codebase_context(aiohttp_client, db, con):
         None,
         {},
         "foo",
-        tracer.new_trace(),
+        tracing.request_span(None),
         "run-1",
         runner_url=str(runner_client.make_url("/")),
     )

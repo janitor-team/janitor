@@ -171,7 +171,7 @@ impl ArchiveWebService {
                 get(move || async move { ([("content-type", "application/json")], spec) }),
             )
             .merge(Self::public_routes())
-            // One span per request, exported when zipkin_address is set.
+            // One span per request, exported when otlp_endpoint is set.
             .layer(TraceLayer::new_for_http())
             .with_state(self.state.clone())
     }

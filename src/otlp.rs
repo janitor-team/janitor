@@ -1,9 +1,8 @@
-//! Export of tracing spans to a collector over OTLP.
+//! Export of tracing spans to a collector over OTLP (HTTP/protobuf).
 //!
-//! This replaces the aiozipkin tracing the Python services set up from
-//! `config.zipkin_address`. Modern zipkin servers accept OTLP natively,
-//! so a URL like `http://zipkin.local:9411/v1/traces` or an
-//! OTLP-collector URL both work.
+//! Driven by the `otlp_endpoint` field in janitor.conf. Modern zipkin
+//! servers accept OTLP natively on `/v1/traces`, so pointing this at
+//! either an OTLP collector or a zipkin server works.
 
 use opentelemetry::trace::TracerProvider as _;
 use opentelemetry_sdk::trace::{SdkTracerProvider, Tracer};
@@ -51,8 +50,8 @@ impl Drop for TracerGuard {
 /// Build a tracer provider that exports spans for `service_name` to
 /// `endpoint` over OTLP (HTTP/protobuf).
 ///
-/// Like aiozipkin.create in the Python services, 10% of traces are
-/// sampled.
+/// Samples 10% of traces, matching the historical default used by the
+/// Python services.
 pub fn build_provider(
     service_name: &str,
     endpoint: &str,
@@ -98,6 +97,9 @@ where
     let provider = build_provider(service_name, endpoint)?;
     let tracer = provider.tracer(service_name.to_string());
     opentelemetry::global::set_tracer_provider(provider.clone());
+    opentelemetry::global::set_text_map_propagator(
+        opentelemetry_sdk::propagation::TraceContextPropagator::new(),
+    );
     Ok((
         tracing_opentelemetry::layer().with_tracer(tracer),
         TracerGuard { provider },

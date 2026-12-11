@@ -18,7 +18,6 @@ import re
 from datetime import datetime, timedelta, timezone
 
 import aiohttp_jinja2
-import aiozipkin
 import pytest
 from aiohttp import ClientSession, web
 from aiohttp.test_utils import make_mocked_request
@@ -86,8 +85,6 @@ async def create_client(
     # caller is py/janitor/site/simple.py.
     aiohttp_jinja2.get_env(app).globals.update(TEMPLATE_ENV)
     app.middlewares.insert(0, _user_middleware(user))
-    tracer = await aiozipkin.create_custom(aiozipkin.create_endpoint("test"))
-    aiozipkin.setup(app, tracer)
     return await aiohttp_client(app)
 
 

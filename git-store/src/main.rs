@@ -85,7 +85,7 @@ async fn main() -> Result<()> {
         "git-store",
         cli.debug,
         cli.gcp_logging,
-        janitor_config.zipkin_address.as_deref(),
+        janitor_config.otlp_endpoint.as_deref(),
     )?;
 
     let mut config = Config::default();

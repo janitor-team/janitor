@@ -28,7 +28,6 @@ from datetime import datetime
 from typing import Any, Optional
 
 import aiohttp_jinja2
-import aiozipkin
 import mimeparse
 from aiohttp import ClientConnectorError, ClientError, ClientSession, web
 from aiohttp.web_middlewares import normalize_path_middleware
@@ -38,7 +37,7 @@ from jinja2 import select_autoescape
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
-from .. import CODEBASE_REGEX, state
+from .. import CODEBASE_REGEX, state, tracing
 from ..config import Config
 from ..vcs import VcsManager, get_vcs_managers_from_config
 from . import (
@@ -382,7 +381,7 @@ async def handle_generic_codebase(request):
         request.app["differ_url"],
         request.app["vcs_managers"],
         codebase,
-        aiozipkin.request_span(request),
+        tracing.request_span(request),
         run_id,
         publisher_url=request.app["publisher_url"],
         runner_url=request.app["runner_url"],
@@ -521,31 +520,19 @@ async def create_app(
     )
     private_app.router.add_routes(private_routes)
 
-    metrics_route = private_app.router.add_get("/metrics", metrics, name="metrics")
+    private_app.router.add_get("/metrics", metrics, name="metrics")
 
     app["topic_notifications"] = Topic("notifications")
-    ws_notifications_route = app.router.add_get(
+    app.router.add_get(
         "/ws/notifications",
         functools.partial(pubsub_handler, app["topic_notifications"]),  # type: ignore
         name="ws-notifications",
     )
 
-    endpoint = aiozipkin.create_endpoint("janitor.site", ipv4=listen_address, port=port)
-    if config.zipkin_address:
-        tracer = await aiozipkin.create(
-            config.zipkin_address, endpoint, sample_rate=0.1
-        )
-    else:
-        tracer = await aiozipkin.create_custom(endpoint)
-    trace_configs = [aiozipkin.make_trace_config(tracer)]
-
-    aiozipkin.setup(private_app, tracer, skip_routes=[metrics_route])
-    aiozipkin.setup(app, tracer, skip_routes=[ws_notifications_route])
+    tracing.setup("janitor.site", config.otlp_endpoint)
 
     async def persistent_session(app):
-        app["http_client_session"] = session = ClientSession(
-            trace_configs=trace_configs
-        )
+        app["http_client_session"] = session = ClientSession()
         yield
         await session.close()
 
@@ -638,7 +625,6 @@ async def create_app(
         config=config,
         publisher_url=publisher_url,
         runner_url=runner_url,
-        trace_configs=trace_configs,
     )
     app.router.add_get(
         "/{campaign:"
@@ -767,7 +753,6 @@ async def create_app(
             external_url=(
                 app["external_url"].join(URL("api")) if app["external_url"] else None
             ),
-            trace_configs=trace_configs,
         ),
     )
     import aiohttp_apispec

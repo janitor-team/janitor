@@ -1070,10 +1070,15 @@ fn split_segment_parameters(url: &url::Url) -> Option<(url::Url, HashMap<String,
 }
 
 /// Build the HTTP client the publisher shares between requests.
-pub fn http_client() -> reqwest::Result<reqwest::Client> {
-    reqwest::Client::builder()
+///
+/// Wraps the inner reqwest client with middleware that records a span
+/// per request and injects the W3C traceparent header so downstream
+/// services can continue the trace.
+pub fn http_client() -> reqwest::Result<reqwest_middleware::ClientWithMiddleware> {
+    let inner = reqwest::Client::builder()
         .user_agent(janitor::utils::service_user_agent("publish"))
-        .build()
+        .build()?;
+    Ok(janitor::http::client_from(inner))
 }
 
 /// Resolve redirects for a URL to get the canonical URL.
@@ -1084,7 +1089,10 @@ pub fn http_client() -> reqwest::Result<reqwest::Client> {
 ///
 /// # Returns
 /// The canonical URL after following redirects, or the original URL if resolution fails
-async fn resolve_redirects(client: &reqwest::Client, url: &url::Url) -> url::Url {
+async fn resolve_redirects(
+    client: &reqwest_middleware::ClientWithMiddleware,
+    url: &url::Url,
+) -> url::Url {
     // Only attempt redirect resolution for HTTP/HTTPS URLs
     if !url.scheme().starts_with("http") {
         return url.clone();
@@ -1114,7 +1122,7 @@ pub async fn branches_match(
     url_a: Option<&url::Url>,
     url_b: Option<&url::Url>,
     mut possible_transports: Option<&mut Vec<breezyshim::transport::Transport>>,
-    client: &reqwest::Client,
+    client: &reqwest_middleware::ClientWithMiddleware,
 ) -> bool {
     use silver_platter::vcs::{open_branch, BranchOpenError};
     if url_a == url_b {
@@ -2628,7 +2636,7 @@ pub struct AppState {
     /// until a fresh scan lands. `None` until the first pass completes.
     pub last_full_scan_at: tokio::sync::watch::Sender<Option<chrono::DateTime<chrono::Utc>>>,
     /// HTTP client shared between requests.
-    pub http_client: reqwest::Client,
+    pub http_client: reqwest_middleware::ClientWithMiddleware,
 }
 
 /// Errors that can occur when checking a merge proposal.
@@ -3417,7 +3425,7 @@ async fn check_existing_mp(
         &mut HashMap<janitor_types::publish::MergeProposalStatus, HashMap<String, usize>>,
     >,
     mut possible_transports: Option<&mut Vec<breezyshim::transport::Transport>>,
-    http_client: &reqwest::Client,
+    http_client: &reqwest_middleware::ClientWithMiddleware,
 ) -> Result<bool, CheckMpError> {
     let mp_url = mp.url().map_err(CheckMpError::from)?;
     log::debug!("Checking existing merge proposal: {}", mp_url);
@@ -4694,7 +4702,7 @@ async fn check_existing(
     vcs_managers: &HashMap<VcsType, Box<dyn VcsManager>>,
     modify_limit: Option<i32>,
     unexpected_limit: Option<i32>,
-    http_client: &reqwest::Client,
+    http_client: &reqwest_middleware::ClientWithMiddleware,
 ) -> bool {
     let mut mps_per_bucket = maplit::hashmap! {
         MergeProposalStatus::Open => maplit::hashmap! {},

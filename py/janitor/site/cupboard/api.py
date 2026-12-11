@@ -19,7 +19,6 @@ import secrets
 from datetime import timedelta
 from typing import Any
 
-import aiozipkin
 import asyncpg
 import mimeparse
 from aiohttp import ClientConnectorError, ClientResponseError, ClientSession, web
@@ -38,6 +37,7 @@ from yarl import URL
 
 from janitor import CAMPAIGN_REGEX, utcnow, version_string
 
+from ... import tracing
 from .. import check_admin, worker_link_is_global
 from ..api import request_backend
 from ..api_tokens import api_token_middleware
@@ -224,7 +224,7 @@ async def handle_needs_review(request, limit):
     reviewer = request.query.get("reviewer")
     if reviewer is None and request.get("user"):
         reviewer = request["user"].get("email")
-    span = aiozipkin.request_span(request)
+    span = tracing.request_span(request)
     publishable_only = request.query.get("publishable_only", "true") == "true"
     if "required_only" in request.query:
         required_only = request.query["required_only"] == "true"
@@ -449,15 +449,13 @@ async def handle_workers_delete(request):
     return web.json_response({"name": name})
 
 
-def create_app(*, config, publisher_url, runner_url, trace_configs=None, db=None):
+def create_app(*, config, publisher_url, runner_url, db=None):
     app = web.Application(middlewares=[api_token_middleware])
     app["config"] = config
     app.router.add_routes(routes)
 
     async def persistent_session(app):
-        app["http_client_session"] = session = ClientSession(
-            trace_configs=trace_configs
-        )
+        app["http_client_session"] = session = ClientSession()
         yield
         await session.close()
 

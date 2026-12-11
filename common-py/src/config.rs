@@ -81,8 +81,8 @@ impl Config {
     }
 
     #[getter]
-    pub fn zipkin_address(&self) -> Option<&str> {
-        self.0.zipkin_address.as_deref()
+    pub fn otlp_endpoint(&self) -> Option<&str> {
+        self.0.otlp_endpoint.as_deref()
     }
 
     #[getter]

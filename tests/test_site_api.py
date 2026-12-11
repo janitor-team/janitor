@@ -18,7 +18,6 @@ import json
 from datetime import timedelta
 
 import aiohttp_jinja2
-import aiozipkin
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
@@ -72,12 +71,6 @@ async def create_client(
         autoescape=select_autoescape(["html", "xml"]),
     )
     aiohttp_jinja2.get_env(app).globals.update(TEMPLATE_ENV)
-    # In production this app is mounted as a subapp of janitor.site.simple,
-    # which is what calls aiozipkin.setup() - do the same here since these
-    # handlers use aiozipkin.request_span(request).
-    endpoint = aiozipkin.create_endpoint("janitor.site", ipv4="127.0.0.1", port=80)
-    tracer = await aiozipkin.create_custom(endpoint)
-    aiozipkin.setup(app, tracer)
     return await aiohttp_client(app)
 
 

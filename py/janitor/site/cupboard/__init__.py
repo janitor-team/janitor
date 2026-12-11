@@ -23,7 +23,6 @@ from datetime import date, datetime
 from typing import Any, Optional
 
 import aiohttp_jinja2
-import aiozipkin
 import asyncpg
 from aiohttp import ClientSession, web
 from aiohttp.web_middlewares import normalize_path_middleware
@@ -32,7 +31,7 @@ from marshmallow import Schema, fields, validate
 from webargs.aiohttpparser import use_kwargs
 from yarl import URL
 
-from janitor import CODEBASE_REGEX
+from janitor import CODEBASE_REGEX, tracing
 from janitor.artifacts import ArtifactsMissing
 from janitor.logs import LogRetrievalError
 from janitor.site import template_loader
@@ -417,7 +416,7 @@ async def handle_run(request):
     from ..common import get_run
     from ..pkg import generate_run_file
 
-    span = aiozipkin.request_span(request)
+    span = tracing.request_span(request)
     run_id = request.match_info["run_id"]
     codebase = request.match_info.get("codebase")
     async with request.app["pool"].acquire() as conn:
@@ -492,7 +491,7 @@ async def handle_cupboard_start(request):
 @routes.get("/cupboard/cs/{id}/", name="cupboard-changeset")
 @html_template("cupboard/changeset.html", headers={"Vary": "Cookie"})
 async def handle_changeset(request):
-    span = aiozipkin.request_span(request)
+    span = tracing.request_span(request)
     async with request.app["pool"].acquire() as conn:
         with span.new_child("sql:changeset"):
             cs = await conn.fetchrow(
@@ -514,7 +513,7 @@ async def handle_changeset(request):
 @routes.get("/cupboard/cs/", name="cupboard-changeset-list")
 @html_template("cupboard/changeset-list.html", headers={"Vary": "Cookie"})
 async def handle_changeset_list(request):
-    span = aiozipkin.request_span(request)
+    span = tracing.request_span(request)
     async with request.app["pool"].acquire() as conn:
         with span.new_child("sql:changesets"):
             cs = await conn.fetch(
@@ -742,7 +741,7 @@ def register_cupboard_link(title: str, shortlink: str) -> None:
 @html_template("cupboard/default-evaluate.html")
 async def handle_cupboard_evaluate(request):
     run_id = request.match_info["run_id"]
-    span = aiozipkin.request_span(request)
+    span = tracing.request_span(request)
 
     from .review import generate_evaluate
 
@@ -762,7 +761,6 @@ def register_cupboard_endpoints(
     config,
     publisher_url,
     runner_url,
-    trace_configs=None,
     db=None,
     evaluate_url=None,
 ):
@@ -775,7 +773,6 @@ def register_cupboard_endpoints(
             config=config,
             publisher_url=publisher_url,
             runner_url=runner_url,
-            trace_configs=trace_configs,
             db=db,
         ),
     )
@@ -845,7 +842,6 @@ def create_app(
     runner_url,
     differ_url,
     evaluate_url=None,
-    trace_configs=None,
     db=None,
 ):
     trailing_slash_redirect = normalize_path_middleware(append_slash=True)
@@ -856,9 +852,7 @@ def create_app(
         app["pool"] = db
 
     async def persistent_session(app):
-        app["http_client_session"] = session = ClientSession(
-            trace_configs=trace_configs
-        )
+        app["http_client_session"] = session = ClientSession()
         yield
         await session.close()
 
@@ -876,7 +870,6 @@ def create_app(
         config=config,
         publisher_url=publisher_url,
         runner_url=runner_url,
-        trace_configs=trace_configs,
         db=db,
         evaluate_url=evaluate_url,
     )

@@ -5,19 +5,19 @@ pub const SERVICE_NAME: &str = "janitor.runner";
 
 /// Initialize tracing and logging system.
 ///
-/// When `zipkin_address` is set, spans are also exported there; the
+/// When `otlp_endpoint` is set, spans are also exported there; the
 /// returned guard must then be kept alive for as long as the runner
 /// runs.
 pub fn init_tracing(
     log_level: &str,
-    zipkin_address: Option<&str>,
+    otlp_endpoint: Option<&str>,
 ) -> Result<Option<janitor::otlp::TracerGuard>, TracingError> {
     use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter, Registry};
 
     let env_filter = EnvFilter::try_new(log_level)
         .or_else(|_| EnvFilter::try_new("info"))
         .map_err(|e| TracingError::Configuration(format!("Invalid log level: {}", e)))?;
-    let (otlp_layer, otlp_guard) = span_export_layer(zipkin_address)?;
+    let (otlp_layer, otlp_guard) = span_export_layer(otlp_endpoint)?;
 
     Registry::default()
         .with(env_filter)
@@ -35,17 +35,17 @@ pub fn init_tracing(
     log::info!("Log level: {}", log_level);
     log::info!(
         "Distributed tracing: {}",
-        zipkin_address.unwrap_or("disabled")
+        otlp_endpoint.unwrap_or("disabled")
     );
 
     Ok(otlp_guard)
 }
 
-/// A layer exporting spans to `zipkin_address`, or no layer when it
+/// A layer exporting spans to `otlp_endpoint`, or no layer when it
 /// is unset.
 #[allow(clippy::type_complexity)]
 fn span_export_layer<S>(
-    zipkin_address: Option<&str>,
+    otlp_endpoint: Option<&str>,
 ) -> Result<
     (
         Option<impl tracing_subscriber::Layer<S>>,
@@ -56,7 +56,7 @@ fn span_export_layer<S>(
 where
     S: tracing::Subscriber + for<'span> tracing_subscriber::registry::LookupSpan<'span>,
 {
-    let Some(address) = zipkin_address else {
+    let Some(address) = otlp_endpoint else {
         return Ok((None, None));
     };
     let (layer, guard) = janitor::otlp::layer(SERVICE_NAME, address)
@@ -64,12 +64,12 @@ where
     Ok((Some(layer), Some(guard)))
 }
 
-/// Set up only span export to `zipkin_address`, for when log output
+/// Set up only span export to `otlp_endpoint`, for when log output
 /// is handled elsewhere (e.g. by GCP logging).
-pub fn init_span_export(zipkin_address: &str) -> Result<janitor::otlp::TracerGuard, TracingError> {
+pub fn init_span_export(otlp_endpoint: &str) -> Result<janitor::otlp::TracerGuard, TracingError> {
     use tracing_subscriber::{layer::SubscriberExt, Registry};
 
-    let (layer, guard) = janitor::otlp::layer(SERVICE_NAME, zipkin_address)
+    let (layer, guard) = janitor::otlp::layer(SERVICE_NAME, otlp_endpoint)
         .map_err(|e| TracingError::Configuration(e.to_string()))?;
     tracing::subscriber::set_global_default(Registry::default().with(layer))
         .map_err(|e| TracingError::Initialization(e.to_string()))?;
@@ -143,7 +143,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_span_export_skipped_without_zipkin_address() {
+    fn test_span_export_skipped_without_otlp_endpoint() {
         let (layer, guard) =
             span_export_layer::<tracing_subscriber::Registry>(None).expect("no export");
         assert!(layer.is_none());
@@ -151,9 +151,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_span_export_with_zipkin_address() {
+    async fn test_span_export_with_otlp_endpoint() {
         let (layer, guard) = span_export_layer::<tracing_subscriber::Registry>(Some(
-            "http://localhost:9411/v1/traces",
+            "http://localhost:4318/v1/traces",
         ))
         .expect("export layer");
         assert!(layer.is_some());
@@ -161,7 +161,7 @@ mod tests {
     }
 
     #[test]
-    fn test_span_export_rejects_bad_zipkin_address() {
+    fn test_span_export_rejects_bad_otlp_endpoint() {
         assert!(matches!(
             span_export_layer::<tracing_subscriber::Registry>(Some("not a url")),
             Err(TracingError::Configuration(_))

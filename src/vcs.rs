@@ -1158,7 +1158,7 @@ impl VcsManager for RemoteGitVcsManager {
             return vec![];
         }
         let url = self.get_diff_url(codebase, old_revid, new_revid);
-        let client = reqwest::Client::new();
+        let client = crate::http::client();
         let resp = client
             .get(url)
             .send()
@@ -1193,7 +1193,7 @@ impl VcsManager for RemoteGitVcsManager {
                 .unwrap()
             ))
             .unwrap();
-        let client = reqwest::Client::new();
+        let client = crate::http::client();
         let resp = client.get(url).send().await.unwrap();
         resp.json().await.unwrap()
     }
@@ -1228,7 +1228,7 @@ impl VcsManager for RemoteGitVcsManager {
 
         // Use blocking HTTP request since this is a sync method
         if let Ok(rt) = tokio::runtime::Runtime::new() {
-            let client = reqwest::Client::new();
+            let client = crate::http::client();
             if let Ok(response) = rt.block_on(client.get(list_url).send()) {
                 if response.status().is_success() {
                     if let Ok(repos) = rt.block_on(response.json::<Vec<String>>()) {
@@ -1287,15 +1287,8 @@ impl VcsManager for RemoteBzrVcsManager {
             return vec![];
         }
         let url = self.get_diff_url(codebase, old_revid, new_revid);
-        let client = reqwest::Client::new();
-
-        // Add trace context headers if available from current tracing span
-        let mut request = client.get(url);
-        if let Some(trace_id) = tracing::Span::current().id() {
-            request = request.header("x-trace-span-id", format!("{:?}", trace_id));
-        }
-
-        let resp = request.send().await.unwrap();
+        let client = crate::http::client();
+        let resp = client.get(url).send().await.unwrap();
         resp.bytes().await.unwrap().to_vec()
     }
 
@@ -1312,15 +1305,8 @@ impl VcsManager for RemoteBzrVcsManager {
                 codebase, old_revid, new_revid
             ))
             .unwrap();
-        let client = reqwest::Client::new();
-
-        // Add trace context headers if available from current tracing span
-        let mut request = client.get(url);
-        if let Some(trace_id) = tracing::Span::current().id() {
-            request = request.header("x-trace-span-id", format!("{:?}", trace_id));
-        }
-
-        let resp = request.send().await.unwrap();
+        let client = crate::http::client();
+        let resp = client.get(url).send().await.unwrap();
         resp.json().await.unwrap()
     }
 
@@ -1356,15 +1342,8 @@ impl VcsManager for RemoteBzrVcsManager {
 
         // Use blocking HTTP request since this is a sync method
         if let Ok(rt) = tokio::runtime::Runtime::new() {
-            let client = reqwest::Client::new();
-
-            // Add trace context headers if available from current tracing span
-            let mut request = client.get(list_url);
-            if let Some(trace_id) = tracing::Span::current().id() {
-                request = request.header("x-trace-span-id", format!("{:?}", trace_id));
-            }
-
-            if let Ok(response) = rt.block_on(request.send()) {
+            let client = crate::http::client();
+            if let Ok(response) = rt.block_on(client.get(list_url).send()) {
                 if response.status().is_success() {
                     if let Ok(repos) = rt.block_on(response.json::<Vec<String>>()) {
                         return repos;
