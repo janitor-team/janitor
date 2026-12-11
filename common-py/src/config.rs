@@ -192,6 +192,11 @@ impl OAuth2Provider {
     pub fn admin_group(&self) -> Option<&str> {
         self.0.admin_group.as_deref()
     }
+
+    #[getter]
+    pub fn publisher_group(&self) -> Option<&str> {
+        self.0.publisher_group.as_deref()
+    }
 }
 
 #[pyclass]

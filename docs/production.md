@@ -92,19 +92,20 @@ The web UI supports OAuth2 login, configured via `oauth2_provider` in
 oauth2_provider {
   base_url: "https://salsa.debian.org/"
   qa_reviewer_group: "janitor-reviewers"
+  publisher_group: "janitor-publishers"
   admin_group: "janitor-admins"
 }
 ```
 
-Any account at the provider can log in. `qa_reviewer_group` and
-`admin_group` can be used to restrict some permissions to a select group
-at the provider.
+Any account at the provider can log in. `qa_reviewer_group`,
+`publisher_group` and `admin_group` can be used to restrict some
+permissions to a select group at the provider.
 
-- Every logged-in user can reschedule and review runs, ask for a codebase
-  to be published and have the status of merge proposals read again from
-  the forge.
+- Every logged-in user can reschedule runs and post reviews of them.
 - Only reviews by members of `qa_reviewer_group` approve or reject a run
   for publishing.
+- Only members of `publisher_group` can ask for a codebase to be
+  published.
 - Members of `admin_group` can also manage workers, runs, merge proposals
   and publishing.
 
