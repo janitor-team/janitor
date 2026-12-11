@@ -7,6 +7,7 @@ use breezyshim::workingtree::PyWorkingTree;
 pub use breezyshim::RevisionId;
 use reqwest::header::{HeaderMap, HeaderValue};
 use std::collections::HashMap;
+use tokio::sync::watch;
 
 use dns_lookup::{getaddrinfo, LookupErrorKind};
 
@@ -36,7 +37,8 @@ mod tee;
 pub struct AppState {
     pub output_directory: Option<std::path::PathBuf>,
     pub assignment: Option<janitor_types::api::worker::Assignment>,
-    pub metadata: Option<Metadata>,
+    /// Metadata of the run in progress, updated as the run goes on.
+    pub metadata: Option<watch::Receiver<Metadata>>,
 }
 
 pub fn is_gce_instance() -> std::io::Result<bool> {
@@ -239,7 +241,7 @@ pub fn run_worker(
     env: HashMap<String, String>,
     command: &str,
     output_directory: &std::path::Path,
-    metadata: &mut Metadata,
+    metadata: &watch::Sender<Metadata>,
     target_repo_url: &Url,
     vendor: &str,
     target: &str,
@@ -274,8 +276,10 @@ pub fn run_worker(
     })?;
     let argv = split_codemod_command(command)?;
     let command = argv.iter().map(|s| s.as_str()).collect::<Vec<_>>();
-    metadata.command = Some(command.iter().map(|s| s.to_string()).collect());
-    metadata.codebase = Some(codebase.clone());
+    metadata.send_modify(|metadata| {
+        metadata.command = Some(command.iter().map(|s| s.to_string()).collect());
+        metadata.codebase = Some(codebase.clone());
+    });
 
     let build_target: Box<dyn Target> = match target {
         "debian" => Box::new(crate::debian::DebianTarget::new(env)),
@@ -330,23 +334,29 @@ pub fn run_worker(
             transient: None,
             stage: vec!["setup".to_owned()],
         })?;
-        metadata.branch_url = Some(branch_ref.get_user_url());
-        metadata.vcs_type = Some(janitor::vcs::get_branch_vcs_type(branch_ref).map_err(|e| {
+        let branch_url = branch_ref.get_user_url();
+        let vcs_type = janitor::vcs::get_branch_vcs_type(branch_ref).map_err(|e| {
             WorkerFailure::new(
                 "vcs-type-unsupported",
                 format!("Unable to determine VCS type: {}", e),
                 ["setup"],
             )
             .with_transient(false)
-        })?);
-        metadata.subpath = Some(subpath.to_string_lossy().to_string());
+        })?;
+        metadata.send_modify(|metadata| {
+            metadata.branch_url = Some(branch_url);
+            metadata.vcs_type = Some(vcs_type);
+            metadata.subpath = Some(subpath.to_string_lossy().to_string());
+        });
         empty_format = None;
     } else {
         let vcs_type = vcs_type.expect("vcs_type is required when main_branch_url is not given");
         main_branch = None;
-        metadata.branch_url = None;
-        metadata.vcs_type = Some(vcs_type);
-        metadata.subpath = Some("".to_string());
+        metadata.send_modify(|metadata| {
+            metadata.branch_url = None;
+            metadata.vcs_type = Some(vcs_type);
+            metadata.subpath = Some("".to_string());
+        });
         empty_format = if let Some(f) =
             breezyshim::controldir::FORMAT_REGISTRY.make_controldir(&vcs_type.to_string())
         {
@@ -710,14 +720,16 @@ pub fn run_worker(
         build_target.validate(ws.local_tree(), subpath, build_config)?;
     }
 
-    metadata.revision = Some(if let Some(main_branch) = ws.main_branch() {
+    let main_branch_revision = if let Some(main_branch) = ws.main_branch() {
         main_branch.last_revision()
     } else {
         breezyshim::RevisionId::null()
+    };
+    metadata.send_modify(|metadata| {
+        metadata.revision = Some(main_branch_revision.clone());
+        metadata.main_branch_revision = Some(main_branch_revision);
+        metadata.codemod = Some(serde_json::Value::Null);
     });
-    metadata.main_branch_revision = metadata.revision.clone();
-
-    metadata.codemod = Some(serde_json::Value::Null);
 
     if ws.resume_branch().is_none() {
         // If the resume branch was discarded for whatever reason, then we
@@ -726,7 +738,8 @@ pub fn run_worker(
     }
 
     if let Some(main_branch) = ws.main_branch() {
-        metadata.add_remote("origin".to_string(), main_branch.get_user_url());
+        let url = main_branch.get_user_url();
+        metadata.send_modify(|metadata| metadata.add_remote("origin".to_string(), url));
     }
 
     let r = build_target.make_changes(
@@ -736,7 +749,8 @@ pub fn run_worker(
         output_directory,
         resume_codemod_result,
     );
-    metadata.revision = Some(ws.local_tree().branch().last_revision());
+    let revision = ws.local_tree().branch().last_revision();
+    metadata.send_modify(|metadata| metadata.revision = Some(revision));
 
     let changer_result = match r {
         Ok(r) => {
@@ -789,11 +803,13 @@ pub fn run_worker(
         Err(e) => return Err(e),
     };
 
-    metadata.refreshed = Some(ws.refreshed());
-    metadata.value = changer_result.value().map(|i| i as u64);
-    metadata.codemod = Some(changer_result.context());
-    metadata.target_branch_url = changer_result.target_branch_url();
-    metadata.description = changer_result.description();
+    metadata.send_modify(|metadata| {
+        metadata.refreshed = Some(ws.refreshed());
+        metadata.value = changer_result.value().map(|i| i as u64);
+        metadata.codemod = Some(changer_result.context());
+        metadata.target_branch_url = changer_result.target_branch_url();
+        metadata.description = changer_result.description();
+    });
 
     let mut result_branches = vec![];
     for (name, base_revision, revision) in ws.changed_branches() {
@@ -860,12 +876,14 @@ pub fn run_worker(
     )
     .map_err(|e| push_error_to_worker_failure(e, vec!["result-push".to_string()]))?;
 
-    for (f, n, br, r) in result_branches.iter() {
-        metadata.add_branch(f.to_string(), n.to_string(), br.clone(), r.clone());
-    }
-    for (n, r) in changer_result.tags().iter() {
-        metadata.add_tag(n.to_string(), r.clone());
-    }
+    metadata.send_modify(|metadata| {
+        for (f, n, br, r) in result_branches.iter() {
+            metadata.add_branch(f.to_string(), n.to_string(), br.clone(), r.clone());
+        }
+        for (n, r) in changer_result.tags().iter() {
+            metadata.add_tag(n.to_string(), r.clone());
+        }
+    });
 
     let should_build = if force_build {
         true
@@ -881,10 +899,11 @@ pub fn run_worker(
         serde_json::Value::Null
     };
 
-    metadata.target = Some(TargetDetails {
+    let target = TargetDetails {
         name: build_target.name(),
         details: target_details,
-    });
+    };
+    metadata.send_modify(|metadata| metadata.target = Some(target));
 
     log::info!("Pushing result branch to {}", target_repo_url);
 
@@ -985,6 +1004,15 @@ impl From<client::UploadFailure> for SingleItemError {
     }
 }
 
+/// Clears the run's metadata in `AppState` when dropped.
+struct ClearMetadata(std::sync::Arc<std::sync::RwLock<AppState>>);
+
+impl Drop for ClearMetadata {
+    fn drop(&mut self) {
+        self.0.write().unwrap().metadata = None;
+    }
+}
+
 pub async fn process_single_item(
     client: &crate::client::Client,
     my_url: Option<&Url>,
@@ -1052,17 +1080,20 @@ pub async fn process_single_item(
 
     let output_directory_ = output_directory.path().to_path_buf();
 
+    let metadata_tx = watch::Sender::new(Metadata {
+        queue_id: Some(assignment.queue_id),
+        start_time: Some(start_time),
+        branch_url: assignment.branch.url.clone(),
+        vcs_type: Some(assignment.branch.vcs_type),
+        ..Metadata::default()
+    });
+    state.write().unwrap().metadata = Some(metadata_tx.subscribe());
+    // The metadata stays on /intermediate-result until the upload below is
+    // done, whether it succeeds, fails or is cancelled.
+    let clear_metadata = ClearMetadata(state.clone());
+    let metadata_tx_ = metadata_tx.clone();
+
     let metadata = match tokio::task::spawn_blocking(move || {
-        let mut metadata = Metadata {
-            queue_id: Some(assignment.queue_id),
-            start_time: Some(start_time),
-            branch_url: assignment_.branch.url.clone(),
-            vcs_type: Some(assignment.branch.vcs_type),
-            ..Metadata::default()
-        };
-
-        // TODO: Update metadata in appstate while working
-
         let result = run_worker(
             &assignment_.codebase,
             &assignment_.campaign,
@@ -1072,7 +1103,7 @@ pub async fn process_single_item(
             env,
             &assignment_.codemod.command,
             output_directory_.as_path(),
-            &mut metadata,
+            &metadata_tx_,
             &assignment_.target_repository.url,
             &vendor,
             &assignment_.build.target,
@@ -1101,6 +1132,7 @@ pub async fn process_single_item(
             Some(assignment_.branch.default_empty),
         );
 
+        let mut metadata = metadata_tx_.borrow().clone();
         match result {
             Ok(_) => {
                 metadata.code = None;
@@ -1151,10 +1183,12 @@ pub async fn process_single_item(
             }
         }
     };
+    metadata_tx.send_replace(metadata.clone());
 
     let result = client
         .upload_results(&assignment.id, &metadata, Some(output_directory.path()))
         .await?;
+    drop(clear_metadata);
 
     log::info!("Results uploaded");
 
@@ -1333,6 +1367,127 @@ mod tests {
         }
     }
 
+    /// The route keeps serving the final metadata while the result upload
+    /// is open, and answers `null` once the upload is done.
+    #[serial]
+    #[tokio::test]
+    async fn test_process_single_item_metadata_during_upload() {
+        use axum::{body::Body, http::Request, routing::post, Json, Router};
+        use std::sync::{Arc, RwLock};
+        use tokio::sync::Notify;
+        use tower::ServiceExt;
+
+        let assignment = Assignment {
+            id: RunId::new("test-run").unwrap(),
+            queue_id: 1,
+            campaign: Campaign::new("mycampaign").unwrap(),
+            codebase: CodebaseName::new("mycodebase").unwrap(),
+            force_build: false,
+            branch: janitor_types::api::worker::Branch {
+                cached_url: None,
+                vcs_type: VcsType::Git,
+                url: None,
+                subpath: PathBuf::new(),
+                additional_colocated_branches: None,
+                default_empty: true,
+            },
+            resume: None,
+            target_repository: TargetRepository {
+                url: "https://example.com/".parse().unwrap(),
+            },
+            skip_setup_validation: false,
+            codemod: Codemod {
+                command: "true".to_string(),
+                environment: HashMap::new(),
+            },
+            env: HashMap::new(),
+            build: Build {
+                config: serde_json::Value::Null,
+                environment: HashMap::new(),
+                target: "unsupported".to_string(),
+            },
+        };
+        let uploading = Arc::new(Notify::new());
+        let finish_upload = Arc::new(Notify::new());
+        let runner = Router::new()
+            .route(
+                "/active-runs",
+                post(move || {
+                    let assignment = assignment.clone();
+                    async move { (axum::http::StatusCode::CREATED, Json(assignment)) }
+                }),
+            )
+            .route(
+                "/active-runs/{run_id}/finish",
+                post({
+                    let uploading = uploading.clone();
+                    let finish_upload = finish_upload.clone();
+                    move |_body: axum::body::Bytes| async move {
+                        uploading.notify_one();
+                        finish_upload.notified().await;
+                        Json(serde_json::json!({
+                            "id": "test-run",
+                            "filenames": [],
+                            "logs": [],
+                            "artifacts": [],
+                            "result": {},
+                        }))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let runner_url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, runner).await.unwrap() });
+        let client = client::Client::new(
+            runner_url.parse().unwrap(),
+            client::Credentials::None,
+            "test",
+        )
+        .unwrap();
+
+        let state = Arc::new(RwLock::new(AppState::default()));
+        let get = || async {
+            let request = Request::builder()
+                .uri("/intermediate-result")
+                .body(Body::empty())
+                .unwrap();
+            let response = crate::web::app(state.clone())
+                .oneshot(request)
+                .await
+                .unwrap();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            serde_json::from_slice::<Option<Metadata>>(&body).unwrap()
+        };
+        let output_directory = tempfile::tempdir().unwrap();
+        let (result, during_upload) = tokio::join!(
+            process_single_item(
+                &client,
+                None,
+                "node",
+                None,
+                None,
+                None,
+                None,
+                false,
+                Some(output_directory.path()),
+                state.clone(),
+            ),
+            async {
+                uploading.notified().await;
+                let metadata = get().await;
+                finish_upload.notify_one();
+                metadata
+            }
+        );
+        assert!(result.is_ok());
+        let during_upload = during_upload.expect("metadata is served during the upload");
+        assert_eq!(during_upload.code.as_deref(), Some("target-unsupported"));
+        assert!(during_upload.finish_time.is_some());
+        assert_eq!(get().await, None);
+    }
+
     #[test]
     fn test_derive_branch_name() {
         assert_eq!(
@@ -1430,7 +1585,7 @@ check:
         std::fs::create_dir(tmp_path.join("target")).unwrap();
         let output_dir = tmp_path.join("output");
         std::fs::create_dir(&output_dir).unwrap();
-        let mut metadata = Metadata::default();
+        let metadata = watch::Sender::new(Metadata::default());
         run_worker(
             &CodebaseName::new("mycodebase").unwrap(),
             &Campaign::new("mycampaign").unwrap(),
@@ -1443,7 +1598,7 @@ check:
             HashMap::new(),
             "sh -c 'echo foo > bar'",
             &output_dir,
-            &mut metadata,
+            &metadata,
             &Url::from_directory_path(tmp_path.join("target")).unwrap(),
             "foo",
             "generic",
@@ -1497,7 +1652,7 @@ check:
             other => unreachable!("test only parameterizes over git/bzr, got {other:?}"),
         };
         assert_eq!(
-            metadata,
+            *metadata.borrow(),
             Metadata {
                 branch_url: Some(wt.branch().get_user_url()),
                 transient: None,
@@ -1573,7 +1728,7 @@ check:
         std::fs::write(tmp_path.join("target"), "").unwrap();
         let output_dir = tmp_path.join("output");
         std::fs::create_dir(&output_dir).unwrap();
-        let mut metadata = Metadata::default();
+        let metadata = watch::Sender::new(Metadata::default());
         let failure = run_worker(
             &CodebaseName::new("mycodebase").unwrap(),
             &Campaign::new("mycampaign").unwrap(),
@@ -1586,7 +1741,7 @@ check:
             HashMap::new(),
             "sh -c 'echo foo > bar'",
             &output_dir,
-            &mut metadata,
+            &metadata,
             &Url::from_directory_path(tmp_path.join("target")).unwrap(),
             "foo",
             "generic",
@@ -1606,6 +1761,7 @@ check:
         .unwrap_err();
         assert_eq!(failure.code, "unexpected-error");
         assert_eq!(failure.stage, vec!["result-push".to_string()]);
+        let metadata = metadata.borrow();
         assert_eq!(metadata.branches, vec![]);
         assert_eq!(metadata.tags, vec![]);
         std::mem::drop(env);
