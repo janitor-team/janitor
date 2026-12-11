@@ -3194,6 +3194,276 @@ async fn post_update_run_publishes_publish_status_event() {
     assert_eq!(parsed["campaign"], "test-campaign");
 }
 
+/// Insert a stored `run` row with its own change set, as a finished
+/// `finish_run` leaves it.
+async fn insert_stored_run(pool: &sqlx::PgPool, codebase: &str, run_id: &str) {
+    insert_codebase(pool, codebase).await;
+    sqlx::query("INSERT INTO change_set (id, campaign) VALUES ($1, 'test-campaign')")
+        .bind(run_id)
+        .execute(pool)
+        .await
+        .expect("insert change_set");
+    sqlx::query(
+        "INSERT INTO run (
+             id, command, campaign, codebase, result_code, revision,
+             start_time, finish_time, logfilenames, change_set, branch_url
+         )
+         VALUES ($1, 'true', 'test-campaign', $2, 'success', 'rev-stored',
+                 NOW() - INTERVAL '1 minute', NOW(), '{}', $1,
+                 'https://example.invalid/' || $2)",
+    )
+    .bind(run_id)
+    .bind(codebase)
+    .execute(pool)
+    .await
+    .expect("insert run");
+}
+
+/// A finish that stored the run but stopped before its result event
+/// and queue clean-up (client hangup, runner restart) leaves the run
+/// active. The retry gets a 409, and must still send the `result`
+/// event and free the queue claim, once.
+#[tokio::test]
+async fn finish_retry_of_stored_run_sends_result_and_frees_claim() {
+    let Some((_app, state)) = setup_with_campaign().await else {
+        eprintln!("skipping: no test resources");
+        return;
+    };
+    // The test database has no Redis, so the claim and the event would
+    // be no-ops. Give it the test Redis.
+    let Ok(redis_url) = std::env::var("TEST_REDIS_URL") else {
+        eprintln!("skipping: TEST_REDIS_URL unset");
+        return;
+    };
+    let redis_client = redis::Client::open(redis_url).expect("redis url");
+    let pool = state.database.pool().clone();
+    let mut with_redis = (*state).clone();
+    with_redis.database = Arc::new(janitor_runner::database::RunnerDatabase::new_with_redis(
+        pool.clone(),
+        redis_client.clone(),
+    ));
+    let state = Arc::new(with_redis);
+    let app = janitor_runner::web::app(state.clone());
+    let run_id = "run-finish-retry";
+    let log_id = janitor_types::RunId::new(run_id).unwrap();
+    // A queue id no other test claims in the shared hash.
+    let queue_id: i64 = 99971;
+
+    insert_stored_run(&pool, "finish-retry-cb", run_id).await;
+    {
+        use redis::AsyncCommands;
+        let mut conn = redis_client
+            .get_multiplexed_async_connection()
+            .await
+            .expect("redis connection");
+        let _: i64 = conn
+            .hdel("assigned-queue-items", queue_id.to_string())
+            .await
+            .expect("preclean claim");
+    }
+    state
+        .database
+        .assign_queue_item(queue_id, "finish-worker", &log_id)
+        .await
+        .expect("claim queue item");
+    state
+        .active_runs
+        .store(ActiveRun {
+            worker_name: "finish-worker".to_string(),
+            worker_link: None,
+            queue_id,
+            log_id: log_id.clone(),
+            start_time: Utc::now(),
+            finish_time: None,
+            estimated_duration: None,
+            campaign: janitor_types::Campaign::new("test-campaign").unwrap(),
+            change_set: None,
+            command: "true".to_string(),
+            codebase: janitor_types::CodebaseName::new("finish-retry-cb").unwrap(),
+            backchannel: Backchannel::None {},
+            vcs_info: VcsInfo::default(),
+            instigated_context: None,
+            resume_from: None,
+        })
+        .await;
+
+    // Other tests publish on `result` too, so wait for this run's event.
+    let (tx, rx) = tokio::sync::oneshot::channel::<Option<Value>>();
+    let sub_client = redis_client.clone();
+    tokio::spawn(async move {
+        use futures::StreamExt;
+        let Ok(mut pubsub_conn) = sub_client.get_async_pubsub().await else {
+            let _ = tx.send(None);
+            return;
+        };
+        if pubsub_conn.subscribe("result").await.is_err() {
+            let _ = tx.send(None);
+            return;
+        }
+        let mut stream = pubsub_conn.on_message();
+        let found = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while let Some(msg) = stream.next().await {
+                let Ok(payload) = msg.get_payload::<String>() else {
+                    continue;
+                };
+                let Ok(parsed) = serde_json::from_str::<Value>(&payload) else {
+                    continue;
+                };
+                if parsed["log_id"] == "run-finish-retry" {
+                    return Some(parsed);
+                }
+            }
+            None
+        })
+        .await
+        .ok()
+        .flatten();
+        let _ = tx.send(found);
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+    let finish = || {
+        let boundary = "retry-boundary";
+        let body = format!(
+            "--{boundary}\r\n\
+             Content-Disposition: form-data; name=\"metadata\"; filename=\"result.json\"\r\n\
+             Content-Type: application/json\r\n\r\n\
+             {{\"code\":\"success\",\"description\":\"retry\"}}\r\n\
+             --{boundary}--\r\n"
+        );
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/active-runs/{run_id}/finish"))
+            .header(
+                "content-type",
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(Body::from(body))
+            .unwrap()
+    };
+    let response = app.clone().oneshot(finish()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+
+    let event = rx
+        .await
+        .expect("subscriber task should send a result")
+        .expect("expected a result event for the stored run within 5s");
+    assert_eq!(event["code"], "success");
+    assert_eq!(event["codebase"], "finish-retry-cb");
+
+    let claimed: bool = {
+        use redis::AsyncCommands;
+        let mut conn = redis_client
+            .get_multiplexed_async_connection()
+            .await
+            .expect("redis connection");
+        conn.hexists("assigned-queue-items", queue_id.to_string())
+            .await
+            .expect("read claim")
+    };
+    assert!(!claimed, "the queue claim should be freed by the retry");
+    assert!(
+        state.active_runs.get(&log_id).await.is_none(),
+        "the active run should be gone after the retry"
+    );
+
+    // A further retry finds no active run, so nothing is sent twice.
+    let response = app.oneshot(finish()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+/// `release_stale_queue_claims` frees claims whose run is stored and
+/// claims past the grace time with no active run, and keeps the rest.
+#[tokio::test]
+async fn release_stale_queue_claims_frees_only_unused_claims() {
+    use redis::AsyncCommands;
+    let Some((_app, state)) = setup().await else {
+        eprintln!("skipping: no test resources");
+        return;
+    };
+    let pool = state.database.pool().clone();
+    // A Redis database of its own, so the sweep cannot free claims
+    // that other tests running at the same time rely on.
+    let Ok(redis_url) = std::env::var("TEST_REDIS_URL") else {
+        eprintln!("skipping: TEST_REDIS_URL unset");
+        return;
+    };
+    let base = redis_url.trim_end_matches('/');
+    if base
+        .split_once("://")
+        .is_some_and(|(_, rest)| rest.contains('/'))
+    {
+        eprintln!("skipping: TEST_REDIS_URL already names a database");
+        return;
+    }
+    let redis_client = redis::Client::open(format!("{base}/9")).expect("redis url");
+    let mut conn = redis_client
+        .get_multiplexed_async_connection()
+        .await
+        .expect("redis connection");
+    let _: () = conn
+        .del(&["assigned-queue-items", "worker-queue-items:sweep-worker"])
+        .await
+        .expect("preclean");
+    let db = janitor_runner::database::RunnerDatabase::new_with_redis(pool.clone(), redis_client);
+
+    insert_stored_run(&pool, "sweep-cb", "sweep-stored").await;
+    let claim = |log_id: &str, age: chrono::Duration| {
+        json!({
+            "worker_name": "sweep-worker",
+            "log_id": log_id,
+            "assigned_at": (Utc::now() - age).to_rfc3339(),
+        })
+        .to_string()
+    };
+    let claims = [
+        (1, claim("sweep-active", chrono::Duration::zero())),
+        (2, claim("sweep-young", chrono::Duration::zero())),
+        (3, claim("sweep-old", chrono::Duration::hours(1))),
+        (4, claim("sweep-stored", chrono::Duration::zero())),
+        (5, claim("sweep-old-active", chrono::Duration::hours(1))),
+    ];
+    for (queue_id, value) in &claims {
+        let _: () = conn
+            .hset("assigned-queue-items", queue_id, value)
+            .await
+            .expect("store claim");
+        let _: () = conn
+            .sadd("worker-queue-items:sweep-worker", queue_id)
+            .await
+            .expect("store worker claim");
+    }
+
+    let active: std::collections::HashSet<String> = ["sweep-active", "sweep-old-active"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let mut freed = db
+        .release_stale_queue_claims(&active, chrono::Duration::minutes(10))
+        .await
+        .expect("sweep");
+    freed.sort();
+    assert_eq!(freed, vec![3, 4]);
+
+    let mut left: Vec<i64> = conn
+        .hkeys("assigned-queue-items")
+        .await
+        .expect("read claims");
+    left.sort();
+    assert_eq!(left, vec![1, 2, 5]);
+    let mut worker_left: Vec<i64> = conn
+        .smembers("worker-queue-items:sweep-worker")
+        .await
+        .expect("read worker claims");
+    worker_left.sort();
+    assert_eq!(worker_left, vec![1, 2, 5]);
+
+    let _: () = conn
+        .del(&["assigned-queue-items", "worker-queue-items:sweep-worker"])
+        .await
+        .expect("clean up");
+}
+
 /// `GET /active-runs/{id}` on an unknown id returns 404 with
 /// `{reason}`. The success path is covered indirectly by the assign
 /// tests, which retrieve the newly-stored run via this endpoint.
