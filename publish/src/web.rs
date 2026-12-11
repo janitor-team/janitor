@@ -888,7 +888,7 @@ async fn get_merge_proposal(
             run.campaign::text AS campaign, \
             (merge_proposal.merged_at AT TIME ZONE 'UTC') AS merged_at, \
             merge_proposal.merged_by AS merged_by, \
-            (merge_proposal.last_scanned AT TIME ZONE 'UTC') AS last_scanned, \
+            merge_proposal.last_scanned, \
             merge_proposal.can_be_merged AS can_be_merged \
          FROM merge_proposal \
          LEFT JOIN run \
@@ -1284,7 +1284,7 @@ async fn list_publishes(
     let mut query = String::from(
         "SELECT \
             publish.id AS id, \
-            (publish.timestamp AT TIME ZONE 'UTC') AS timestamp, \
+            publish.timestamp, \
             publish.codebase AS codebase, \
             codebase.web_url AS codebase_web_url, \
             publish.branch_name AS branch_name, \
@@ -1355,7 +1355,7 @@ async fn get_publish_by_id(State(state): State<Arc<AppState>>, Path(id): Path<St
         r#"
 SELECT
   publish.id AS id,
-  (publish.timestamp AT TIME ZONE 'UTC') AS timestamp,
+  publish.timestamp,
   publish.codebase AS codebase,
   codebase.web_url AS codebase_web_url,
   branch_name,
