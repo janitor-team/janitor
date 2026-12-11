@@ -29,6 +29,7 @@ debian-control = { version = "0.3.13", optional = true }
 log.workspace = true
 silver-platter = { workspace = true, features = ["debian"] }
 reqwest.workspace = true
+reqwest-middleware.workspace = true
 clap = { workspace = true, features = ["derive"], optional = true }
 axum = { workspace = true, features = ["multipart"] }
 tower-http = { version = "0.6", features = ["fs", "trace"] }

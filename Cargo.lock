@@ -928,30 +928,6 @@ checksum = "36f64beae40a84da1b4b26ff2761a5b895c12adc41dc25aaee1c4f2bbfe97a6e"
 
 [[package]]
 name = "breezyshim"
-version = "0.7.31"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f2e741209ad8a1e9bf79995496a7e557a6ece771c6fa2ab0e8ad0640cbd85a60"
-dependencies = [
- "bazaar",
- "chrono",
- "ctor",
- "lazy-regex",
- "lazy_static",
- "log",
- "patchkit",
- "percent-encoding",
- "pyo3",
- "pyo3-filelike",
- "regex",
- "serde",
- "tempfile",
- "url",
- "vcs-graph",
- "whoami 1.6.1",
-]
-
-[[package]]
-name = "breezyshim"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e81a65cf11ef065794bdada1cd5f0fe042057bf7a94a6558ef750d009ce99eca"
@@ -1276,7 +1252,7 @@ dependencies = [
 name = "common-py"
 version = "0.0.0"
 dependencies = [
- "breezyshim 0.8.0",
+ "breezyshim",
  "bytes",
  "chrono",
  "futures",
@@ -1616,7 +1592,7 @@ version = "0.160.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6171e65feff0b9cc2b9c79e43249dd552dae9ab5223e636258203d1af944d610"
 dependencies = [
- "breezyshim 0.8.0",
+ "breezyshim",
  "chrono",
  "configparser",
  "deb822-lossless",
@@ -3213,7 +3189,7 @@ dependencies = [
  "askama 0.16.1",
  "async-compression",
  "async-trait",
- "breezyshim 0.8.0",
+ "breezyshim",
  "buildlog-consultant",
  "bytes",
  "chrono",
@@ -3230,9 +3206,9 @@ dependencies = [
  "log",
  "metrics",
  "object_store",
- "opentelemetry",
- "opentelemetry-otlp",
- "opentelemetry_sdk",
+ "opentelemetry 0.32.0",
+ "opentelemetry-otlp 0.32.0",
+ "opentelemetry_sdk 0.32.1",
  "percent-encoding",
  "protobuf 3.7.2",
  "protobuf-codegen 3.7.2",
@@ -3241,6 +3217,8 @@ dependencies = [
  "redis 1.7.0",
  "regex",
  "reqwest",
+ "reqwest-middleware",
+ "reqwest-tracing",
  "serde",
  "serde_json",
  "shlex 2.0.1",
@@ -3253,7 +3231,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
- "tracing-opentelemetry",
+ "tracing-opentelemetry 0.33.0",
  "tracing-subscriber",
  "url",
  "utoipa",
@@ -3282,9 +3260,9 @@ dependencies = [
  "janitor-types",
  "metrics",
  "num_cpus",
- "opentelemetry",
- "opentelemetry-otlp",
- "opentelemetry_sdk",
+ "opentelemetry 0.33.0",
+ "opentelemetry-otlp 0.33.0",
+ "opentelemetry_sdk 0.33.0",
  "redis 1.7.0",
  "serde",
  "serde_json",
@@ -3298,7 +3276,7 @@ dependencies = [
  "tower 0.4.13",
  "tower-http 0.6.11",
  "tracing",
- "tracing-opentelemetry",
+ "tracing-opentelemetry 0.34.0",
  "tracing-subscriber",
  "utoipa",
  "utoipa-axum",
@@ -3341,7 +3319,7 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
- "breezyshim 0.8.0",
+ "breezyshim",
  "bytes",
  "clap",
  "janitor",
@@ -3373,7 +3351,7 @@ name = "janitor-differ"
 version = "0.0.0"
 dependencies = [
  "axum",
- "breezyshim 0.8.0",
+ "breezyshim",
  "clap",
  "debversion",
  "janitor",
@@ -3460,7 +3438,7 @@ dependencies = [
  "async-stream",
  "async-trait",
  "axum",
- "breezyshim 0.8.0",
+ "breezyshim",
  "bytes",
  "chrono",
  "clap",
@@ -3478,6 +3456,7 @@ dependencies = [
  "pyo3",
  "redis 1.7.0",
  "reqwest",
+ "reqwest-middleware",
  "rslock",
  "sequoia-openpgp",
  "serde",
@@ -3501,7 +3480,7 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
- "breezyshim 0.8.0",
+ "breezyshim",
  "buildlog-consultant",
  "chrono",
  "clap",
@@ -3522,6 +3501,7 @@ dependencies = [
  "percent-encoding",
  "redis 1.7.0",
  "reqwest",
+ "reqwest-middleware",
  "serde",
  "serde_json",
  "serde_with",
@@ -3573,7 +3553,7 @@ dependencies = [
 name = "janitor-types"
 version = "0.1.0"
 dependencies = [
- "breezyshim 0.8.0",
+ "breezyshim",
  "chrono",
  "debversion",
  "pyo3",
@@ -3592,7 +3572,7 @@ dependencies = [
  "askama 0.16.1",
  "axum",
  "backoff",
- "breezyshim 0.8.0",
+ "breezyshim",
  "buildlog-consultant",
  "chrono",
  "clap",
@@ -4040,7 +4020,7 @@ dependencies = [
  "anyhow",
  "askama 0.12.1",
  "axum",
- "breezyshim 0.7.31",
+ "breezyshim",
  "chrono",
  "clap",
  "httpdate",
@@ -4736,7 +4716,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8f600ae365a73c584711cb3f88c1aa50a40139545270f3f51555621f86a8008"
 dependencies = [
  "apt-sources",
- "breezyshim 0.8.0",
+ "breezyshim",
  "buildlog-consultant",
  "chrono",
  "deb822-lossless",
@@ -4842,6 +4822,20 @@ dependencies = [
 
 [[package]]
 name = "opentelemetry"
+version = "0.32.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b0142c63252a9e054e68a4c61a5778f7b14f576274d593f8ce883d191a099682"
+dependencies = [
+ "futures-core",
+ "futures-sink",
+ "js-sys",
+ "pin-project-lite",
+ "thiserror 2.0.20",
+ "tracing",
+]
+
+[[package]]
+name = "opentelemetry"
 version = "0.33.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6cdb0b1b267eb9db3331b434ed9ddab10d50e280a9adf9d13e5233e2002b61b5"
@@ -4856,6 +4850,19 @@ dependencies = [
 
 [[package]]
 name = "opentelemetry-http"
+version = "0.32.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5683015d09e2df236ef005b17f6f196f0d5f6313c4fa43a7b6a53b52776e4331"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "http",
+ "opentelemetry 0.32.0",
+ "reqwest",
+]
+
+[[package]]
+name = "opentelemetry-http"
 version = "0.33.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee2c3625b8aa04209f7e01e513bc8044da9687fa38a9eacf59628ca5f3b87300"
@@ -4863,8 +4870,24 @@ dependencies = [
  "async-trait",
  "bytes",
  "http",
- "opentelemetry",
+ "opentelemetry 0.33.0",
  "reqwest",
+]
+
+[[package]]
+name = "opentelemetry-otlp"
+version = "0.32.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9966929966d17620d7c316c643ba62631826e10021409357772d5eea84f62c35"
+dependencies = [
+ "http",
+ "opentelemetry 0.32.0",
+ "opentelemetry-http 0.32.0",
+ "opentelemetry-proto 0.32.0",
+ "opentelemetry_sdk 0.32.1",
+ "prost",
+ "reqwest",
+ "thiserror 2.0.20",
 ]
 
 [[package]]
@@ -4875,13 +4898,24 @@ checksum = "699a67345e21962a231955b9059a157e428b219fa5df8efe11f08346fb23a344"
 dependencies = [
  "http",
  "httpdate",
- "opentelemetry",
- "opentelemetry-http",
- "opentelemetry-proto",
- "opentelemetry_sdk",
+ "opentelemetry 0.33.0",
+ "opentelemetry-http 0.33.0",
+ "opentelemetry-proto 0.33.0",
+ "opentelemetry_sdk 0.33.0",
  "prost",
  "reqwest",
  "thiserror 2.0.20",
+]
+
+[[package]]
+name = "opentelemetry-proto"
+version = "0.32.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "56d658ba1faf63f7b9c492cfbe6e0ec365440a16132d3270c1065f7b33f1b638"
+dependencies = [
+ "opentelemetry 0.32.0",
+ "opentelemetry_sdk 0.32.1",
+ "prost",
 ]
 
 [[package]]
@@ -4890,9 +4924,27 @@ version = "0.33.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "25da1ac11a0aeccf38d7f77ee0348715adaf8340f65ad46c94a02c6b20e2f65d"
 dependencies = [
- "opentelemetry",
- "opentelemetry_sdk",
+ "opentelemetry 0.33.0",
+ "opentelemetry_sdk 0.33.0",
  "prost",
+]
+
+[[package]]
+name = "opentelemetry_sdk"
+version = "0.32.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b59f80e1ac4d5ff7a2db8fb6c80badb7f0f3f858211fba08dd9aaec750894f9"
+dependencies = [
+ "futures-channel",
+ "futures-executor",
+ "futures-util",
+ "opentelemetry 0.32.0",
+ "percent-encoding",
+ "portable-atomic",
+ "rand 0.9.5",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-stream",
 ]
 
 [[package]]
@@ -4904,7 +4956,7 @@ dependencies = [
  "futures-channel",
  "futures-executor",
  "futures-util",
- "opentelemetry",
+ "opentelemetry 0.33.0",
  "percent-encoding",
  "portable-atomic",
  "rand 0.9.5",
@@ -6042,6 +6094,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "reqwest-middleware"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "07bc3f1384cffa4f274dad2d4ddd73aed32fed8f786d96c6be8aa4e5fd3c3b58"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "http",
+ "reqwest",
+ "serde",
+ "thiserror 2.0.20",
+ "tower-service",
+]
+
+[[package]]
+name = "reqwest-tracing"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b5e5af0cd6fc3d3c8f703d597af70b6e4e62432c63157b49419fa1ffaf481702"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "getrandom 0.2.17",
+ "http",
+ "matchit",
+ "opentelemetry 0.32.0",
+ "reqwest",
+ "reqwest-middleware",
+ "tracing",
+ "tracing-opentelemetry 0.33.0",
+]
+
+[[package]]
 name = "ring"
 version = "0.17.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6664,7 +6749,7 @@ version = "0.8.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3e96fa4d9742ce66f630a5624f8b4a7eb5fe2ea653fb7efc9aaef6647533d59f"
 dependencies = [
- "breezyshim 0.8.0",
+ "breezyshim",
  "chrono",
  "clap",
  "debian-analyzer",
@@ -7881,12 +7966,28 @@ dependencies = [
 
 [[package]]
 name = "tracing-opentelemetry"
+version = "0.33.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "adbc64cba7137545b8044cb1fe9814f7aacf3c6b5f9b45be8bb5db538befdb26"
+dependencies = [
+ "js-sys",
+ "opentelemetry 0.32.0",
+ "smallvec",
+ "tracing",
+ "tracing-core",
+ "tracing-log",
+ "tracing-subscriber",
+ "web-time",
+]
+
+[[package]]
+name = "tracing-opentelemetry"
 version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0a904802a1b902f43638b677ff2a650847e3b4404101b6c586d648e8c1e3e8fe"
 dependencies = [
  "js-sys",
- "opentelemetry",
+ "opentelemetry 0.33.0",
  "smallvec",
  "tracing",
  "tracing-core",

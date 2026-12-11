@@ -87,6 +87,9 @@ pub fn init(
         let provider = build_otlp_provider(service_name, endpoint)?;
         let tracer = provider.tracer(service_name.to_string());
         opentelemetry::global::set_tracer_provider(provider.clone());
+        opentelemetry::global::set_text_map_propagator(
+            opentelemetry_sdk::propagation::TraceContextPropagator::new(),
+        );
         registry
             .with(tracing_opentelemetry::layer().with_tracer(tracer))
             .try_init()?;
