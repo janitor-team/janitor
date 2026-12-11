@@ -1,0 +1,31 @@
+---
+janitor_quadlet_sbuild_apt_dir: "{{ janitor_home }}/sbuild-apt"
+# The shared extra apt sources, then each campaign's.
+janitor_quadlet_sbuild_all_sources: >-
+  {{ janitor_sbuild_extra_sources + (janitor_sbuild_campaign_extra_sources.values() | flatten(levels=1)) }}
+# The build distributions of the campaigns in
+# janitor_sbuild_campaign_extra_sources.
+janitor_quadlet_sbuild_own_distributions: >-
+  {{ janitor_sbuild_campaign_extra_sources.keys() | map('extract', janitor_sbuild_campaigns) | list }}
+# Their tarballs: the build distribution with "_" for "-", so that sbuild
+# lists them.
+janitor_quadlet_sbuild_campaign_chroots: >-
+  {{ janitor_quadlet_sbuild_own_distributions | map('replace', '-', '_')
+     | map('regex_replace', '$', '-amd64-sbuild') | list }}
+# sbuild's chroot_aliases: each campaign build distribution, and the
+# distribution part of the tarball it builds in.
+janitor_quadlet_sbuild_aliases: >-
+  {{ dict(janitor_sbuild_campaigns.keys() | difference(janitor_sbuild_campaign_extra_sources.keys())
+          | map('extract', janitor_sbuild_campaigns) | zip_longest([], fillvalue=janitor_distribution))
+     | combine(dict(janitor_quadlet_sbuild_own_distributions
+                    | zip(janitor_quadlet_sbuild_own_distributions | map('replace', '-', '_')))) }}
+# Relative to janitor_quadlet_sbuild_apt_dir.
+janitor_quadlet_sbuild_apt_files: >-
+  {{ (janitor_quadlet_sbuild_all_sources | map(attribute='name')
+      | zip(janitor_quadlet_sbuild_all_sources | map(attribute='key') | map('splitext') | map('last'))
+      | map('join') | map('regex_replace', '^', 'keyrings/janitor-') | list)
+     + (janitor_quadlet_sbuild_all_sources | map(attribute='name')
+        | map('regex_replace', '^', 'sources.list.d/janitor-') | map('regex_replace', '$', '.sources') | list)
+     + ([janitor_quadlet_sbuild_archive_key] if janitor_archive_key | length > 0 else []) }}
+# Relative to janitor_quadlet_sbuild_apt_dir.
+janitor_quadlet_sbuild_archive_key: "keyrings/janitor-archive{{ janitor_archive_key | splitext | last }}"
