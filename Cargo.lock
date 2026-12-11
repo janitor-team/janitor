@@ -3593,6 +3593,7 @@ dependencies = [
  "percent-encoding",
  "pyo3",
  "reqwest",
+ "reqwest-middleware",
  "serde",
  "serde_json",
  "serial_test 4.0.1",

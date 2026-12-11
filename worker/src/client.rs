@@ -4,7 +4,8 @@ use janitor_types::api::runner::FinishResponse;
 use janitor_types::api::worker::{Assignment, Metadata};
 use janitor_types::{Campaign, CodebaseName, RunId};
 use reqwest::multipart::{Form, Part};
-use reqwest::{Error as ReqwestError, Response, StatusCode, Url};
+use reqwest::{Response, StatusCode, Url};
+use reqwest_middleware::{ClientWithMiddleware, Error as ReqwestError};
 use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::path::Path;
@@ -49,7 +50,7 @@ use janitor_types::api::runner::ReasonResponse;
 
 /// Get an assignment from the queue.
 pub async fn get_assignment_raw(
-    session: &reqwest::Client,
+    session: &ClientWithMiddleware,
     credentials: &Credentials,
     my_url: Option<&Url>,
     base_url: &Url,
@@ -82,7 +83,7 @@ pub async fn get_assignment_raw(
         campaign,
     };
     async fn send_assignment_request(
-        session: reqwest::Client,
+        session: ClientWithMiddleware,
         assign_url: Url,
         credentials: &Credentials,
         request: &AssignmentRequest<'_>,
@@ -164,7 +165,7 @@ pub async fn get_assignment_raw(
 ///
 /// An assignment.
 pub async fn get_assignment(
-    session: &reqwest::Client,
+    session: &ClientWithMiddleware,
     credentials: &Credentials,
     my_url: Option<&Url>,
     base_url: &Url,
@@ -189,7 +190,7 @@ pub async fn get_assignment(
 }
 
 pub struct Client {
-    client: reqwest::Client,
+    client: ClientWithMiddleware,
     base_url: Url,
     credentials: Credentials,
 }
@@ -206,7 +207,10 @@ pub enum Credentials {
 }
 
 impl Credentials {
-    fn set_credentials(&self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    fn set_credentials(
+        &self,
+        builder: reqwest_middleware::RequestBuilder,
+    ) -> reqwest_middleware::RequestBuilder {
         match self {
             Credentials::None => builder,
             Credentials::Basic { username, password } => {
@@ -292,13 +296,12 @@ impl Client {
         credentials: Credentials,
         user_agent: &str,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let mut builder = reqwest::Client::builder();
-        builder = builder.user_agent(user_agent);
-        let client = builder
+        let inner = reqwest::Client::builder()
+            .user_agent(user_agent)
             .build()
             .map_err(|e| format!("Failed to create HTTP client: {}", e))?;
         Ok(Self {
-            client,
+            client: janitor::http::client_from(inner),
             base_url,
             credentials,
         })
@@ -434,18 +437,18 @@ impl std::fmt::Display for UploadFailure {
 
 impl std::error::Error for UploadFailure {}
 
-fn send_error_to_backoff(e: reqwest::Error) -> backoff::Error<UploadFailure> {
+fn send_error_to_backoff(e: ReqwestError) -> backoff::Error<UploadFailure> {
     let failure = UploadFailure(format!("Error creating multipart: {}", e));
-    // Request errors (connect, timeout, dropped connection) can pass on a retry; others would not.
-    if e.is_request() {
-        backoff::Error::transient(failure)
-    } else {
-        backoff::Error::permanent(failure)
+    // Request errors (connect, timeout, dropped connection) can pass on a
+    // retry; middleware errors indicate a bug and are not retriable.
+    match e {
+        ReqwestError::Reqwest(e) if e.is_request() => backoff::Error::transient(failure),
+        _ => backoff::Error::permanent(failure),
     }
 }
 
 pub async fn upload_results(
-    client: &reqwest::Client,
+    client: &ClientWithMiddleware,
     credentials: &Credentials,
     base_url: &Url,
     run_id: &RunId,
@@ -466,7 +469,7 @@ pub async fn upload_results(
 
 /// Like [`upload_results`], but hands each built request to `send`.
 async fn upload_results_via<F, Fut>(
-    client: &reqwest::Client,
+    client: &ClientWithMiddleware,
     send: F,
     credentials: &Credentials,
     base_url: &Url,
@@ -799,7 +802,7 @@ mod tests {
             }
         };
         upload_results_via(
-            &reqwest::Client::new(),
+            &janitor::http::client(),
             send,
             &Credentials::None,
             &"http://runner.invalid/".parse().unwrap(),
@@ -941,7 +944,7 @@ mod tests {
         for e in [refused, timed_out, dropped] {
             assert!(e.is_request());
             assert!(matches!(
-                send_error_to_backoff(e),
+                send_error_to_backoff(e.into()),
                 backoff::Error::Transient {
                     retry_after: None,
                     ..
@@ -952,7 +955,14 @@ mod tests {
         let bad_url = refusing.post("not a url").build().unwrap_err();
         assert!(bad_url.is_builder());
         assert!(matches!(
-            send_error_to_backoff(bad_url),
+            send_error_to_backoff(bad_url.into()),
+            backoff::Error::Permanent(_)
+        ));
+
+        // Middleware errors are permanent, not transient.
+        let middleware_err = reqwest_middleware::Error::middleware(std::io::Error::other("boom"));
+        assert!(matches!(
+            send_error_to_backoff(middleware_err),
             backoff::Error::Permanent(_)
         ));
     }

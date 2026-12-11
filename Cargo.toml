@@ -77,7 +77,7 @@ sqlx-postgres = { version = "0.9", features = ["chrono", "time"] }
 sqlx-core = { version = "0.9", features = ["chrono"] }
 pyo3 = "0.30"
 reqwest = { version = "0.13", features = ["blocking"] }
-reqwest-middleware = { version = "0.5", features = ["json"] }
+reqwest-middleware = { version = "0.5", features = ["json", "multipart"] }
 reqwest-tracing = { version = "0.7", features = ["opentelemetry_0_32"] }
 pyo3-log = "0.13"
 breezyshim = "0.8"
