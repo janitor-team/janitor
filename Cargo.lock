@@ -6746,9 +6746,9 @@ dependencies = [
 
 [[package]]
 name = "silver-platter"
-version = "0.8.7"
+version = "0.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3e96fa4d9742ce66f630a5624f8b4a7eb5fe2ea653fb7efc9aaef6647533d59f"
+checksum = "f3aea3f8bbdec0cc7863c86741351588c5efd4cdae97e9afb1a56851c611cea6"
 dependencies = [
  "breezyshim",
  "chrono",
