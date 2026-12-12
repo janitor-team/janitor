@@ -10,7 +10,7 @@ from janitor import utcnow
 from janitor.config import read_string as read_config_string
 from janitor.site import TEMPLATE_ENV
 from janitor.site.cupboard import REVIEW_FORM_VERDICTS, create_app, parse_review_form
-from janitor.site.cupboard.review import VERDICT_LABELS, reviewed_run
+from janitor.site.cupboard.review import VERDICT_LABELS, needs_review_url, reviewed_run
 
 from .test_cupboard import _insert_codebase, _insert_run, _user_middleware
 
@@ -78,6 +78,91 @@ async def insert_review_run(
         "revision) VALUES ($1, 'main', 'main', 'base', 'revid')",
         run_id,
     )
+
+
+async def test_review_refill_url(aiohttp_client, db):
+    client = await create_publishable_client(aiohttp_client, db)
+    async with db.acquire() as conn:
+        for run_id, codebase, campaign, mode, value, publish_status in [
+            ("run-a", "foo", "campaign-a", "propose", 3, "needs-manual-review"),
+            ("run-b", "bar", "campaign-b", "propose", 2, "needs-manual-review"),
+            ("run-c", "baz", "campaign-c", "propose", 1, "needs-manual-review"),
+            ("run-d", "qux", "campaign-b", "build-only", 0, "needs-manual-review"),
+            ("run-e", "quux", "campaign-b", "propose", 4, "needs-manual-review"),
+            ("run-f", "corge", "campaign-b", "propose", 1, "unknown"),
+        ]:
+            await insert_review_run(
+                conn,
+                run_id,
+                codebase=codebase,
+                campaign=campaign,
+                mode=mode,
+                value=value,
+                publish_status=publish_status,
+            )
+        # Runs the reviewer has already reviewed are not offered again.
+        await conn.execute(
+            "INSERT INTO review (run_id, reviewer, verdict) "
+            "VALUES ('run-e', $1, 'approved')",
+            REVIEWER["email"],
+        )
+
+    def refill_url(path, publishable_only="true", required_only="true"):
+        return (
+            f"/cupboard/api/{path}?required_only={required_only}"
+            f"&publishable_only={publishable_only}"
+        )
+
+    for campaigns, publishable_only, required_only, url, expected in [
+        (None, True, True, refill_url("needs-review"), ["run-a", "run-b", "run-c"]),
+        ([], True, True, refill_url("needs-review"), ["run-a", "run-b", "run-c"]),
+        (
+            None,
+            False,
+            True,
+            refill_url("needs-review", "false"),
+            ["run-a", "run-b", "run-c", "run-d"],
+        ),
+        (
+            ["campaign-b"],
+            True,
+            True,
+            refill_url("campaign-b/needs-review"),
+            ["run-b"],
+        ),
+        (
+            ["campaign-b"],
+            True,
+            False,
+            refill_url("campaign-b/needs-review", required_only="false"),
+            ["run-b", "run-f"],
+        ),
+        (
+            ["campaign-b"],
+            False,
+            True,
+            refill_url("campaign-b/needs-review", "false"),
+            ["run-b", "run-d"],
+        ),
+        (
+            ["campaign-a", "campaign-b"],
+            True,
+            True,
+            refill_url("needs-review"),
+            ["run-a", "run-b", "run-c"],
+        ),
+    ]:
+        assert (
+            needs_review_url(
+                campaigns,
+                publishable_only=publishable_only,
+                required_only=required_only,
+            )
+            == url
+        )
+        resp = await client.get(url)
+        assert resp.status == 200
+        assert [entry["id"] for entry in await resp.json()] == expected
 
 
 def shown_run(text):
