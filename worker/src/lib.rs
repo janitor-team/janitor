@@ -912,7 +912,7 @@ pub fn run_worker(
         };
 
         if let Some(main_branch) = ws.main_branch() {
-            match crate::vcs::push_branch(
+            match sort_cache_push_error(crate::vcs::push_branch(
                 &ws.local_tree().branch(),
                 cached_branch_url,
                 Some(vcs_type),
@@ -920,25 +920,18 @@ pub fn run_worker(
                 Some(main_branch.last_revision()),
                 Some(Box::new(tag_selector)),
                 possible_transports,
-            ) {
-                Err(
-                    e @ BrzError::InvalidHttpResponse(..)
-                    | e @ BrzError::IncompleteRead(..)
-                    | e @ BrzError::UnexpectedHttpStatus { .. }
-                    | e @ BrzError::TransportError(..)
-                    | e @ BrzError::TransportNotPossible(..)
-                    | e @ BrzError::RemoteGitError(..),
-                ) => {
-                    log::warn!("unable to push to cache URL {}: {}", cached_branch_url, e);
-                }
-                Err(e) => {
-                    panic!(
-                        "Unexpected error pushing to cache URL {}: {}",
-                        cached_branch_url, e
-                    );
-                }
-                Ok(_) => {
+            )) {
+                None => {
                     log::info!("Pushed packaging branch cache to {}", cached_branch_url);
+                }
+                Some(backoff::Error::Transient { err, .. }) => {
+                    log::warn!("unable to push to cache URL {}: {}", cached_branch_url, err);
+                }
+                Some(backoff::Error::Permanent(err)) => {
+                    return Err(push_error_to_worker_failure(
+                        err,
+                        vec!["result-cache".to_owned()],
+                    ));
                 }
             }
         }
@@ -1176,6 +1169,26 @@ pub async fn process_single_item(
     }
 
     Ok(())
+}
+
+/// Sorts the error of a cache push, if any, into transient and permanent.
+/// Panics on errors of a kind not seen before.
+fn sort_cache_push_error(result: Result<(), BrzError>) -> Option<backoff::Error<BrzError>> {
+    match result {
+        Ok(()) => None,
+        Err(
+            e @ (BrzError::InvalidHttpResponse(..)
+            | BrzError::IncompleteRead(..)
+            | BrzError::UnexpectedHttpStatus { .. }
+            | BrzError::TransportError(..)
+            | BrzError::TransportNotPossible(..)
+            | BrzError::RemoteGitError(..)
+            | BrzError::ConnectionError(..)),
+        ) => Some(backoff::Error::transient(e)),
+        // e.g. a TLS failure
+        Err(e @ BrzError::Socket(..)) => Some(backoff::Error::permanent(e)),
+        Err(e) => panic!("Unexpected error pushing to cache: {}", e),
+    }
 }
 
 fn push_error_to_worker_failure(e: BrzError, stage: Vec<String>) -> WorkerFailure {
