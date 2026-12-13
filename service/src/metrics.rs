@@ -125,19 +125,20 @@ pub async fn metrics_handler() -> Response {
 fn push_url(gateway: &Url, job: &str, grouping_key: &HashMap<&str, &str>) -> Url {
     let mut url = gateway.join("/metrics/job/").unwrap().join(job).unwrap();
     for (k, v) in grouping_key {
-        url.query_pairs_mut().append_pair(k, v);
+        url.path_segments_mut().unwrap().push(k).push(v);
     }
     url
 }
 
-/// Push all recorded metrics to a Prometheus push gateway.
+/// Push all recorded metrics to a Prometheus push gateway, replacing
+/// what the group held before.
 pub async fn push_to_gateway(
     gateway: &Url,
     job: &str,
     grouping_key: HashMap<&str, &str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let response = Client::new()
-        .post(push_url(gateway, job, &grouping_key))
+        .put(push_url(gateway, job, &grouping_key))
         .header(header::CONTENT_TYPE, CONTENT_TYPE)
         .body(render())
         .send()
@@ -208,7 +209,7 @@ mod tests {
         let grouping_key = HashMap::from([("instance", "test_instance")]);
         assert_eq!(
             push_url(&base_url, "test_job", &grouping_key).as_str(),
-            "http://localhost:9091/metrics/job/test_job?instance=test_instance"
+            "http://localhost:9091/metrics/job/test_job/instance/test_instance"
         );
     }
 
@@ -300,6 +301,60 @@ other_histogram_count 1
     fn test_install_with_different_buckets() {
         install(TEST_BUCKETS);
         install(&[]);
+    }
+
+    #[tokio::test]
+    async fn test_push_to_gateway() {
+        use axum::{extract::Request, http::Method, Router};
+
+        install(TEST_BUCKETS);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let app = Router::new().fallback(move |req: Request| {
+            let tx = tx.clone();
+            async move {
+                let method = req.method().clone();
+                let path = req.uri().path().to_string();
+                let body = axum::body::to_bytes(req.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                let status = if path.starts_with("/metrics/job/broken") {
+                    StatusCode::BAD_REQUEST
+                } else {
+                    StatusCode::OK
+                };
+                tx.send((method, path, String::from_utf8(body.to_vec()).unwrap()))
+                    .unwrap();
+                status
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        push_to_gateway(
+            &gateway,
+            "janitor.worker",
+            HashMap::from([("instance", "node-a")]),
+        )
+        .await
+        .unwrap();
+        let (method, path, body) = rx.recv().await.unwrap();
+        assert_eq!(method, Method::PUT);
+        assert_eq!(path, "/metrics/job/janitor.worker/instance/node-a");
+        assert!(
+            body.contains("# TYPE process_resident_memory_bytes gauge\n"),
+            "{body}"
+        );
+
+        push_to_gateway(&gateway, "janitor.publish", HashMap::new())
+            .await
+            .unwrap();
+        let (_, path, _) = rx.recv().await.unwrap();
+        assert_eq!(path, "/metrics/job/janitor.publish");
+
+        assert!(push_to_gateway(&gateway, "broken", HashMap::new())
+            .await
+            .is_err());
     }
 
     #[tokio::test]

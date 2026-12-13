@@ -10,6 +10,17 @@ use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::path::Path;
 
+const ASSIGNMENT_FAILED_COUNT: &str = "assignment_failed_count_total";
+const UPLOAD_RESULT_RETRIES: &str = "upload_result_retries_total";
+
+/// Describe the client's counters and start them at zero.
+pub fn register_metrics() {
+    metrics::describe_counter!(ASSIGNMENT_FAILED_COUNT, "Failed to obtain assignment");
+    metrics::describe_counter!(UPLOAD_RESULT_RETRIES, "Number of result upload retries.");
+    metrics::counter!(ASSIGNMENT_FAILED_COUNT).increment(0);
+    metrics::counter!(UPLOAD_RESULT_RETRIES).increment(0);
+}
+
 #[derive(Debug)]
 pub enum AssignmentError {
     Failure(String),
@@ -95,7 +106,7 @@ pub async fn get_assignment_raw(
         builder = builder.json(request);
         builder.send().await
     }
-    let assignment = backoff::future::retry(ExponentialBackoff::default(), || async {
+    let op = || async {
         let session = session.clone();
         let assign_url = assign_url.clone();
         match send_assignment_request(session, assign_url, credentials, &request).await {
@@ -143,6 +154,9 @@ pub async fn get_assignment_raw(
                 e.to_string(),
             ))),
         }
+    };
+    let assignment = backoff::future::retry_notify(ExponentialBackoff::default(), op, |_, _| {
+        metrics::counter!(ASSIGNMENT_FAILED_COUNT).increment(1)
     })
     .await?;
     log::debug!("Got assignment: {:?}", assignment);
@@ -481,7 +495,7 @@ where
     F: Fn(reqwest::Request) -> Fut,
     Fut: std::future::Future<Output = Result<Response, ReqwestError>>,
 {
-    backoff::future::retry(ExponentialBackoff::default(), || async {
+    backoff::future::retry_notify(ExponentialBackoff::default(), || async {
         let finish_url = base_url
             .join(&format!("active-runs/{}/finish", run_id))
             .map_err(|e| UploadFailure(format!("Error building finish URL: {}", e)))?;
@@ -573,7 +587,7 @@ where
                 }
             }
         }
-    }).await
+    }, |_, _| metrics::counter!(UPLOAD_RESULT_RETRIES).increment(1)).await
 }
 
 pub async fn abort_run(client: &Client, run_id: &RunId, metadata: &Metadata, description: &str) {
@@ -600,6 +614,7 @@ mod tests {
         routing::post,
         Json, Router,
     };
+    use janitor_service::testing::{capture, capture_local, Snapshot, Value};
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,
@@ -767,6 +782,9 @@ mod tests {
         status: AxumStatus,
         body: serde_json::Value,
         hits: Arc<AtomicUsize>,
+        /// Answer this many requests with a 502 before answering with
+        /// `status` and `body`.
+        fail_first: usize,
     }
 
     async fn mock_finish(
@@ -774,8 +792,14 @@ mod tests {
         State(state): State<MockState>,
         _body: axum::body::Bytes,
     ) -> impl IntoResponse {
-        state.hits.fetch_add(1, Ordering::SeqCst);
-        (state.status, Json(state.body.clone()))
+        if state.hits.fetch_add(1, Ordering::SeqCst) < state.fail_first {
+            return (
+                AxumStatus::BAD_GATEWAY,
+                Json(ReasonResponse::new("unavailable")),
+            )
+                .into_response();
+        }
+        (state.status, Json(state.body.clone())).into_response()
     }
 
     /// Run `upload_results` against a mock runner, driven with `oneshot`.
@@ -826,13 +850,12 @@ mod tests {
                 "result": {"code": "success"},
             }),
             hits: hits.clone(),
+            fail_first: 0,
         };
-        let result = upload_to_mock(state, "run-1")
-            .await
-            .expect("expected success");
+        let (result, snapshot) = capture_local(upload_to_mock(state, "run-1")).await;
 
         assert_eq!(
-            result,
+            result.expect("expected success"),
             FinishResponse {
                 id: RunId::new("run-1").unwrap(),
                 filenames: vec![],
@@ -842,6 +865,33 @@ mod tests {
             }
         );
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(snapshot, Snapshot::new());
+    }
+
+    #[tokio::test]
+    async fn upload_results_5xx_is_retried() {
+        let finish = FinishResponse {
+            id: RunId::new("run-1").unwrap(),
+            filenames: vec![],
+            logs: vec![],
+            artifacts: Some(vec![]),
+            result: serde_json::Value::Null,
+        };
+        let hits = Arc::new(AtomicUsize::new(0));
+        let state = MockState {
+            status: AxumStatus::OK,
+            body: serde_json::to_value(&finish).unwrap(),
+            hits: hits.clone(),
+            fail_first: 2,
+        };
+        let (result, snapshot) = capture_local(upload_to_mock(state, "run-1")).await;
+
+        assert_eq!(result.unwrap(), finish);
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
+        assert_eq!(
+            snapshot,
+            Snapshot::from([(UPLOAD_RESULT_RETRIES.to_string(), Value::Counter(2))])
+        );
     }
 
     #[tokio::test]
@@ -851,14 +901,16 @@ mod tests {
             status: AxumStatus::CONFLICT,
             body: serde_json::json!({"reason": "already-processed"}),
             hits: hits.clone(),
+            fail_first: 0,
         };
-        let err = tokio::time::timeout(
+        let (result, snapshot) = capture_local(tokio::time::timeout(
             std::time::Duration::from_secs(5),
             upload_to_mock(state, "run-2"),
-        )
-        .await
-        .expect("should not exceed timeout, i.e. should not retry")
-        .expect_err("4xx should surface as an error");
+        ))
+        .await;
+        let err = result
+            .expect("should not exceed timeout, i.e. should not retry")
+            .expect_err("4xx should surface as an error");
 
         assert!(
             err.to_string().contains("terminal"),
@@ -870,6 +922,7 @@ mod tests {
             1,
             "4xx must not trigger a retry"
         );
+        assert_eq!(snapshot, Snapshot::new());
     }
 
     #[tokio::test]
@@ -879,17 +932,128 @@ mod tests {
             status: AxumStatus::NOT_FOUND,
             body: serde_json::json!({"reason": "unknown-run"}),
             hits: hits.clone(),
+            fail_first: 0,
         };
-        let err = tokio::time::timeout(
+        let (result, snapshot) = capture_local(tokio::time::timeout(
             std::time::Duration::from_secs(5),
             upload_to_mock(state, "run-3"),
-        )
-        .await
-        .expect("should not exceed timeout")
-        .expect_err("404 should surface as an error");
+        ))
+        .await;
+        let err = result
+            .expect("should not exceed timeout")
+            .expect_err("404 should surface as an error");
 
         assert_eq!(err.to_string(), "unknown-run");
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(snapshot, Snapshot::new());
+    }
+
+    #[test]
+    fn register_metrics_starts_the_counters_at_zero() {
+        let snapshot = capture(register_metrics);
+        assert_eq!(
+            snapshot,
+            Snapshot::from([
+                (ASSIGNMENT_FAILED_COUNT.to_string(), Value::Counter(0)),
+                (UPLOAD_RESULT_RETRIES.to_string(), Value::Counter(0)),
+            ])
+        );
+    }
+
+    /// The part of an assignment these tests look at.
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct AssignmentId {
+        id: RunId,
+    }
+
+    /// Ask a runner that gives `failures` in turn, then the assignment
+    /// `run-1`, for an assignment.
+    async fn get_assignment_from(
+        failures: Vec<(AxumStatus, ReasonResponse)>,
+    ) -> (Result<serde_json::Value, AssignmentError>, usize, Snapshot) {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counted = hits.clone();
+        let app = Router::new().route(
+            "/active-runs",
+            post(move || {
+                let response = match failures.get(counted.fetch_add(1, Ordering::SeqCst)) {
+                    Some((status, reason)) => (*status, Json(reason.clone())).into_response(),
+                    None => (
+                        AxumStatus::CREATED,
+                        Json(AssignmentId {
+                            id: RunId::new("run-1").unwrap(),
+                        }),
+                    )
+                        .into_response(),
+                };
+                async move { response }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url: Url = format!("http://{}/", listener.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let (result, snapshot) = capture_local(get_assignment_raw(
+            &janitor::http::client(),
+            &Credentials::None,
+            None,
+            &base_url,
+            "node-a",
+            None,
+            None,
+            None,
+        ))
+        .await;
+        (result, hits.load(Ordering::SeqCst), snapshot)
+    }
+
+    #[tokio::test]
+    async fn get_assignment_retries_server_errors() {
+        let (result, hits, snapshot) = get_assignment_from(vec![
+            (AxumStatus::SERVICE_UNAVAILABLE, ReasonResponse::new("busy")),
+            (
+                AxumStatus::INTERNAL_SERVER_ERROR,
+                ReasonResponse::new("database error"),
+            ),
+        ])
+        .await;
+        assert_eq!(
+            serde_json::from_value::<AssignmentId>(result.unwrap()).unwrap(),
+            AssignmentId {
+                id: RunId::new("run-1").unwrap()
+            }
+        );
+        assert_eq!(hits, 3);
+        assert_eq!(
+            snapshot,
+            Snapshot::from([(ASSIGNMENT_FAILED_COUNT.to_string(), Value::Counter(2))])
+        );
+    }
+
+    #[tokio::test]
+    async fn get_assignment_empty_queue_is_not_retried() {
+        let (result, hits, snapshot) = get_assignment_from(vec![(
+            AxumStatus::SERVICE_UNAVAILABLE,
+            ReasonResponse::new("queue empty"),
+        )])
+        .await;
+        assert!(matches!(result, Err(AssignmentError::EmptyQueue)));
+        assert_eq!(hits, 1);
+        assert_eq!(snapshot, Snapshot::new());
+    }
+
+    #[tokio::test]
+    async fn get_assignment_refused_is_not_retried() {
+        let (result, hits, snapshot) = get_assignment_from(vec![(
+            AxumStatus::UNAUTHORIZED,
+            ReasonResponse::new("bad credentials"),
+        )])
+        .await;
+        assert!(matches!(result, Err(AssignmentError::Failure(_))));
+        assert_eq!(hits, 1);
+        assert_eq!(snapshot, Snapshot::new());
     }
 
     #[tokio::test]
