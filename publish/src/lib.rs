@@ -635,15 +635,6 @@ impl PublishOneResult {
     }
 }
 
-/// Error returned by the publish_one operation.
-#[derive(Debug, serde::Deserialize, serde::Serialize, Clone)]
-pub struct PublishOneError {
-    /// The error code.
-    code: String,
-    /// A description of the error.
-    description: String,
-}
-
 /// Worker for publishing changes.
 #[derive(Clone)]
 pub struct PublishWorker {
@@ -657,123 +648,6 @@ pub struct PublishWorker {
     pub redis_manager: Option<Arc<janitor::redis::RedisManager>>,
     /// Optional lock manager for coordinating publish operations.
     pub lock_manager: Option<rslock::LockManager>,
-}
-
-/// Errors that can occur when interacting with a worker process.
-#[derive(Debug)]
-pub enum WorkerInvalidResponse {
-    /// An I/O error occurred.
-    Io(std::io::Error),
-    /// An error occurred during serialization or deserialization.
-    Serde(serde_json::Error),
-    /// An error returned by the worker process.
-    WorkerError(String),
-}
-
-impl From<std::io::Error> for WorkerInvalidResponse {
-    fn from(e: std::io::Error) -> Self {
-        WorkerInvalidResponse::Io(e)
-    }
-}
-
-impl From<serde_json::Error> for WorkerInvalidResponse {
-    fn from(e: serde_json::Error) -> Self {
-        WorkerInvalidResponse::Serde(e)
-    }
-}
-
-impl From<String> for WorkerInvalidResponse {
-    fn from(e: String) -> Self {
-        WorkerInvalidResponse::WorkerError(e)
-    }
-}
-
-impl std::fmt::Display for WorkerInvalidResponse {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        match self {
-            WorkerInvalidResponse::Io(e) => write!(f, "IO error: {}", e),
-            WorkerInvalidResponse::Serde(e) => write!(f, "Serde error: {}", e),
-            WorkerInvalidResponse::WorkerError(e) => write!(f, "Worker error: {}", e),
-        }
-    }
-}
-
-impl std::error::Error for WorkerInvalidResponse {}
-
-/// Run a worker process with the given arguments and request.
-///
-/// # Arguments
-/// * `args` - The command line arguments for the worker process
-/// * `request` - The publish request to send to the worker
-///
-/// # Returns
-/// The worker's result or the failure it reported, or an error if the
-/// worker did not produce a valid response
-async fn run_worker_process(
-    args: Vec<String>,
-    request: PublishOneRequest,
-) -> Result<Result<PublishOneResult, PublishOneError>, WorkerInvalidResponse> {
-    let mut p = tokio::process::Command::new(&args[0])
-        .args(&args[1..])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()?;
-
-    use tokio::io::AsyncWriteExt;
-    if let Some(stdin) = p.stdin.as_mut() {
-        let request_json =
-            serde_json::to_string(&request).map_err(|e| WorkerInvalidResponse::Serde(e))?;
-        stdin.write_all(request_json.as_bytes()).await?;
-    } else {
-        return Err(WorkerInvalidResponse::from(
-            "Failed to get stdin handle".to_string(),
-        ));
-    }
-
-    let mut stdout = p
-        .stdout
-        .take()
-        .ok_or_else(|| WorkerInvalidResponse::from("Failed to get stdout handle".to_string()))?;
-    let stderr = p
-        .stderr
-        .take()
-        .ok_or_else(|| WorkerInvalidResponse::from("Failed to get stderr handle".to_string()))?;
-    let read_stdout = async {
-        let mut output = Vec::new();
-        tokio::io::AsyncReadExt::read_to_end(&mut stdout, &mut output).await?;
-        Ok::<_, std::io::Error>(output)
-    };
-    // Log stderr line by line as it comes, and keep it for the error below.
-    let log_stderr = async {
-        use tokio::io::AsyncBufReadExt;
-        let mut stderr = tokio::io::BufReader::new(stderr);
-        let mut error = Vec::new();
-        loop {
-            let start = error.len();
-            if stderr.read_until(b'\n', &mut error).await? == 0 {
-                return Ok::<_, std::io::Error>(error);
-            }
-            let line = &error[start..];
-            log::info!(
-                "{}",
-                String::from_utf8_lossy(line.strip_suffix(b"\n").unwrap_or(line))
-            );
-        }
-    };
-    // Read both pipes while waiting, so a full pipe cannot block the child.
-    let (status, output, error) = tokio::try_join!(p.wait(), read_stdout, log_stderr)?;
-
-    if status.success() {
-        Ok(Ok(serde_json::from_slice(&output)?))
-    } else if status.code() == Some(1) {
-        Ok(Err(serde_json::from_slice(&output)?))
-    } else {
-        log::error!("{} failed: {}", args[0], status);
-        let error_string = String::from_utf8(error)
-            .unwrap_or_else(|_| "Failed to decode error output".to_string());
-        return Err(WorkerInvalidResponse::from(error_string));
-    }
 }
 
 impl PublishWorker {
@@ -872,43 +746,30 @@ impl PublishWorker {
             auto_merge,
         };
 
-        let mut args = vec!["janitor-publish-one".to_string()];
-
-        if let Some(template_env_path) = self.template_env_path.as_ref() {
-            args.push(format!(
-                "--template-env-path={}",
-                template_env_path.display()
-            ));
-        }
-
-        let invalid_response = |e: WorkerInvalidResponse| PublishError::Failure {
+        let template_env_path = self.template_env_path.clone();
+        let lock_manager = self.lock_manager.clone();
+        // Keep the lock owned by the task while blocking work is in progress,
+        // even if the caller stops waiting for the result.
+        let result = tokio::spawn(async move {
+            if let Some(lock_manager) = lock_manager {
+                let target_branch_url = request.target_branch_url.clone();
+                lock_manager
+                    .using(
+                        format!("publish:{}", target_branch_url).as_bytes(),
+                        std::time::Duration::from_secs(60),
+                        async || publish_one::run_publish_task(template_env_path, request).await,
+                    )
+                    .await
+                    .map_err(|_| PublishError::BranchBusy(target_branch_url))?
+            } else {
+                publish_one::run_publish_task(template_env_path, request).await
+            }
+        })
+        .await
+        .map_err(|e| PublishError::Failure {
             code: "publisher-invalid-response".to_string(),
             description: e.to_string(),
-        };
-        let response = if let Some(lock_manager) = &self.lock_manager {
-            match lock_manager
-                .using(
-                    format!("publish:{}", target_branch_url).as_bytes(),
-                    std::time::Duration::from_secs(60),
-                    async || run_worker_process(args, request).await,
-                )
-                .await
-            {
-                Ok(result) => result.map_err(invalid_response)?,
-                Err(_) => {
-                    return Err(PublishError::BranchBusy(target_branch_url.clone()));
-                }
-            }
-        } else {
-            run_worker_process(args, request)
-                .await
-                .map_err(invalid_response)?
-        };
-
-        let result = response.map_err(|error| PublishError::Failure {
-            code: error.code,
-            description: error.description,
-        })?;
+        })??;
 
         if result.proposal_url.is_some() && result.is_new.unwrap_or(false) {
             // Publish merge proposal event to Redis
@@ -1570,18 +1431,6 @@ mod tests {
     }
 
     #[test]
-    fn test_publish_one_error_serde() {
-        let err = PublishOneError {
-            code: "merge-conflict".to_string(),
-            description: "Could not merge".to_string(),
-        };
-        let json = serde_json::to_string(&err).unwrap();
-        let roundtripped: PublishOneError = serde_json::from_str(&json).unwrap();
-        assert_eq!(roundtripped.code, "merge-conflict");
-        assert_eq!(roundtripped.description, "Could not merge");
-    }
-
-    #[test]
     fn test_check_mp_error_display() {
         let err = CheckMpError::NoRunForMergeProposal(
             url::Url::parse("https://github.com/foo/bar/pull/1").unwrap(),
@@ -1628,18 +1477,6 @@ mod tests {
         let err = get_debdiff(&differ_url, None, &RunId::new("log-123").unwrap()).unwrap_err();
         assert!(matches!(err, DebdiffError::NoUnchangedRun));
         assert_eq!(err.to_string(), "No unchanged run to compare against yet");
-    }
-
-    #[test]
-    fn test_worker_invalid_response_display() {
-        let err = WorkerInvalidResponse::WorkerError("process crashed".to_string());
-        assert_eq!(err.to_string(), "Worker error: process crashed");
-
-        let err = WorkerInvalidResponse::Io(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "file not found",
-        ));
-        assert_eq!(err.to_string(), "IO error: file not found");
     }
 
     #[test]
@@ -2314,20 +2151,6 @@ mod tests {
             );
         }
 
-        #[test]
-        fn test_worker_invalid_response_display() {
-            let io_err = std::io::Error::new(std::io::ErrorKind::NotFound, "File not found");
-            let err = WorkerInvalidResponse::Io(io_err);
-            assert!(err.to_string().contains("IO error"));
-
-            let serde_err = serde_json::from_str::<String>("invalid json").unwrap_err();
-            let err = WorkerInvalidResponse::Serde(serde_err);
-            assert!(err.to_string().contains("Serde error"));
-
-            let err = WorkerInvalidResponse::WorkerError("Worker failed".to_string());
-            assert_eq!(err.to_string(), "Worker error: Worker failed");
-        }
-
         // Skip tests for functions that require complex protobuf-generated structs (Campaign)
         // or external dependencies (breezyshim). These would be better as integration tests.
 
@@ -2462,24 +2285,6 @@ mod tests {
         }
 
         #[test]
-        fn test_publish_one_error_fields() {
-            let error = PublishOneError {
-                code: "test-error".to_string(),
-                description: "Test error description".to_string(),
-            };
-
-            // Test serialization
-            let serialized = serde_json::to_string(&error).unwrap();
-            assert!(serialized.contains("test-error"));
-            assert!(serialized.contains("Test error description"));
-
-            // Test deserialization
-            let deserialized: PublishOneError = serde_json::from_str(&serialized).unwrap();
-            assert_eq!(deserialized.code, "test-error");
-            assert_eq!(deserialized.description, "Test error description");
-        }
-
-        #[test]
         fn classify_forge_rate_limit_no_entry_is_not_limited() {
             let now = Utc::now();
             assert_eq!(
@@ -2508,7 +2313,6 @@ mod tests {
             );
         }
 
-        /// A request for `run_worker_process`. The test children discard it.
         fn worker_request() -> PublishOneRequest {
             PublishOneRequest {
                 campaign: janitor_types::Campaign::new("lintian-fixes").unwrap(),
@@ -2537,58 +2341,15 @@ mod tests {
             }
         }
 
-        /// Run `script` with `sh -c` as the publish child after it reads the request. Panic after 5 s.
-        async fn run_script(
-            script: &str,
-        ) -> Result<Result<PublishOneResult, PublishOneError>, WorkerInvalidResponse> {
-            // `cat` ends because `tokio::process::Child::wait` drops the stdin handle first.
-            let script = format!("cat > /dev/null; {}", script);
-            let args = vec!["sh".to_string(), "-c".to_string(), script];
-            tokio::time::timeout(
-                std::time::Duration::from_secs(5),
-                run_worker_process(args, worker_request()),
-            )
-            .await
-            .expect("run_worker_process still waits for the child after 5 s")
-        }
-
-        /// The child's answer, around its branch name.
-        const RESULT_START: &str = r#"printf '{"branch_name": "'"#;
-        const RESULT_END: &str =
-            r#"printf '", "target_branch_url": "https://example.com/target", "mode": "propose"}'"#;
-
         #[tokio::test]
-        async fn run_worker_process_reads_a_large_stderr() {
-            let result = run_script(&format!(
-                "head -c 131072 /dev/zero | tr '\\0' e >&2; echo >&2; {RESULT_START}; printf b; {RESULT_END}"
-            ))
-            .await;
-            assert_eq!(result.unwrap().unwrap().branch_name(), "b");
-        }
+        async fn publish_task_returns_publish_failure() {
+            let mut request = worker_request();
+            request.command = "'unterminated".to_string();
 
-        #[tokio::test]
-        async fn run_worker_process_reads_a_large_stdout() {
-            let result = run_script(&format!(
-                "{RESULT_START}; head -c 131072 /dev/zero | tr '\\0' e; {RESULT_END}"
-            ))
-            .await;
-            assert_eq!(
-                result.unwrap().unwrap().branch_name(),
-                "e".repeat(128 * 1024)
-            );
-        }
-
-        #[tokio::test]
-        async fn run_worker_process_failures() {
-            let result = run_script(
-                "echo oops >&2; echo '{\"code\": \"oops\", \"description\": \"it broke\"}'; exit 1",
-            )
-            .await;
-            let error = result.unwrap().unwrap_err();
-            assert_eq!(error.code, "oops");
-            assert_eq!(error.description, "it broke");
-            let result = run_script("printf 'one\\ntwo' >&2; exit 2").await;
-            assert_eq!(result.unwrap_err().to_string(), "Worker error: one\ntwo");
+            let error = publish_one::run_publish_task(Some(PathBuf::from(".")), request)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code(), "invalid-command-syntax");
         }
     }
 }

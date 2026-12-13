@@ -1,8 +1,6 @@
 //! Publisher for a single branch.
 //!
-//! This is the worker module for the publish service. For each branch that needs
-//! to be published, this module gets invoked. It accepts some JSON on stdin with a
-//! request, and writes results to standard out as JSON.
+//! Runs blocking VCS, forge, and diff operations for the publish service.
 
 use crate::Mode;
 use crate::PublishError;
@@ -13,11 +11,84 @@ use breezyshim::repository::Repository;
 use breezyshim::transport::Transport;
 use breezyshim::RevisionId;
 use janitor_types::{Campaign, RunId};
-use minijinja::Environment;
+use minijinja::{Environment, Value};
 use silver_platter::publish::{publish_changes, DescriptionFormat, Error as SvpPublishError};
 use silver_platter::utils::merge_conflicts;
 use silver_platter::vcs::{full_branch_url, open_branch, BranchOpenError};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+fn debdiff_is_empty(debdiff: &str) -> Result<bool, minijinja::Error> {
+    Ok(janitor::debdiff::debdiff_is_empty(debdiff))
+}
+
+fn markdownify_debdiff(debdiff: &str) -> Result<String, minijinja::Error> {
+    Ok(janitor::debdiff::markdownify_debdiff(debdiff))
+}
+
+fn parseaddr(addr: &str) -> Result<Value, minijinja::Error> {
+    let (name, email) = debian_changelog::parseaddr(addr);
+
+    Ok(if let Some(name) = name {
+        minijinja::Value::from_iter(vec![Value::from(name), Value::from(email)])
+    } else {
+        minijinja::Value::from_iter(vec![Value::from(()), Value::from(email)])
+    })
+}
+
+fn load_template_env(path: &Path) -> Environment<'_> {
+    let mut environment = Environment::new();
+    environment.set_loader(minijinja::path_loader(path));
+    environment.set_trim_blocks(true);
+    environment.set_lstrip_blocks(true);
+
+    environment.add_function("debdiff_is_empty", debdiff_is_empty);
+    environment.add_function("markdownify_debdiff", markdownify_debdiff);
+    environment.add_function("parseaddr", parseaddr);
+    environment
+}
+
+/// Run the blocking publish operation off the async executor.
+pub(crate) async fn run_publish_task(
+    template_env_path: Option<PathBuf>,
+    request: crate::PublishOneRequest,
+) -> Result<crate::PublishOneResult, PublishError> {
+    tokio::task::spawn_blocking(move || {
+        let templates_dir = match template_env_path {
+            Some(path) => path,
+            None => std::env::current_exe()
+                .map_err(|e| PublishError::Failure {
+                    code: "publisher-invalid-response".to_string(),
+                    description: format!("Failed to locate proposal templates: {e}"),
+                })?
+                .with_file_name("proposal-templates"),
+        };
+        let mut template_env = load_template_env(&templates_dir);
+        template_env.add_global(
+            "external_url",
+            request
+                .external_url
+                .as_ref()
+                .map(|url| url.as_str().trim_end_matches('/').to_string()),
+        );
+
+        publish_one(template_env, &request, &mut Some(Vec::new()))
+            .map(Into::into)
+            .map_err(|error| match error {
+                // Callers record "nothing-to-do" as a publish outcome.
+                PublishError::NothingToDo(description) => PublishError::Failure {
+                    code: "nothing-to-do".to_string(),
+                    description,
+                },
+                error => error,
+            })
+    })
+    .await
+    .map_err(|e| PublishError::Failure {
+        code: "publisher-invalid-response".to_string(),
+        description: e.to_string(),
+    })?
+}
 
 fn drop_env(args: &mut Vec<String>) {
     while !args.is_empty() && args[0].contains('=') {
@@ -797,6 +868,21 @@ impl From<(PublishOneResult, String)> for crate::PublishOneResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_templates_are_not_html_escaped() {
+        let mut env = load_template_env(Path::new("."));
+        let context = serde_json::json!({"value": "debian/upstream & <b>"});
+        for name in ["title", "commit_message"] {
+            let rendered = env.render_named_str(name, "{{ value }}", &context).unwrap();
+            assert_eq!(rendered, "debian/upstream & <b>", "{}", name);
+        }
+        for name in ["lintian-fixes.md", "lintian-fixes.txt"] {
+            env.add_template(name, "{{ value }}").unwrap();
+            let rendered = env.get_template(name).unwrap().render(&context).unwrap();
+            assert_eq!(rendered, "debian/upstream & <b>", "{}", name);
+        }
+    }
 
     #[test]
     fn test_drop_env() {
