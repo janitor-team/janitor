@@ -2590,6 +2590,220 @@ mod tests {
             let result = run_script("printf 'one\\ntwo' >&2; exit 2").await;
             assert_eq!(result.unwrap_err().to_string(), "Worker error: one\ntwo");
         }
+
+        const FAKE_FORGES_PY: &std::ffi::CStr = cr#"
+from breezy.errors import UnexpectedHttpStatus
+from breezy.forge import ForgeLoginRequired, UnsupportedForge
+
+
+class FakeProposal:
+    def __init__(self, url):
+        self.url = url
+
+
+class EagerErrorForge:
+    def iter_my_proposals(self, status="open", author=None):
+        if status == "open":
+            return iter([FakeProposal("https://example.com/mp/open-1")])
+        if status == "closed":
+            raise UnexpectedHttpStatus(
+                "https://example.com/api/closed", 502, extra="Bad Gateway"
+            )
+        if status == "merged":
+            return iter([FakeProposal("https://example.com/mp/merged-1")])
+        return iter([])
+
+
+class MidstreamErrorForge:
+    def iter_my_proposals(self, status="open", author=None):
+        if status == "open":
+            yield FakeProposal("https://example.com/mp/open-1")
+            raise UnexpectedHttpStatus(
+                "https://example.com/api/open?page=2", 502, extra="Bad Gateway"
+            )
+        if status == "closed":
+            yield FakeProposal("https://example.com/mp/closed-1")
+        if status == "merged":
+            yield FakeProposal("https://example.com/mp/merged-1")
+
+
+class LoginRequiredForge:
+    name = "LoginRequiredForge"
+
+    def iter_my_proposals(self, status="open", author=None):
+        raise ForgeLoginRequired(self)
+
+
+class UnsupportedForgeFake:
+    name = "UnsupportedForgeFake"
+
+    def iter_my_proposals(self, status="open", author=None):
+        raise UnsupportedForge("https://example.com/")
+
+
+class LazyLoginRequiredForge(LoginRequiredForge):
+    def iter_my_proposals(self, status="open", author=None):
+        yield from super().iter_my_proposals(status, author)
+
+
+class LazyUnsupportedForge(UnsupportedForgeFake):
+    def iter_my_proposals(self, status="open", author=None):
+        yield from super().iter_my_proposals(status, author)
+
+
+class PartialLoginRequiredForge:
+    def iter_my_proposals(self, status="open", author=None):
+        if status == "open":
+            yield FakeProposal("https://example.com/mp/open-1")
+            raise ForgeLoginRequired(self)
+
+
+class PartialUnsupportedForge(UnsupportedForgeFake):
+    def iter_my_proposals(self, status="open", author=None):
+        if status == "open":
+            return iter([FakeProposal("https://example.com/mp/open-1")])
+        return super().iter_my_proposals(status, author)
+"#;
+
+        fn make_fake_forge(class_name: &str) -> Forge {
+            use pyo3::prelude::*;
+
+            let obj = Python::attach(|py| {
+                let module = PyModule::from_code(
+                    py,
+                    FAKE_FORGES_PY,
+                    c"janitor_publish_fake_forges.py",
+                    c"janitor_publish_fake_forges",
+                )
+                .unwrap();
+                module.getattr(class_name).unwrap().call0().unwrap().unbind()
+            });
+            Forge::from(obj)
+        }
+
+        #[derive(Debug, PartialEq, Eq)]
+        enum ListedItem {
+            Proposal(String, breezyshim::forge::MergeProposalStatus),
+            HttpError(u16),
+            OtherError(String),
+        }
+
+        fn collect_listed(
+            forge: Forge,
+            statuses: Option<&[breezyshim::forge::MergeProposalStatus]>,
+        ) -> Vec<ListedItem> {
+            iter_forge_mps(forge, statuses)
+                .map(|item| match item {
+                    Ok((_forge, mp, status)) => {
+                        ListedItem::Proposal(mp.url().unwrap().to_string(), status)
+                    }
+                    Err(BrzError::UnexpectedHttpStatus { code, .. }) => ListedItem::HttpError(code),
+                    Err(e) => ListedItem::OtherError(e.to_string()),
+                })
+                .collect()
+        }
+
+        #[test]
+        fn iter_forge_mps_eager_listing_error_leaves_other_statuses_walkable() {
+            use breezyshim::forge::MergeProposalStatus as BrzStatus;
+
+            let items = collect_listed(make_fake_forge("EagerErrorForge"), None);
+            assert_eq!(
+                items,
+                vec![
+                    ListedItem::Proposal(
+                        "https://example.com/mp/open-1".to_string(),
+                        BrzStatus::Open
+                    ),
+                    ListedItem::HttpError(502),
+                    ListedItem::Proposal(
+                        "https://example.com/mp/merged-1".to_string(),
+                        BrzStatus::Merged,
+                    ),
+                ],
+            );
+        }
+
+        #[test]
+        fn iter_forge_mps_midstream_listing_error_leaves_other_statuses_walkable() {
+            use breezyshim::forge::MergeProposalStatus as BrzStatus;
+
+            let items = collect_listed(make_fake_forge("MidstreamErrorForge"), None);
+            assert_eq!(
+                items,
+                vec![
+                    ListedItem::Proposal(
+                        "https://example.com/mp/open-1".to_string(),
+                        BrzStatus::Open
+                    ),
+                    ListedItem::HttpError(502),
+                    ListedItem::Proposal(
+                        "https://example.com/mp/closed-1".to_string(),
+                        BrzStatus::Closed,
+                    ),
+                    ListedItem::Proposal(
+                        "https://example.com/mp/merged-1".to_string(),
+                        BrzStatus::Merged,
+                    ),
+                ],
+            );
+        }
+
+        #[test]
+        fn iter_forge_mps_skips_login_required_and_unsupported_forge() {
+            assert_eq!(
+                collect_listed(make_fake_forge("LoginRequiredForge"), None),
+                vec![]
+            );
+            assert_eq!(
+                collect_listed(make_fake_forge("UnsupportedForgeFake"), None),
+                vec![]
+            );
+        }
+
+        #[test]
+        fn iter_forge_mps_skips_login_required_and_unsupported_forge_during_iteration() {
+            for forge in ["LazyLoginRequiredForge", "LazyUnsupportedForge"] {
+                assert!(
+                    collect_listed(make_fake_forge(forge), None).is_empty(),
+                    "{forge}"
+                );
+            }
+        }
+
+        #[test]
+        fn iter_forge_mps_reports_access_errors_after_yielding_proposals() {
+            let mut proposals = iter_forge_mps(make_fake_forge("PartialLoginRequiredForge"), None);
+            assert!(matches!(proposals.next(), Some(Ok(_))));
+            assert!(matches!(
+                proposals.next(),
+                Some(Err(BrzError::ForgeLoginRequired))
+            ));
+
+            let mut proposals = iter_forge_mps(make_fake_forge("PartialUnsupportedForge"), None);
+            assert!(matches!(proposals.next(), Some(Ok(_))));
+            assert!(matches!(
+                proposals.next(),
+                Some(Err(BrzError::UnsupportedForge(_)))
+            ));
+        }
+
+        #[test]
+        fn iter_forge_mps_respects_explicit_statuses() {
+            use breezyshim::forge::MergeProposalStatus as BrzStatus;
+
+            let items = collect_listed(
+                make_fake_forge("EagerErrorForge"),
+                Some(&[BrzStatus::Merged]),
+            );
+            assert_eq!(
+                items,
+                vec![ListedItem::Proposal(
+                    "https://example.com/mp/merged-1".to_string(),
+                    BrzStatus::Merged,
+                )],
+            );
+        }
     }
 }
 
@@ -4602,7 +4816,71 @@ fn finish_check_existing_mp_no_action(
     Ok(false)
 }
 
-/// Iterate over all merge proposals.
+/// The merge-proposal statuses a scan walks when none are given.
+const DEFAULT_SCAN_STATUSES: &[breezyshim::forge::MergeProposalStatus] = &[
+    breezyshim::forge::MergeProposalStatus::Open,
+    breezyshim::forge::MergeProposalStatus::Closed,
+    breezyshim::forge::MergeProposalStatus::Merged,
+];
+
+/// Iterate over the merge proposals we own on one forge.
+///
+/// # Arguments
+/// * `forge` - The forge to list proposals on
+/// * `statuses` - Optional list of statuses to filter by
+///
+/// # Returns
+/// An iterator over results containing the forge, merge proposal, and status
+pub fn iter_forge_mps(
+    forge: Forge,
+    statuses: Option<&[breezyshim::forge::MergeProposalStatus]>,
+) -> impl Iterator<
+    Item = Result<
+        (
+            Forge,
+            breezyshim::forge::MergeProposal,
+            breezyshim::forge::MergeProposalStatus,
+        ),
+        BrzError,
+    >,
+> + '_ {
+    let mut yielded_proposal = false;
+    let listing_forge = forge.clone();
+    statuses
+        .unwrap_or(DEFAULT_SCAN_STATUSES)
+        .iter()
+        .flat_map(move |&status| -> Box<dyn Iterator<Item = _> + Send> {
+            match listing_forge.iter_my_proposals_lazy(Some(status), None) {
+                Ok(proposals) => {
+                    let forge = listing_forge.clone();
+                    Box::new(proposals.map(move |item| {
+                        item.map(|proposal| (forge.clone(), proposal, status))
+                    }))
+                }
+                Err(e) => Box::new(std::iter::once(Err(e))),
+            }
+        })
+        .map_while(move |item| match item {
+            Ok(proposal) => {
+                yielded_proposal = true;
+                Some(Ok(proposal))
+            }
+            // Skip an inaccessible forge only before it has contributed
+            // any proposals, including under a previous status.
+            Err(BrzError::ForgeLoginRequired) if !yielded_proposal => {
+                log::info!("Skipping forge {}, no credentials known", forge.forge_name());
+                None
+            }
+            Err(BrzError::UnsupportedForge(msg)) if !yielded_proposal => {
+                log::warn!("Unsupported forge {}: {}", forge.forge_name(), msg);
+                None
+            }
+            Err(e) => Some(Err(e)),
+        })
+        .fuse()
+}
+
+/// Iterate over all merge proposals, one forge after another.
 ///
 /// # Arguments
 /// * `statuses` - Optional list of statuses to filter by
@@ -4621,75 +4899,7 @@ pub fn iter_all_mps(
         BrzError,
     >,
 > + '_ {
-    let statuses = statuses.unwrap_or(&[
-        breezyshim::forge::MergeProposalStatus::Open,
-        breezyshim::forge::MergeProposalStatus::Closed,
-        breezyshim::forge::MergeProposalStatus::Merged,
-    ]);
-
-    // Lazy variant: each item from `iter_my_proposals_lazy` is itself
-    // a `Result<MergeProposal, Error>`, so a per-item Python exception
-    // (the GitHub plugin checks auth on first `__next__`, GitLab can
-    // 502 mid-page, ...) is surfaced as a normal stream error instead of
-    // panicking out of the iterator. The eager `iter_my_proposals`
-    // wrapper short-circuits on the first such error and loses every
-    // proposal after it; the lazy form lets us keep going.
-    //
-    // Top-level errors (e.g. login required for the whole forge)
-    // still come back from the call itself and short-circuit the
-    // forge - we want that, since a credential failure is per-forge,
-    // not per-MP.
-    breezyshim::forge::iter_forge_instances().flat_map(move |forge| {
-        statuses
-            .iter()
-            .filter_map(
-                move |&status| match forge.iter_my_proposals_lazy(Some(status), None) {
-                    Ok(proposals) => {
-                        let forge_for_items = forge.clone();
-                        let forge_for_errors = forge.clone();
-                        Some(proposals.filter_map(move |item| match item {
-                            Ok(proposal) => Some(Ok((forge_for_items.clone(), proposal, status))),
-                            Err(e) => {
-                                log::warn!(
-                                    "Skipping a proposal on forge {} ({}): {}",
-                                    forge_for_errors.forge_name(),
-                                    status,
-                                    e
-                                );
-                                None
-                            }
-                        }))
-                    }
-                    Err(BrzError::ForgeLoginRequired) => {
-                        log::info!(
-                            "Skipping forge {}, no credentials known",
-                            forge.forge_name()
-                        );
-                        None
-                    }
-                    Err(BrzError::UnexpectedHttpStatus { .. }) => {
-                        log::warn!(
-                            "Got unexpected HTTP status, skipping forge {}",
-                            forge.forge_name()
-                        );
-                        None
-                    }
-                    Err(BrzError::UnsupportedForge(msg)) => {
-                        log::warn!("Unsupported forge {}: {}", forge.forge_name(), msg);
-                        None
-                    }
-                    Err(e) => {
-                        log::error!(
-                            "Error iterating proposals for forge {}: {}",
-                            forge.forge_name(),
-                            e
-                        );
-                        None
-                    }
-                },
-            )
-            .flatten()
-    })
+    breezyshim::forge::iter_forge_instances().flat_map(move |forge| iter_forge_mps(forge, statuses))
 }
 
 async fn check_existing(
@@ -4733,26 +4943,12 @@ async fn check_existing(
     // first-offender url so a quick `grep -F` still hits a sample.
     let mut no_run_for_mp: usize = 0;
     let mut no_run_first: Option<url::Url> = None;
-    // iter_my_proposals_lazy yields Result items. The pre-fix loop did
-    // `filter_map(Result::ok)` which discarded Errs silently - and the
-    // GitLab/GitHub plugins return None on the next __next__ after a
-    // Python exception, so a single transient forge error terminated
-    // the whole scan with 0 log lines and Open|Closed|Merged left
-    // un-rescanned for the rest of the cycle (production: 678/18904
-    // MPs covered before silent stop). Walk explicitly so each Err
-    // gets logged and the loop continues.
-    let mut iter_errors: usize = 0;
     for item in iter_all_mps(None) {
         let (forge, mp, status) = match item {
             Ok(t) => t,
             Err(e) => {
-                iter_errors += 1;
-                if iter_errors <= 5 {
-                    log::warn!("iter_all_mps yielded error (continuing): {}", e);
-                } else if iter_errors == 6 {
-                    log::warn!("iter_all_mps: further errors suppressed; will summarise at end");
-                }
-                continue;
+                log::error!("Listing merge proposals failed, abandoning this scan: {}", e);
+                return false;
             }
         };
         *status_count.entry(status.into()).or_insert(0) += 1;
@@ -4912,11 +5108,7 @@ async fn check_existing(
     }
 
     let scanned_total: i32 = status_count.values().sum();
-    log::info!(
-        "Successfully scanned {} existing merge proposals ({} iter errors)",
-        scanned_total,
-        iter_errors,
-    );
+    log::info!("Successfully scanned {} existing merge proposals", scanned_total);
     if no_run_for_mp > 0 {
         log::warn!(
             "{} merge proposal(s) have no matching run row in this scan (e.g. {}); \
