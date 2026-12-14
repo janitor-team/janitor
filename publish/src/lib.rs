@@ -2593,7 +2593,7 @@ mod tests {
         }
 
         const FAKE_FORGES_PY: &std::ffi::CStr = cr#"
-from breezy.errors import UnexpectedHttpStatus
+from breezy.errors import BzrError, UnexpectedHttpStatus
 from breezy.forge import ForgeLoginRequired, UnsupportedForge
 
 
@@ -2629,6 +2629,12 @@ class LoginRequiredProposal:
     @property
     def url(self):
         raise ForgeLoginRequired(self)
+
+
+class BrzErrorProposal:
+    @property
+    def url(self):
+        raise BzrError("boom")
 
 
 class StaticForge:
@@ -2911,7 +2917,7 @@ class PartialUnsupportedForge(UnsupportedForgeFake):
 
             let completed = check_existing_forges(
                 vec![forge_ok],
-                pool,
+                pool.clone(),
                 None,
                 &janitor::config::Config::default(),
                 &worker,
@@ -2926,6 +2932,36 @@ class PartialUnsupportedForge(UnsupportedForgeFake):
 
             assert!(completed);
             assert!(recorded.lock().unwrap().is_some());
+
+            // CheckMpError::Brz counts toward the failure limit and abandons the pass.
+            let forge_err = make_fake_forge_from_python(|py, module| {
+                let proposal = module.getattr("BrzErrorProposal").unwrap().call0().unwrap();
+                let by_status = PyDict::new(py);
+                by_status.set_item("open", vec![proposal]).unwrap();
+                module
+                    .getattr("StaticForge")
+                    .unwrap()
+                    .call1(("ForgeErr", "https://forge-err.example/", by_status))
+                    .unwrap()
+                    .unbind()
+            });
+
+            let completed = check_existing_forges(
+                vec![forge_err],
+                pool,
+                None,
+                &janitor::config::Config::default(),
+                &worker,
+                &bucket_rate_limiter,
+                Arc::new(RwLock::new(HashMap::new())),
+                &HashMap::new(),
+                None,
+                Some(0),
+                &client,
+            )
+            .await;
+
+            assert!(!completed);
 
             // Also verify the FakeProposal bindings used by get_mp_forge_info.
             let mp = Python::attach(|py| {
@@ -5603,6 +5639,7 @@ fn scan_forge(
             }
             Err(CheckMpError::Brz(msg)) => {
                 log::warn!("Forge call failed checking merge proposal: {}", msg);
+                limits.failed.fetch_add(1, Ordering::SeqCst);
             }
             Err(CheckMpError::InvalidIdentifier(e)) => {
                 log::error!("Invalid identifier checking merge proposal: {}", e);
