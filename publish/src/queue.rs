@@ -70,11 +70,9 @@ const MAX_FULL_SCAN_AGE_DAYS: i64 = 7;
 /// visible without flooding the log.
 const GATE_WAIT_RELOG_SECS: u64 = 60;
 
-/// Upper bound on how long a single run's publish attempt may take before
-/// we give up on it and move to the next. A publish attempt that blocks on
-/// a network or lock operation without its own timeout would otherwise
-/// wedge the whole publish loop - and the entire backlog - indefinitely.
-/// A timed-out run stays publish-ready and is retried next cycle.
+/// Upper bound on how long the queue waits for a single run's publish attempt.
+/// The in-process publish task can finish after the queue moves on. A timed-out
+/// run stays publish-ready and is retried next cycle.
 const PER_RUN_PUBLISH_TIMEOUT_SECS: u64 = 300;
 
 /// Whether `last` (the completion time of the most recent full

@@ -27,7 +27,7 @@ RUN apt-get update --yes \
 
 COPY . /code
 
-RUN cargo build --release --manifest-path /code/publish/Cargo.toml --bin janitor-publish --bin janitor-publish-one
+RUN cargo build --release --manifest-path /code/publish/Cargo.toml --bin janitor-publish
 
 FROM docker.io/debian:testing-slim
 MAINTAINER Jelmer Vernooij <jelmer@jelmer.uk>
@@ -51,7 +51,6 @@ RUN apt-get update --yes \
  && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /code/target/release/janitor-publish /usr/local/bin/janitor-publish
-COPY --from=build /code/target/release/janitor-publish-one /usr/local/bin/janitor-publish-one
 
 EXPOSE 9912
 
