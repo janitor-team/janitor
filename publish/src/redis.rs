@@ -229,6 +229,7 @@ impl RedisSubscriber {
                 state.require_binary_diff,
                 true, // force: runner-approved path bypasses already_published
                 Some("runner"),
+                &state.http_client,
             )
             .await
             {
