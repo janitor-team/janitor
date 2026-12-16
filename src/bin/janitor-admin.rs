@@ -3,12 +3,13 @@
 //! Talks to a running janitor site instance over its public HTTP API.
 
 use clap::{Args, Parser, Subcommand};
-use janitor_types::{Campaign, RunId};
+use janitor_types::{Campaign, Role, RunId};
 use reqwest::{Client, RequestBuilder, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 #[derive(Parser)]
@@ -54,6 +55,20 @@ enum Command {
         run_id: RunId,
         /// Log file to print (e.g. worker.log).
         name: String,
+    },
+    /// Print the merge proposal description for a run.
+    RenderPublishTemplate {
+        /// Run ID.
+        run_id: RunId,
+        /// Directory with the merge proposal templates.
+        #[arg(long)]
+        template_env_path: PathBuf,
+        /// Role of the branch.
+        #[arg(long, default_value = "main")]
+        role: Role,
+        /// Description format.
+        #[arg(long, default_value = "md", value_parser = ["md", "txt"])]
+        format: String,
     },
 }
 
@@ -141,6 +156,13 @@ struct WorkerInfo {
     name: String,
     link: Option<String>,
     run_count: i64,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct PublishTemplateVariables {
+    campaign: Campaign,
+    #[serde(flatten)]
+    rest: serde_json::Map<String, Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -372,6 +394,38 @@ async fn cmd_logs(client: &ApiClient, run_id: &RunId, name: &str) -> Result<(), 
         .map_err(|e| e.to_string())
 }
 
+async fn cmd_render_publish_template(
+    client: &ApiClient,
+    run_id: &RunId,
+    template_env_path: &Path,
+    role: &Role,
+    format: &str,
+) -> Result<(), String> {
+    let path = format!("cupboard/api/run/{}/publish-template-variables", run_id);
+    let resp = client
+        .request(reqwest::Method::GET, &path)?
+        .query(&[("role", role.as_str())])
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let vars: PublishTemplateVariables = expect_success(resp)
+        .await?
+        .json()
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut env = janitor::proposal_templates::load_template_env(template_env_path);
+    env.add_global(
+        "external_url",
+        client.base.as_str().trim_end_matches('/').to_string(),
+    );
+    let description = env
+        .get_template(&format!("{}.{}", vars.campaign, format))
+        .and_then(|template| template.render(&vars))
+        .map_err(|e| e.to_string())?;
+    println!("{}", description);
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -400,6 +454,14 @@ async fn main() -> ExitCode {
             RunCmd::List => cmd_run_list(&client).await,
         },
         Command::Logs { run_id, name } => cmd_logs(&client, &run_id, &name).await,
+        Command::RenderPublishTemplate {
+            run_id,
+            template_env_path,
+            role,
+            format,
+        } => {
+            cmd_render_publish_template(&client, &run_id, &template_env_path, &role, &format).await
+        }
     };
 
     match result {

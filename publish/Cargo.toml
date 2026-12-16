@@ -14,7 +14,6 @@ axum = { workspace = true }
 breezyshim = { workspace = true, features = ["sqlx"] }
 chrono.workspace = true
 clap = { workspace = true, features = ["derive"] }
-debian-changelog = { workspace = true }
 futures = "0.3"
 # `async_stream::try_stream!` powers the streaming `/policy` response
 # in `web.rs::get_policies` — it lets the handler emit one

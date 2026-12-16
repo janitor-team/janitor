@@ -41,7 +41,7 @@ from ... import tracing
 from .. import check_admin, worker_link_is_global
 from ..api import request_backend
 from ..api_tokens import api_token_middleware
-from ..common import MAX_PSQL_BIGINT
+from ..common import MAX_PSQL_BIGINT, fetch_run_detail
 from ..setup import setup_postgres
 
 routes = web.RouteTableDef()
@@ -284,6 +284,39 @@ async def handle_run_reprocess_logs(request):
         url,
         "runner",
         json={"dry_run": "dry_run" in post, "reschedule": "reschedule" in post},
+    )
+
+
+class PublishTemplateVariablesQuerySchema(Schema):
+    role = fields.Str(load_default="main")
+
+
+@docs(
+    summary="Get the merge proposal template variables of a run",
+    responses={"200": {"description": "template variables"}},
+)
+@querystring_schema(PublishTemplateVariablesQuerySchema())
+@routes.get(
+    "/run/{run_id}/publish-template-variables", name="publish-template-variables"
+)
+@use_kwargs(PublishTemplateVariablesQuerySchema(), locations=("query",))
+async def handle_publish_template_variables(request, role):
+    run_id = request.match_info["run_id"]
+    run = await fetch_run_detail(
+        request.app["http_client_session"], request.app["runner_url"], run_id
+    )
+    if run is None:
+        raise web.HTTPNotFound(text=f"No such run: {run_id}")
+    codemod = run["result"]
+    return web.json_response(
+        {
+            "log_id": run["id"],
+            "campaign": run["campaign"],
+            "role": role,
+            "codebase": run["codebase"],
+            **(codemod or {}),
+            "codemod": codemod,
+        }
     )
 
 
