@@ -30,7 +30,7 @@ impl DatabaseClient {
     pub async fn new(database_url: &str) -> Result<Self> {
         info!(
             "connecting to database: {}",
-            database_url.split('@').next_back().unwrap_or("***")
+            janitor::utils::url_without_password(database_url)
         );
 
         let config = janitor::database::DatabaseConfig::new(database_url).with_max_connections(5);

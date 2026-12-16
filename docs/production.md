@@ -23,6 +23,9 @@ $ cat schema/state.sql | psql janitor
 $ cat schema/debian/debian.sql | psql janitor  # only if using the Debian-specific features
 ```
 
+Point `database_location` in `janitor.conf` at it. A password is better kept
+in `PGPASSWORD` or `~/.pgpass` than in the URL.
+
 Workers log in to the runner with HTTP Basic Auth. See
 [Registering workers](#registering-workers).
 
