@@ -5345,9 +5345,11 @@ pub fn iter_forge_mps(
             match listing_forge.iter_my_proposals_lazy(Some(status), None) {
                 Ok(proposals) => {
                     let forge = listing_forge.clone();
-                    Box::new(proposals.map(move |item| {
-                        item.map(|proposal| (forge.clone(), proposal, status))
-                    }))
+                    Box::new(
+                        proposals.map(move |item| {
+                            item.map(|proposal| (forge.clone(), proposal, status))
+                        }),
+                    )
                 }
                 Err(e) => Box::new(std::iter::once(Err(e))),
             }
@@ -5360,7 +5362,10 @@ pub fn iter_forge_mps(
             // Skip an inaccessible forge only before it has contributed
             // any proposals, including under a previous status.
             Err(BrzError::ForgeLoginRequired) if !yielded_proposal => {
-                log::info!("Skipping forge {}, no credentials known", forge.forge_name());
+                log::info!(
+                    "Skipping forge {}, no credentials known",
+                    forge.forge_name()
+                );
                 None
             }
             Err(BrzError::UnsupportedForge(msg)) if !yielded_proposal => {
