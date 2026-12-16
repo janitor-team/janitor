@@ -196,6 +196,25 @@ pub(crate) fn classify_publish_failure_action(
     }
 }
 
+/// The run to compare `revision` of `codebase` against: the latest successful
+/// run that built it, otherwise the latest control run that tried to.
+pub async fn unchanged_run_at(
+    conn: &sqlx::PgPool,
+    codebase: &CodebaseName,
+    revision: &RevisionId,
+) -> Result<Option<(RunId, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT id, result_code FROM run \
+         WHERE codebase = $1 AND revision = $2 \
+         AND (result_code = 'success' OR campaign = 'control') \
+         ORDER BY result_code = 'success' DESC, finish_time DESC NULLS LAST LIMIT 1",
+    )
+    .bind(codebase)
+    .bind(revision.to_string())
+    .fetch_optional(conn)
+    .await
+}
+
 /// Classify a [`PublishError`] and, for failures that warrant a rerun,
 /// reschedule the run so the next attempt picks up a fresh build.
 ///
@@ -211,22 +230,11 @@ pub async fn handle_publish_failure(
     let code = e.code().to_string();
     let mut description = e.description().to_string();
 
-    let main_branch_revision_str = run.main_branch_revision.as_ref().map(|r| r.to_string());
-
-    // Lookup the most recent successful unchanged/control run for this
-    // codebase at the same upstream revision, used by the
-    // missing-build-diff-control branch below.
-    let unchanged_run: Option<(String, String)> = if let Some(rev) = &main_branch_revision_str {
-        sqlx::query_as::<_, (String, String)>(
-            "SELECT result_code, revision FROM last_runs \
-             WHERE revision = $2 AND codebase = $1 AND result_code = 'success'",
-        )
-        .bind(&run.codebase)
-        .bind(rev)
-        .fetch_optional(conn)
-        .await?
-    } else {
-        None
+    let unchanged_run: Option<(String, String)> = match &run.main_branch_revision {
+        Some(rev) => unchanged_run_at(conn, &run.codebase, rev)
+            .await?
+            .map(|(_, result_code)| (result_code, rev.to_string())),
+        None => None,
     };
 
     let action = classify_publish_failure_action(
@@ -658,6 +666,8 @@ pub struct PublishWorker {
     pub redis_manager: Option<Arc<janitor::redis::RedisManager>>,
     /// Optional lock manager for coordinating publish operations.
     pub lock_manager: Option<rslock::LockManager>,
+    /// The program that publishes one run, `janitor-publish-one` on PATH by default.
+    pub publish_one_command: String,
 }
 
 /// Errors that can occur when interacting with a worker process.
@@ -801,6 +811,7 @@ impl PublishWorker {
             differ_url,
             redis_manager,
             lock_manager,
+            publish_one_command: "janitor-publish-one".to_string(),
         }
     }
 
@@ -873,7 +884,7 @@ impl PublishWorker {
             auto_merge,
         };
 
-        let mut args = vec!["janitor-publish-one".to_string()];
+        let mut args = vec![self.publish_one_command.clone()];
 
         if let Some(template_env_path) = self.template_env_path.as_ref() {
             args.push(format!(
@@ -3443,9 +3454,8 @@ fn template_extra_context(run: &janitor::state::Run) -> serde_json::Value {
 ///   * For Propose / AttemptPush: check the bucket rate limit and
 ///     `max_frequency_days` and downgrade to BuildOnly if either
 ///     guard fires.
-///   * Look up `unchanged_run_id` from `last_runs` at `base_revision`
-///     (not `main_branch_revision` - this one takes the role's base,
-///     mirroring Python).
+///   * Look up the unchanged run with `unchanged_run_at` at the run's
+///     `main_branch_revision`, as `handle_publish_failure` does.
 ///
 /// Returns the effective mode on success (which may differ from the
 /// requested mode - e.g. AttemptPush collapses to Propose/Push), or
@@ -3615,29 +3625,20 @@ pub async fn publish_from_policy(
         return Ok(None);
     }
 
-    // unchanged_run: most recent successful last_runs row at this
-    // role's base revision. Python uses last_runs, not run.
-    let unchanged_run: Option<(RunId, String)> = if let Some(br) = base_revision.as_ref() {
-        sqlx::query_as::<_, (RunId, String)>(
-            "SELECT id, result_code FROM last_runs \
-             WHERE codebase = $1 AND revision = $2 AND result_code = 'success'",
-        )
-        .bind(&run.codebase)
-        .bind(br.to_string())
-        .fetch_optional(conn)
-        .await?
-    } else {
-        None
+    // At the revision `handle_publish_failure` schedules a control run for.
+    let control_run = match &run.main_branch_revision {
+        Some(rev) => unchanged_run_at(conn, &run.codebase, rev).await?,
+        None => None,
     };
+    let unchanged_run = control_run
+        .as_ref()
+        .filter(|(_, result_code)| result_code == "success")
+        .map(|(id, _)| id);
 
-    // Scoped hack: skip the binary diff requirement when the control run
-    // failed with the metadata-invalid error on the lintian-fixes campaign.
-    let mut require_binary_diff = require_binary_diff;
-    if let Some((_, ref code)) = unchanged_run {
-        if code == "debian-upstream-metadata-invalid" && run.campaign == "lintian-fixes" {
-            require_binary_diff = false;
-        }
-    }
+    // No binary diff for lintian-fixes when the control run failed on invalid upstream metadata.
+    let require_binary_diff = require_binary_diff
+        && !(run.campaign == "lintian-fixes"
+            && matches!(&control_run, Some((_, result_code)) if result_code == "debian-upstream-metadata-invalid"));
 
     let derived_name = derived_branch_name(conn, campaign_config, run, role).await?;
 
@@ -3678,7 +3679,7 @@ pub async fn publish_from_policy(
             role,
             &revision,
             &run.id,
-            unchanged_run.as_ref().map(|(id, _)| id),
+            unchanged_run,
             &derived_name,
             rate_limit_bucket,
             vcs_manager,
