@@ -18,6 +18,7 @@ use janitor_types::{CodebaseName, PublishId, RunId, VcsType};
 use serde::ser::SerializeStruct;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 /// Request and response types for the HTTP API.
@@ -2590,6 +2591,719 @@ mod tests {
             let result = run_script("printf 'one\\ntwo' >&2; exit 2").await;
             assert_eq!(result.unwrap_err().to_string(), "Worker error: one\ntwo");
         }
+
+        const FAKE_FORGES_PY: &std::ffi::CStr = cr#"
+from breezy.errors import BzrError, UnexpectedHttpStatus
+from breezy.forge import ForgeLoginRequired, UnsupportedForge
+
+
+class FakeProposal:
+    def __init__(
+        self,
+        url,
+        source_revision=b"rev-1",
+        source_branch_url=None,
+        target_branch_url=None,
+        can_be_merged=True,
+    ):
+        self.url = url
+        self._source_revision = source_revision
+        self._source_branch_url = source_branch_url
+        self._target_branch_url = target_branch_url
+        self._can_be_merged = can_be_merged
+
+    def get_source_revision(self):
+        return self._source_revision
+
+    def get_source_branch_url(self):
+        return self._source_branch_url
+
+    def can_be_merged(self):
+        return self._can_be_merged
+
+    def get_target_branch_url(self):
+        return self._target_branch_url
+
+
+class LoginRequiredProposal:
+    @property
+    def url(self):
+        raise ForgeLoginRequired(self)
+
+
+class BrzErrorProposal:
+    @property
+    def url(self):
+        raise BzrError("boom")
+
+
+class StaticForge:
+    def __init__(self, name, base_url, proposals_by_status):
+        self.name = name
+        self.base_url = base_url
+        self._proposals_by_status = proposals_by_status
+
+    def iter_my_proposals(self, status="open", author=None):
+        return iter(self._proposals_by_status.get(status, []))
+
+
+class ListingFailureForge:
+    name = "ListingFailureForge"
+    base_url = "https://example.com/"
+    listings = 0
+
+    def iter_my_proposals(self, status="open", author=None):
+        self.listings += 1
+        raise UnexpectedHttpStatus(self.base_url, 502, extra="Bad Gateway")
+
+
+class PartialClosedForge:
+    name = "PartialClosedForge"
+    base_url = "https://forge-a.example/"
+
+    def __init__(self, url):
+        self.url = url
+
+    def iter_my_proposals(self, status="open", author=None):
+        if status == "closed":
+            yield FakeProposal(self.url)
+            raise UnexpectedHttpStatus(
+                "https://forge-a.example/api/closed?page=2", 502, extra="Bad Gateway"
+            )
+
+
+class EagerErrorForge:
+    def iter_my_proposals(self, status="open", author=None):
+        if status == "open":
+            return iter([FakeProposal("https://example.com/mp/open-1")])
+        if status == "closed":
+            raise UnexpectedHttpStatus(
+                "https://example.com/api/closed", 502, extra="Bad Gateway"
+            )
+        if status == "merged":
+            return iter([FakeProposal("https://example.com/mp/merged-1")])
+        return iter([])
+
+
+class MidstreamErrorForge:
+    def iter_my_proposals(self, status="open", author=None):
+        if status == "open":
+            yield FakeProposal("https://example.com/mp/open-1")
+            raise UnexpectedHttpStatus(
+                "https://example.com/api/open?page=2", 502, extra="Bad Gateway"
+            )
+        if status == "closed":
+            yield FakeProposal("https://example.com/mp/closed-1")
+        if status == "merged":
+            yield FakeProposal("https://example.com/mp/merged-1")
+
+
+class LoginRequiredForge:
+    name = "LoginRequiredForge"
+
+    def iter_my_proposals(self, status="open", author=None):
+        raise ForgeLoginRequired(self)
+
+
+class UnsupportedForgeFake:
+    name = "UnsupportedForgeFake"
+
+    def iter_my_proposals(self, status="open", author=None):
+        raise UnsupportedForge("https://example.com/")
+
+
+class LazyLoginRequiredForge(LoginRequiredForge):
+    def iter_my_proposals(self, status="open", author=None):
+        yield from super().iter_my_proposals(status, author)
+
+
+class LazyUnsupportedForge(UnsupportedForgeFake):
+    def iter_my_proposals(self, status="open", author=None):
+        yield from super().iter_my_proposals(status, author)
+
+
+class PartialLoginRequiredForge:
+    def iter_my_proposals(self, status="open", author=None):
+        if status == "open":
+            yield FakeProposal("https://example.com/mp/open-1")
+            raise ForgeLoginRequired(self)
+
+
+class PartialUnsupportedForge(UnsupportedForgeFake):
+    def iter_my_proposals(self, status="open", author=None):
+        if status == "open":
+            return iter([FakeProposal("https://example.com/mp/open-1")])
+        return super().iter_my_proposals(status, author)
+"#;
+
+        fn make_fake_forge_from_python<F>(build: F) -> Forge
+        where
+            F: for<'py> FnOnce(
+                pyo3::Python<'py>,
+                &pyo3::Bound<'py, pyo3::types::PyModule>,
+            ) -> pyo3::Py<pyo3::PyAny>,
+        {
+            use pyo3::prelude::*;
+
+            let obj = Python::attach(|py| {
+                let module = PyModule::from_code(
+                    py,
+                    FAKE_FORGES_PY,
+                    c"janitor_publish_fake_forges.py",
+                    c"janitor_publish_fake_forges",
+                )
+                .unwrap();
+                build(py, &module)
+            });
+            Forge::from(obj)
+        }
+
+        fn make_fake_forge(class_name: &str) -> Forge {
+            use pyo3::prelude::*;
+
+            make_fake_forge_from_python(|_py, module| {
+                module
+                    .getattr(class_name)
+                    .unwrap()
+                    .call0()
+                    .unwrap()
+                    .unbind()
+            })
+        }
+
+        struct RecordingRateLimiter {
+            recorded: Arc<Mutex<Option<HashMap<MergeProposalStatus, HashMap<String, usize>>>>>,
+        }
+
+        impl crate::rate_limiter::RateLimiter for RecordingRateLimiter {
+            fn set_mps_per_bucket(
+                &mut self,
+                mps_per_bucket: &HashMap<MergeProposalStatus, HashMap<String, usize>>,
+            ) {
+                *self.recorded.lock().unwrap() = Some(mps_per_bucket.clone());
+            }
+
+            fn check_allowed(&self, _bucket: &str) -> crate::rate_limiter::RateLimitStatus {
+                crate::rate_limiter::RateLimitStatus::Allowed
+            }
+
+            fn inc(&mut self, _bucket: &str) {}
+
+            fn get_stats(&self) -> Option<crate::rate_limiter::RateLimitStats> {
+                None
+            }
+        }
+
+        #[derive(Debug, PartialEq, Eq)]
+        enum ListedItem {
+            Proposal(String, breezyshim::forge::MergeProposalStatus),
+            HttpError(u16),
+            OtherError(String),
+        }
+
+        fn collect_listed(
+            forge: Forge,
+            statuses: Option<&[breezyshim::forge::MergeProposalStatus]>,
+        ) -> Vec<ListedItem> {
+            iter_forge_mps(forge, statuses)
+                .map(|item| match item {
+                    Ok((_forge, mp, status)) => {
+                        ListedItem::Proposal(mp.url().unwrap().to_string(), status)
+                    }
+                    Err(BrzError::UnexpectedHttpStatus { code, .. }) => ListedItem::HttpError(code),
+                    Err(e) => ListedItem::OtherError(e.to_string()),
+                })
+                .collect()
+        }
+
+        #[tokio::test]
+        async fn scan_forge_checks_cancellation_and_backoff_before_listing() {
+            use pyo3::prelude::*;
+
+            let pool = sqlx::PgPool::connect_lazy("postgres://localhost/unused").unwrap();
+            let worker = PublishWorker::new(
+                None,
+                None,
+                url::Url::parse("https://example.com/").unwrap(),
+                None,
+                None,
+            );
+            let bucket_rate_limiter: Mutex<Box<dyn crate::rate_limiter::RateLimiter>> =
+                Mutex::new(Box::new(crate::rate_limiter::FixedRateLimiter::new(1)));
+            let client = http_client().unwrap();
+            let forge_rate_limiter = RwLock::new(maplit::hashmap! {
+                "https://example.com/".to_string() => chrono::DateTime::<Utc>::MAX_UTC,
+            });
+            let limits = ScanLimits::default();
+
+            for cancelled in [false, true] {
+                limits.give_up.store(cancelled, Ordering::SeqCst);
+                let mut listing_forge = None;
+                let forge = make_fake_forge_from_python(|py, module| {
+                    let obj = module
+                        .getattr("ListingFailureForge")
+                        .unwrap()
+                        .call0()
+                        .unwrap()
+                        .unbind();
+                    listing_forge = Some(obj.clone_ref(py));
+                    obj
+                });
+                let scan = scan_forge(
+                    &tokio::runtime::Handle::current(),
+                    forge,
+                    &pool,
+                    None,
+                    &janitor::config::Config::default(),
+                    &worker,
+                    &bucket_rate_limiter,
+                    &forge_rate_limiter,
+                    &HashMap::new(),
+                    None,
+                    None,
+                    &limits,
+                    &client,
+                );
+                assert_eq!(scan.gave_up, cancelled);
+                assert_eq!(scan.was_forge_ratelimited, !cancelled);
+                assert_eq!(limits.give_up.load(Ordering::SeqCst), cancelled);
+                let listings = Python::attach(|py| {
+                    listing_forge
+                        .unwrap()
+                        .getattr(py, "listings")
+                        .unwrap()
+                        .extract::<usize>(py)
+                        .unwrap()
+                });
+                assert_eq!(listings, 0);
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn check_existing_forges_runs_scan_threads_through_check_existing_mp() {
+            use pyo3::prelude::*;
+            use pyo3::types::PyDict;
+
+            let forge_ok = make_fake_forge_from_python(|py, module| {
+                let proposal = module
+                    .getattr("LoginRequiredProposal")
+                    .unwrap()
+                    .call0()
+                    .unwrap();
+                let by_status = PyDict::new(py);
+                by_status.set_item("open", vec![proposal]).unwrap();
+                module
+                    .getattr("StaticForge")
+                    .unwrap()
+                    .call1(("ForgeOk", "https://forge-ok.example/", by_status))
+                    .unwrap()
+                    .unbind()
+            });
+
+            let pool = sqlx::PgPool::connect_lazy("postgres://localhost/unused").unwrap();
+            let worker = PublishWorker::new(
+                None,
+                None,
+                url::Url::parse("https://example.com/").unwrap(),
+                None,
+                None,
+            );
+            let recorded = Arc::new(Mutex::new(None));
+            let bucket_rate_limiter: Mutex<Box<dyn crate::rate_limiter::RateLimiter>> =
+                Mutex::new(Box::new(RecordingRateLimiter {
+                    recorded: recorded.clone(),
+                }));
+            let client = http_client().unwrap();
+
+            let completed = check_existing_forges(
+                vec![forge_ok],
+                pool.clone(),
+                None,
+                &janitor::config::Config::default(),
+                &worker,
+                &bucket_rate_limiter,
+                Arc::new(RwLock::new(HashMap::new())),
+                &HashMap::new(),
+                None,
+                Some(0),
+                &client,
+            )
+            .await;
+
+            assert!(completed);
+            assert!(recorded.lock().unwrap().is_some());
+
+            // CheckMpError::Brz counts toward the failure limit and abandons the pass.
+            let forge_err = make_fake_forge_from_python(|py, module| {
+                let proposal = module.getattr("BrzErrorProposal").unwrap().call0().unwrap();
+                let by_status = PyDict::new(py);
+                by_status.set_item("open", vec![proposal]).unwrap();
+                module
+                    .getattr("StaticForge")
+                    .unwrap()
+                    .call1(("ForgeErr", "https://forge-err.example/", by_status))
+                    .unwrap()
+                    .unbind()
+            });
+
+            let completed = check_existing_forges(
+                vec![forge_err],
+                pool,
+                None,
+                &janitor::config::Config::default(),
+                &worker,
+                &bucket_rate_limiter,
+                Arc::new(RwLock::new(HashMap::new())),
+                &HashMap::new(),
+                None,
+                Some(0),
+                &client,
+            )
+            .await;
+
+            assert!(!completed);
+
+            // Also verify the FakeProposal bindings used by get_mp_forge_info.
+            let mp = Python::attach(|py| {
+                let module = PyModule::from_code(
+                    py,
+                    FAKE_FORGES_PY,
+                    c"janitor_publish_fake_forges.py",
+                    c"janitor_publish_fake_forges",
+                )
+                .unwrap();
+                let obj = module
+                    .getattr("FakeProposal")
+                    .unwrap()
+                    .call1((
+                        "https://forge-a.example/repo/mp/1",
+                        b"rev-a".as_slice(),
+                        "https://forge-a.example/src-a",
+                        "https://forge-a.example/target-a",
+                        true,
+                    ))
+                    .unwrap()
+                    .unbind();
+                breezyshim::forge::MergeProposal::from(obj)
+            });
+            let (rev, src, can_merge, target) = get_mp_forge_info(&mp).await.unwrap();
+            assert_eq!(rev.unwrap(), Some(RevisionId::from(b"rev-a".to_vec())));
+            assert_eq!(
+                src.unwrap(),
+                Some(url::Url::parse("https://forge-a.example/src-a").unwrap())
+            );
+            assert!(can_merge.unwrap());
+            assert_eq!(
+                target.unwrap(),
+                Some(url::Url::parse("https://forge-a.example/target-a").unwrap())
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn check_existing_forges_walks_proposals_across_forges() {
+            use janitor::test_utils::{TestDatabase, TestSchema};
+            use pyo3::prelude::*;
+            use pyo3::types::PyDict;
+
+            if std::env::var("SKIP_DATABASE_TESTS").is_ok() {
+                return;
+            }
+            let db = match TestDatabase::new_optional_with_schema(TestSchema::Core).await {
+                Ok(Some(db)) => db,
+                _ => {
+                    eprintln!("Skipping: no Postgres available");
+                    return;
+                }
+            };
+
+            let url_a = "https://forge-a.example/repo/mp/1";
+            let url_b = "https://forge-b.example/repo/mp/2";
+            for (url, bucket) in [(url_a, "bucket-a"), (url_b, "bucket-b")] {
+                sqlx::query(
+                    "INSERT INTO merge_proposal (url, status, rate_limit_bucket) \
+                     VALUES ($1, 'open', $2)",
+                )
+                .bind(url)
+                .bind(bucket)
+                .execute(&db.pool)
+                .await
+                .unwrap();
+            }
+
+            fn make_closed_forge(
+                name: &str,
+                base_url: &str,
+                mp_url: &str,
+                rev: &[u8],
+                src: &str,
+                target: &str,
+            ) -> Forge {
+                make_fake_forge_from_python(|py, module| {
+                    let proposal = module
+                        .getattr("FakeProposal")
+                        .unwrap()
+                        .call1((mp_url, rev, src, target, true))
+                        .unwrap();
+                    let by_status = PyDict::new(py);
+                    by_status.set_item("closed", vec![proposal]).unwrap();
+                    module
+                        .getattr("StaticForge")
+                        .unwrap()
+                        .call1((name, base_url, by_status))
+                        .unwrap()
+                        .unbind()
+                })
+            }
+
+            let forges = vec![
+                make_closed_forge(
+                    "ForgeA",
+                    "https://forge-a.example/",
+                    url_a,
+                    b"rev-a",
+                    "https://forge-a.example/src-a",
+                    "https://forge-a.example/target-a",
+                ),
+                make_closed_forge(
+                    "ForgeB",
+                    "https://forge-b.example/",
+                    url_b,
+                    b"rev-b",
+                    "https://forge-b.example/src-b",
+                    "https://forge-b.example/target-b",
+                ),
+            ];
+
+            let worker = PublishWorker::new(
+                None,
+                None,
+                url::Url::parse("https://example.com/").unwrap(),
+                None,
+                None,
+            );
+            let recorded = Arc::new(Mutex::new(None));
+            let bucket_rate_limiter: Mutex<Box<dyn crate::rate_limiter::RateLimiter>> =
+                Mutex::new(Box::new(RecordingRateLimiter {
+                    recorded: recorded.clone(),
+                }));
+            let client = http_client().unwrap();
+
+            let completed = check_existing_forges(
+                forges,
+                db.pool.clone(),
+                None,
+                &janitor::config::Config::default(),
+                &worker,
+                &bucket_rate_limiter,
+                Arc::new(RwLock::new(HashMap::new())),
+                &HashMap::new(),
+                None,
+                None,
+                &client,
+            )
+            .await;
+
+            assert!(completed);
+
+            let rows: Vec<(String, String, Option<String>, bool)> = sqlx::query_as(
+                "SELECT url, status::text, revision, last_scanned IS NOT NULL \
+                 FROM merge_proposal ORDER BY url",
+            )
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                rows,
+                vec![
+                    (
+                        url_a.to_string(),
+                        "closed".to_string(),
+                        Some("rev-a".to_string()),
+                        true,
+                    ),
+                    (
+                        url_b.to_string(),
+                        "closed".to_string(),
+                        Some("rev-b".to_string()),
+                        true,
+                    ),
+                ]
+            );
+
+            let buckets = recorded.lock().unwrap().clone().unwrap();
+            assert_eq!(
+                buckets.get(&MergeProposalStatus::Closed),
+                Some(&maplit::hashmap! {
+                    "bucket-a".to_string() => 1,
+                    "bucket-b".to_string() => 1,
+                })
+            );
+
+            // The next pass checks the first closed proposal, then fails
+            // during pagination. Keep the previous complete bucket counts.
+            sqlx::query("UPDATE merge_proposal SET last_scanned = NULL WHERE url = $1")
+                .bind(url_a)
+                .execute(&db.pool)
+                .await
+                .unwrap();
+            let forge = make_fake_forge_from_python(|_, module| {
+                module
+                    .getattr("PartialClosedForge")
+                    .unwrap()
+                    .call1((url_a,))
+                    .unwrap()
+                    .unbind()
+            });
+            let completed = check_existing_forges(
+                vec![forge],
+                db.pool.clone(),
+                None,
+                &janitor::config::Config::default(),
+                &worker,
+                &bucket_rate_limiter,
+                Arc::new(RwLock::new(HashMap::new())),
+                &HashMap::new(),
+                None,
+                None,
+                &client,
+            )
+            .await;
+
+            assert!(!completed);
+            assert_eq!(*recorded.lock().unwrap(), Some(buckets));
+            let scanned: bool = sqlx::query_scalar(
+                "SELECT last_scanned IS NOT NULL FROM merge_proposal WHERE url = $1",
+            )
+            .bind(url_a)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+            assert!(scanned);
+        }
+
+        #[test]
+        fn iter_forge_mps_eager_listing_error_leaves_other_statuses_walkable() {
+            use breezyshim::forge::MergeProposalStatus as BrzStatus;
+
+            let items = collect_listed(make_fake_forge("EagerErrorForge"), None);
+            assert_eq!(
+                items,
+                vec![
+                    ListedItem::Proposal(
+                        "https://example.com/mp/open-1".to_string(),
+                        BrzStatus::Open
+                    ),
+                    ListedItem::HttpError(502),
+                    ListedItem::Proposal(
+                        "https://example.com/mp/merged-1".to_string(),
+                        BrzStatus::Merged,
+                    ),
+                ],
+            );
+        }
+
+        #[test]
+        fn iter_forge_mps_midstream_listing_error_leaves_other_statuses_walkable() {
+            use breezyshim::forge::MergeProposalStatus as BrzStatus;
+
+            let items = collect_listed(make_fake_forge("MidstreamErrorForge"), None);
+            assert_eq!(
+                items,
+                vec![
+                    ListedItem::Proposal(
+                        "https://example.com/mp/open-1".to_string(),
+                        BrzStatus::Open
+                    ),
+                    ListedItem::HttpError(502),
+                    ListedItem::Proposal(
+                        "https://example.com/mp/closed-1".to_string(),
+                        BrzStatus::Closed,
+                    ),
+                    ListedItem::Proposal(
+                        "https://example.com/mp/merged-1".to_string(),
+                        BrzStatus::Merged,
+                    ),
+                ],
+            );
+        }
+
+        #[test]
+        fn iter_forge_mps_skips_login_required_and_unsupported_forge() {
+            assert_eq!(
+                collect_listed(make_fake_forge("LoginRequiredForge"), None),
+                vec![]
+            );
+            assert_eq!(
+                collect_listed(make_fake_forge("UnsupportedForgeFake"), None),
+                vec![]
+            );
+        }
+
+        #[test]
+        fn iter_forge_mps_skips_login_required_and_unsupported_forge_during_iteration() {
+            for forge in ["LazyLoginRequiredForge", "LazyUnsupportedForge"] {
+                assert!(
+                    collect_listed(make_fake_forge(forge), None).is_empty(),
+                    "{forge}"
+                );
+            }
+        }
+
+        #[test]
+        fn iter_forge_mps_reports_access_errors_after_yielding_proposals() {
+            let mut proposals = iter_forge_mps(make_fake_forge("PartialLoginRequiredForge"), None);
+            assert!(matches!(proposals.next(), Some(Ok(_))));
+            assert!(matches!(
+                proposals.next(),
+                Some(Err(BrzError::ForgeLoginRequired))
+            ));
+
+            let mut proposals = iter_forge_mps(make_fake_forge("PartialUnsupportedForge"), None);
+            assert!(matches!(proposals.next(), Some(Ok(_))));
+            assert!(matches!(
+                proposals.next(),
+                Some(Err(BrzError::UnsupportedForge(_)))
+            ));
+        }
+
+        #[test]
+        fn iter_forge_mps_respects_explicit_statuses() {
+            use breezyshim::forge::MergeProposalStatus as BrzStatus;
+
+            let items = collect_listed(
+                make_fake_forge("EagerErrorForge"),
+                Some(&[BrzStatus::Merged]),
+            );
+            assert_eq!(
+                items,
+                vec![ListedItem::Proposal(
+                    "https://example.com/mp/merged-1".to_string(),
+                    BrzStatus::Merged,
+                )],
+            );
+        }
+
+        #[tokio::test]
+        async fn modification_budget_waits_for_in_flight_attempts() {
+            // With the serial cutoff, a limit of zero admits one update.
+            let budget = ModificationBudget::new(0);
+            let mut first = budget.attempt();
+            assert!(first.reserve().await);
+
+            let mut second = budget.attempt();
+            let mut third = budget.attempt();
+            let mut second_reservation = Box::pin(second.reserve());
+            let mut third_reservation = Box::pin(third.reserve());
+            assert!(futures::poll!(&mut second_reservation).is_pending());
+            assert!(futures::poll!(&mut third_reservation).is_pending());
+
+            // The first action did nothing. Only one waiter can take its slot.
+            drop(first);
+            assert!(second_reservation.await);
+            assert!(futures::poll!(&mut third_reservation).is_pending());
+            second.record_update();
+            assert!(!third_reservation.await);
+        }
     }
 }
 
@@ -3407,7 +4121,7 @@ async fn get_mp_forge_info(
 /// abandoned/applied/rejected status from the publisher's own state,
 /// and either bumps `last_scanned` or pushes a full update through
 /// `ProposalInfoManager::update_proposal_info`. For open proposals
-/// not in `check_only` mode the function then runs the action loop:
+/// with modification capacity the function then runs the action loop:
 /// orphaned-MP recovery, last-run failure handling, abandon on
 /// insufficient value, role / target rename, and (when a newer run
 /// is available) the `publish_one` republish path.
@@ -3420,7 +4134,7 @@ async fn check_existing_mp(
     status: breezyshim::forge::MergeProposalStatus,
     vcs_managers: &HashMap<VcsType, Box<dyn VcsManager>>,
     bucket_rate_limiter: &Mutex<Box<dyn crate::rate_limiter::RateLimiter>>,
-    check_only: bool,
+    modification: Option<&mut ModificationAttempt<'_>>,
     mps_per_bucket: Option<
         &mut HashMap<janitor_types::publish::MergeProposalStatus, HashMap<String, usize>>,
     >,
@@ -3479,11 +4193,9 @@ async fn check_existing_mp(
                 .parse::<janitor_types::publish::MergeProposalStatus>()
                 .unwrap_or(janitor_types::publish::MergeProposalStatus::Open);
             return finish_check_existing_mp_no_action(
-                status,
                 effective_status,
                 rate_limit_bucket.as_deref(),
                 mps_per_bucket,
-                check_only,
             );
         }
     }
@@ -3693,11 +4405,9 @@ async fn check_existing_mp(
                 );
                 bump_last_scanned(conn, &mp_url).await?;
                 return finish_check_existing_mp_no_action(
-                    status,
                     effective_status,
                     rate_limit_bucket.as_deref(),
                     mps_per_bucket,
-                    check_only,
                 );
             }
         };
@@ -3728,9 +4438,13 @@ async fn check_existing_mp(
             .or_insert(0) += 1;
     }
 
-    // Non-open / check_only proposals: nothing else to do.
-    if status != breezyshim::forge::MergeProposalStatus::Open || check_only {
+    if status != breezyshim::forge::MergeProposalStatus::Open {
         return Ok(false);
+    }
+    if let Some(attempt) = modification {
+        if !attempt.reserve().await {
+            return Ok(false);
+        }
     }
 
     // Active loop entry. Make sure mp_run is loaded - it might
@@ -4417,7 +5131,7 @@ async fn check_existing_mp(
                 {
                     log::warn!("store_publish failed for {}: {}", mp_url, e);
                 }
-                return Ok(true);
+                return Ok(code == "success");
             }
         }
     }
@@ -4555,7 +5269,7 @@ pub(crate) fn check_existing_mp_should_skip_per_mp_fetch(
         return false;
     }
     // Terminal statuses (merged/closed and the carry-forward variants)
-    // never change again, and `iter_all_mps` already re-confirms the
+    // never change again, and `iter_forge_mps` already re-confirms the
     // current status on every pass - so once we hold a persisted record
     // there is nothing left to fetch per-MP. Skip regardless of age
     // (and regardless of a missing `last_scanned`). This is what keeps
@@ -4576,18 +5290,13 @@ pub(crate) fn check_existing_mp_should_skip_per_mp_fetch(
     }
 }
 
-/// Helper: finish a check_existing_mp call early when there's
-/// nothing more we can do (missing target URL, non-open status,
-/// check_only). Bumps `mps_per_bucket` and returns the appropriate
-/// "no action taken" success flag.
+/// Count a proposal when there is no further action to take.
 fn finish_check_existing_mp_no_action(
-    status: breezyshim::forge::MergeProposalStatus,
     effective_status: janitor_types::publish::MergeProposalStatus,
     rate_limit_bucket: Option<&str>,
     mps_per_bucket: Option<
         &mut HashMap<janitor_types::publish::MergeProposalStatus, HashMap<String, usize>>,
     >,
-    check_only: bool,
 ) -> Result<bool, CheckMpError> {
     if let (Some(mps_per_bucket), Some(bucket)) = (mps_per_bucket, rate_limit_bucket) {
         *mps_per_bucket
@@ -4596,20 +5305,26 @@ fn finish_check_existing_mp_no_action(
             .entry(bucket.to_string())
             .or_insert(0) += 1;
     }
-    if status != breezyshim::forge::MergeProposalStatus::Open || check_only {
-        return Ok(false);
-    }
     Ok(false)
 }
 
-/// Iterate over all merge proposals.
+/// The merge-proposal statuses a scan walks when none are given.
+const DEFAULT_SCAN_STATUSES: &[breezyshim::forge::MergeProposalStatus] = &[
+    breezyshim::forge::MergeProposalStatus::Open,
+    breezyshim::forge::MergeProposalStatus::Closed,
+    breezyshim::forge::MergeProposalStatus::Merged,
+];
+
+/// Iterate over the merge proposals we own on one forge.
 ///
 /// # Arguments
+/// * `forge` - The forge to list proposals on
 /// * `statuses` - Optional list of statuses to filter by
 ///
 /// # Returns
 /// An iterator over results containing the forge, merge proposal, and status
-pub fn iter_all_mps(
+pub fn iter_forge_mps(
+    forge: Forge,
     statuses: Option<&[breezyshim::forge::MergeProposalStatus]>,
 ) -> impl Iterator<
     Item = Result<
@@ -4621,178 +5336,235 @@ pub fn iter_all_mps(
         BrzError,
     >,
 > + '_ {
-    let statuses = statuses.unwrap_or(&[
-        breezyshim::forge::MergeProposalStatus::Open,
-        breezyshim::forge::MergeProposalStatus::Closed,
-        breezyshim::forge::MergeProposalStatus::Merged,
-    ]);
-
-    // Lazy variant: each item from `iter_my_proposals_lazy` is itself
-    // a `Result<MergeProposal, Error>`, so a per-item Python exception
-    // (the GitHub plugin checks auth on first `__next__`, GitLab can
-    // 502 mid-page, ...) is surfaced as a normal stream error instead of
-    // panicking out of the iterator. The eager `iter_my_proposals`
-    // wrapper short-circuits on the first such error and loses every
-    // proposal after it; the lazy form lets us keep going.
-    //
-    // Top-level errors (e.g. login required for the whole forge)
-    // still come back from the call itself and short-circuit the
-    // forge - we want that, since a credential failure is per-forge,
-    // not per-MP.
-    breezyshim::forge::iter_forge_instances().flat_map(move |forge| {
-        statuses
-            .iter()
-            .filter_map(
-                move |&status| match forge.iter_my_proposals_lazy(Some(status), None) {
-                    Ok(proposals) => {
-                        let forge_for_items = forge.clone();
-                        let forge_for_errors = forge.clone();
-                        Some(proposals.filter_map(move |item| match item {
-                            Ok(proposal) => Some(Ok((forge_for_items.clone(), proposal, status))),
-                            Err(e) => {
-                                log::warn!(
-                                    "Skipping a proposal on forge {} ({}): {}",
-                                    forge_for_errors.forge_name(),
-                                    status,
-                                    e
-                                );
-                                None
-                            }
-                        }))
-                    }
-                    Err(BrzError::ForgeLoginRequired) => {
-                        log::info!(
-                            "Skipping forge {}, no credentials known",
-                            forge.forge_name()
-                        );
-                        None
-                    }
-                    Err(BrzError::UnexpectedHttpStatus { .. }) => {
-                        log::warn!(
-                            "Got unexpected HTTP status, skipping forge {}",
-                            forge.forge_name()
-                        );
-                        None
-                    }
-                    Err(BrzError::UnsupportedForge(msg)) => {
-                        log::warn!("Unsupported forge {}: {}", forge.forge_name(), msg);
-                        None
-                    }
-                    Err(e) => {
-                        log::error!(
-                            "Error iterating proposals for forge {}: {}",
-                            forge.forge_name(),
-                            e
-                        );
-                        None
-                    }
-                },
-            )
-            .flatten()
-    })
+    let mut yielded_proposal = false;
+    let listing_forge = forge.clone();
+    statuses
+        .unwrap_or(DEFAULT_SCAN_STATUSES)
+        .iter()
+        .flat_map(move |&status| -> Box<dyn Iterator<Item = _>> {
+            match listing_forge.iter_my_proposals_lazy(Some(status), None) {
+                Ok(proposals) => {
+                    let forge = listing_forge.clone();
+                    Box::new(
+                        proposals.map(move |item| {
+                            item.map(|proposal| (forge.clone(), proposal, status))
+                        }),
+                    )
+                }
+                Err(e) => Box::new(std::iter::once(Err(e))),
+            }
+        })
+        .map_while(move |item| match item {
+            Ok(proposal) => {
+                yielded_proposal = true;
+                Some(Ok(proposal))
+            }
+            // Skip an inaccessible forge only before it has contributed
+            // any proposals, including under a previous status.
+            Err(BrzError::ForgeLoginRequired) if !yielded_proposal => {
+                log::info!(
+                    "Skipping forge {}, no credentials known",
+                    forge.forge_name()
+                );
+                None
+            }
+            Err(BrzError::UnsupportedForge(msg)) if !yielded_proposal => {
+                log::warn!("Unsupported forge {}: {}", forge.forge_name(), msg);
+                None
+            }
+            Err(e) => Some(Err(e)),
+        })
+        .fuse()
 }
 
-async fn check_existing(
-    conn: sqlx::PgPool,
-    redis: Option<RedisConnectionManager>,
-    config: &janitor::config::Config,
-    publish_worker: &crate::PublishWorker,
-    bucket_rate_limiter: &Mutex<Box<dyn crate::rate_limiter::RateLimiter>>,
-    forge_rate_limiter: Arc<RwLock<HashMap<String, chrono::DateTime<Utc>>>>,
-    vcs_managers: &HashMap<VcsType, Box<dyn VcsManager>>,
-    modify_limit: Option<i32>,
-    unexpected_limit: Option<i32>,
-    http_client: &reqwest_middleware::ClientWithMiddleware,
-) -> bool {
-    let mut mps_per_bucket = maplit::hashmap! {
-        MergeProposalStatus::Open => maplit::hashmap! {},
-        MergeProposalStatus::Closed => maplit::hashmap! {},
-        MergeProposalStatus::Merged => maplit::hashmap! {},
-        MergeProposalStatus::Applied => maplit::hashmap! {},
-        MergeProposalStatus::Abandoned => maplit::hashmap! {},
-        MergeProposalStatus::Rejected => maplit::hashmap! {},
-    };
-    let mut possible_transports = Vec::new();
-    let mut status_count = maplit::hashmap! {
-        MergeProposalStatus::Open => 0,
-        MergeProposalStatus::Closed => 0,
-        MergeProposalStatus::Merged => 0,
-        MergeProposalStatus::Applied => 0,
-        MergeProposalStatus::Abandoned => 0,
-        MergeProposalStatus::Rejected => 0,
-    };
-
-    let mut modified_mps = 0;
-    let mut unexpected = 0;
-    let mut check_only = false;
-    let mut was_forge_ratelimited = false;
+/// What one forge's scan thread found during a `check_existing` pass.
+#[derive(Default)]
+struct ForgeScan {
+    mps_per_bucket: HashMap<MergeProposalStatus, HashMap<String, usize>>,
+    status_count: HashMap<MergeProposalStatus, i32>,
     // Count MPs whose `revision` doesn't join to any `run` row and log
     // one summary warning at the end of the scan instead of ~1 warn per
     // MP. Production scans emitted >1300 such lines per 6h, drowning
     // every other publish signal in the logs (BUGS.md #6). Keeps the
     // first-offender url so a quick `grep -F` still hits a sample.
-    let mut no_run_for_mp: usize = 0;
-    let mut no_run_first: Option<url::Url> = None;
-    // iter_my_proposals_lazy yields Result items. The pre-fix loop did
-    // `filter_map(Result::ok)` which discarded Errs silently - and the
-    // GitLab/GitHub plugins return None on the next __next__ after a
-    // Python exception, so a single transient forge error terminated
-    // the whole scan with 0 log lines and Open|Closed|Merged left
-    // un-rescanned for the rest of the cycle (production: 678/18904
-    // MPs covered before silent stop). Walk explicitly so each Err
-    // gets logged and the loop continues.
-    let mut iter_errors: usize = 0;
-    for item in iter_all_mps(None) {
-        let (forge, mp, status) = match item {
-            Ok(t) => t,
-            Err(e) => {
-                iter_errors += 1;
-                if iter_errors <= 5 {
-                    log::warn!("iter_all_mps yielded error (continuing): {}", e);
-                } else if iter_errors == 6 {
-                    log::warn!("iter_all_mps: further errors suppressed; will summarise at end");
-                }
-                continue;
-            }
+    no_run_for_mp: usize,
+    no_run_first: Option<url::Url>,
+    was_forge_ratelimited: bool,
+    /// The scan stopped before walking every proposal on the forge.
+    gave_up: bool,
+}
+
+/// Capacity shared by all proposal actions in a scan pass.
+struct ModificationBudget {
+    slots: tokio::sync::Semaphore,
+    capacity: usize,
+    used: AtomicUsize,
+}
+
+impl ModificationBudget {
+    fn new(limit: i32) -> Self {
+        // The serial scan switched to check-only after exceeding the limit.
+        let capacity = (i64::from(limit) + 1).max(0) as usize;
+        let slots = tokio::sync::Semaphore::new(capacity);
+        if capacity == 0 {
+            slots.close();
+        }
+        Self {
+            slots,
+            capacity,
+            used: AtomicUsize::new(0),
+        }
+    }
+
+    fn attempt(&self) -> ModificationAttempt<'_> {
+        ModificationAttempt {
+            budget: self,
+            slot: None,
+        }
+    }
+}
+
+struct ModificationAttempt<'a> {
+    budget: &'a ModificationBudget,
+    slot: Option<tokio::sync::SemaphorePermit<'a>>,
+}
+
+impl ModificationAttempt<'_> {
+    async fn reserve(&mut self) -> bool {
+        self.slot = match self.budget.slots.acquire().await {
+            Ok(slot) => Some(slot),
+            Err(_) => None, // The pass has exhausted the budget.
         };
-        *status_count.entry(status.into()).or_insert(0) += 1;
-        // Key the per-forge rate-limit map on `base_url` rather than
-        // the human-readable `forge_name` string. Two forges can share
-        // a `forge_name` (e.g. two GitHub Enterprise deployments), so
-        // using the name alone would let one forge's 429 silence the
-        // other. Python uses object identity for the same reason;
-        // `base_url` is the closest stable approximation we have.
-        let forge_key = forge.base_url().to_string();
+        self.slot.is_some()
+    }
+
+    fn record_update(self) {
+        if let Some(slot) = self.slot {
+            slot.forget();
+            let used = self.budget.used.fetch_add(1, Ordering::Relaxed) + 1;
+            if used == self.budget.capacity {
+                self.budget.slots.close();
+                log::warn!(
+                    "Already modified {} merge proposals, waiting with the rest.",
+                    used,
+                );
+            }
+        }
+    }
+}
+
+/// Failure limits shared by the forge scan threads.
+#[derive(Default)]
+struct ScanLimits {
+    /// Merge proposals that could not be checked.
+    failed: AtomicI32,
+    /// Set once the pass has failed (a listing failed or too many
+    /// proposals could not be checked): every forge thread stops at its
+    /// next proposal.
+    give_up: AtomicBool,
+}
+
+/// Walk the merge proposals we own on one forge, one at a time.
+///
+/// Runs on that forge's own thread: proposals on the same forge are
+/// checked sequentially (they share the forge's connection), while
+/// different forges are scanned at the same time.
+#[allow(clippy::too_many_arguments)]
+fn scan_forge(
+    handle: &tokio::runtime::Handle,
+    forge: Forge,
+    conn: &sqlx::PgPool,
+    redis: Option<RedisConnectionManager>,
+    config: &janitor::config::Config,
+    publish_worker: &crate::PublishWorker,
+    bucket_rate_limiter: &Mutex<Box<dyn crate::rate_limiter::RateLimiter>>,
+    forge_rate_limiter: &RwLock<HashMap<String, chrono::DateTime<Utc>>>,
+    vcs_managers: &HashMap<VcsType, Box<dyn VcsManager>>,
+    modification_budget: Option<&ModificationBudget>,
+    failure_limit: Option<i32>,
+    limits: &ScanLimits,
+    http_client: &reqwest_middleware::ClientWithMiddleware,
+) -> ForgeScan {
+    let mut scan = ForgeScan::default();
+    // Transports opened while checking this forge's proposals; private to
+    // this scan rather than shared across forges, so no cached transport is
+    // used concurrently even when `check_existing_mp` moves it across
+    // `spawn_blocking` calls. Cross-forge safety for forge API calls relies
+    // on each `Forge` owning its own HTTP connection and this loop checking
+    // one proposal at a time.
+    let mut possible_transports = Vec::new();
+    let forge_name = forge.forge_name();
+    // Forge names can be shared by independent enterprise deployments.
+    let forge_key = forge.base_url().to_string();
+    let mut proposals = iter_forge_mps(forge, None);
+    loop {
+        if limits.give_up.load(Ordering::SeqCst) {
+            scan.gave_up = true;
+            break;
+        }
         let retry_after = match forge_rate_limiter.read() {
             Ok(guard) => guard.get(&forge_key).copied(),
             Err(e) => {
-                log::error!("RwLock poisoned in check_all_mps: {}", e);
-                continue;
+                log::error!("Forge rate limiter lock poisoned: {}", e);
+                limits.give_up.store(true, Ordering::SeqCst);
+                scan.gave_up = true;
+                break;
             }
         };
         match classify_forge_rate_limit(retry_after, chrono::Utc::now()) {
             ForgeRateLimitDecision::Backoff => {
                 ::metrics::counter!(
                     crate::metrics::FORGE_RATE_LIMITED_TOTAL,
-                    "forge" => forge.forge_name()
+                    "forge" => forge_name.clone()
                 )
                 .increment(1);
-                was_forge_ratelimited = true;
+                scan.was_forge_ratelimited = true;
+                break;
+            }
+            ForgeRateLimitDecision::Expired => {
+                match forge_rate_limiter.write() {
+                    Ok(mut guard) => {
+                        if guard.get(&forge_key).copied() == retry_after {
+                            guard.remove(&forge_key);
+                        }
+                    }
+                    Err(e) => {
+                        log::error!("Forge rate limiter lock poisoned: {}", e);
+                        limits.give_up.store(true, Ordering::SeqCst);
+                        scan.gave_up = true;
+                        break;
+                    }
+                }
                 continue;
             }
-            ForgeRateLimitDecision::Expired => match forge_rate_limiter.write() {
-                Ok(mut guard) => {
-                    guard.remove(&forge_key);
-                }
-                Err(e) => {
-                    log::error!("RwLock poisoned when removing rate limit: {}", e);
-                    continue;
-                }
-            },
             ForgeRateLimitDecision::NotLimited => {}
         }
-        let modified = match check_existing_mp(
-            &conn,
+        let Some(item) = proposals.next() else {
+            break;
+        };
+        if limits.give_up.load(Ordering::SeqCst) {
+            scan.gave_up = true;
+            break;
+        }
+        let (forge, mp, status) = match item {
+            Ok(t) => t,
+            Err(e) => {
+                // The forge's listing failed, outright or part-way, so
+                // this pass has an incomplete view of it: fail the pass.
+                log::error!(
+                    "Listing merge proposals on forge {} failed, abandoning this scan: {}",
+                    forge_name,
+                    e
+                );
+                limits.give_up.store(true, Ordering::SeqCst);
+                scan.gave_up = true;
+                break;
+            }
+        };
+        *scan.status_count.entry(status.into()).or_insert(0) += 1;
+        let mut modification = modification_budget.map(ModificationBudget::attempt);
+        let result = handle.block_on(check_existing_mp(
+            conn,
             redis.clone(),
             config,
             publish_worker,
@@ -4800,25 +5572,25 @@ async fn check_existing(
             status,
             vcs_managers,
             bucket_rate_limiter,
-            check_only,
-            Some(&mut mps_per_bucket),
+            modification.as_mut(),
+            Some(&mut scan.mps_per_bucket),
             Some(&mut possible_transports),
             http_client,
-        )
-        .await
-        {
-            Ok(modified) => modified,
+        ));
+        if let (Ok(true), Some(attempt)) = (&result, modification) {
+            attempt.record_update();
+        }
+        match result {
+            Ok(_) => {}
             Err(CheckMpError::NoRunForMergeProposal(url)) => {
-                no_run_for_mp += 1;
-                if no_run_first.is_none() {
-                    no_run_first = Some(url.clone());
+                scan.no_run_for_mp += 1;
+                if scan.no_run_first.is_none() {
+                    scan.no_run_first = Some(url.clone());
                 }
                 log::debug!("Unable to find metadata for {}, skipping.", url);
-                false
             }
             Err(CheckMpError::ForgeLoginRequired) => {
                 log::warn!("Login required, skipping.");
-                false
             }
             Err(CheckMpError::BranchRateLimited { retry_after }) => {
                 let mp_url_str = mp
@@ -4837,14 +5609,10 @@ async fn check_existing(
                 };
                 match forge_rate_limiter.write() {
                     Ok(mut limiter) => {
-                        limiter.insert(
-                            forge.base_url().to_string(),
-                            chrono::Utc::now() + retry_after,
-                        );
+                        limiter.insert(forge_key.clone(), chrono::Utc::now() + retry_after);
                     }
                     Err(e) => {
                         log::error!("Failed to acquire write lock on rate limiter: {}", e);
-                        // Continue anyway - better to skip rate limiting than panic
                     }
                 }
                 ::metrics::counter!(
@@ -4852,7 +5620,8 @@ async fn check_existing(
                     "forge" => forge.forge_name()
                 )
                 .increment(1);
-                continue;
+                scan.was_forge_ratelimited = true;
+                break;
             }
             Err(CheckMpError::UnexpectedHttpStatus) => {
                 let mp_url = mp
@@ -4867,55 +5636,198 @@ async fn check_existing(
                     forge.forge_name()
                 );
                 ::metrics::counter!(crate::metrics::UNEXPECTED_HTTP_RESPONSES_TOTAL).increment(1);
-                unexpected += 1;
-                true
+                limits.failed.fetch_add(1, Ordering::SeqCst);
             }
             Err(CheckMpError::Database(e)) => {
                 log::error!("Database error checking merge proposal: {}", e);
-                unexpected += 1;
-                false
+                limits.failed.fetch_add(1, Ordering::SeqCst);
             }
             Err(CheckMpError::Brz(msg)) => {
                 log::warn!("Forge call failed checking merge proposal: {}", msg);
-                false
+                limits.failed.fetch_add(1, Ordering::SeqCst);
             }
             Err(CheckMpError::InvalidIdentifier(e)) => {
                 log::error!("Invalid identifier checking merge proposal: {}", e);
-                unexpected += 1;
-                false
+                limits.failed.fetch_add(1, Ordering::SeqCst);
             }
-        };
+        }
 
-        if let Some(limit) = unexpected_limit {
-            if unexpected > limit {
+        if let Some(limit) = failure_limit {
+            let failed = limits.failed.load(Ordering::SeqCst);
+            if failed > limit {
                 log::warn!(
-                    "Saw {} unexpected HTTP responses, over threshold of {}. Giving up for now.",
-                    unexpected,
+                    "Failed to check {} merge proposals, over threshold of {}. Giving up for now.",
+                    failed,
                     limit,
                 );
                 // Bailed mid-pass: bucket counts are incomplete, so this
                 // is not a full scan and must not open the publish gate.
-                return false;
+                limits.give_up.store(true, Ordering::SeqCst);
+                scan.gave_up = true;
+                break;
             }
         }
+    }
+    scan
+}
 
-        if modified {
-            modified_mps += 1;
-            if modify_limit.map(|ml| modified_mps > ml).unwrap_or(false) {
-                log::warn!(
-                    "Already modified {} merge proposals, waiting with the rest.",
-                    modified_mps,
-                );
-                check_only = true;
+#[allow(clippy::too_many_arguments)]
+async fn check_existing(
+    conn: sqlx::PgPool,
+    redis: Option<RedisConnectionManager>,
+    config: &janitor::config::Config,
+    publish_worker: &crate::PublishWorker,
+    bucket_rate_limiter: &Mutex<Box<dyn crate::rate_limiter::RateLimiter>>,
+    forge_rate_limiter: Arc<RwLock<HashMap<String, chrono::DateTime<Utc>>>>,
+    vcs_managers: &HashMap<VcsType, Box<dyn VcsManager>>,
+    modify_limit: Option<i32>,
+    unexpected_limit: Option<i32>,
+    http_client: &reqwest_middleware::ClientWithMiddleware,
+) -> bool {
+    let forges: Vec<Forge> = breezyshim::forge::iter_forge_instances().collect();
+    check_existing_forges(
+        forges,
+        conn,
+        redis,
+        config,
+        publish_worker,
+        bucket_rate_limiter,
+        forge_rate_limiter,
+        vcs_managers,
+        modify_limit,
+        unexpected_limit,
+        http_client,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn check_existing_forges(
+    forges: Vec<Forge>,
+    conn: sqlx::PgPool,
+    redis: Option<RedisConnectionManager>,
+    config: &janitor::config::Config,
+    publish_worker: &crate::PublishWorker,
+    bucket_rate_limiter: &Mutex<Box<dyn crate::rate_limiter::RateLimiter>>,
+    forge_rate_limiter: Arc<RwLock<HashMap<String, chrono::DateTime<Utc>>>>,
+    vcs_managers: &HashMap<VcsType, Box<dyn VcsManager>>,
+    modify_limit: Option<i32>,
+    unexpected_limit: Option<i32>,
+    http_client: &reqwest_middleware::ClientWithMiddleware,
+) -> bool {
+    let handle = tokio::runtime::Handle::current();
+    let limits = ScanLimits::default();
+    let modification_budget = modify_limit.map(ModificationBudget::new);
+
+    // One thread per forge. Scanning blocks on forge calls, so take this
+    // task off the async runtime while the threads run.
+    let scans: Vec<ForgeScan> = tokio::task::block_in_place(|| {
+        std::thread::scope(|scope| {
+            let mut threads = Vec::with_capacity(forges.len());
+            for forge in forges {
+                if limits.give_up.load(Ordering::SeqCst) {
+                    break;
+                }
+                let base_url = forge.base_url();
+                let name = format!("{} ({})", forge.forge_name(), base_url);
+                // Truncate the hostname to Linux's 15-byte thread name limit.
+                let host = base_url.host_str().unwrap_or("forge-scan");
+                let thread_name = &host[..host.floor_char_boundary(15)];
+                let (handle, conn, redis, limits) = (&handle, &conn, redis.clone(), &limits);
+                let modification_budget = modification_budget.as_ref();
+                let forge_rate_limiter = &*forge_rate_limiter;
+                let spawned = std::thread::Builder::new()
+                    .name(thread_name.to_owned())
+                    .spawn_scoped(scope, move || {
+                        // Signal peers immediately, even if the coordinator is
+                        // still waiting to join an earlier worker.
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            scan_forge(
+                                handle,
+                                forge,
+                                conn,
+                                redis,
+                                config,
+                                publish_worker,
+                                bucket_rate_limiter,
+                                forge_rate_limiter,
+                                vcs_managers,
+                                modification_budget,
+                                unexpected_limit,
+                                limits,
+                                http_client,
+                            )
+                        }));
+                        result.unwrap_or_else(|panic| {
+                            limits.give_up.store(true, Ordering::SeqCst);
+                            std::panic::resume_unwind(panic);
+                        })
+                    });
+                match spawned {
+                    Ok(thread) => threads.push((name, thread)),
+                    Err(e) => {
+                        log::error!(
+                            "Failed to spawn scan thread for forge {}, abandoning this scan: {}",
+                            name,
+                            e
+                        );
+                        limits.give_up.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                }
+            }
+            threads
+                .into_iter()
+                .map(|(name, thread)| {
+                    thread.join().unwrap_or_else(|panic| {
+                        log::error!("Scan thread for forge {} panicked", name);
+                        limits.give_up.store(true, Ordering::SeqCst);
+                        std::panic::resume_unwind(panic);
+                    })
+                })
+                .collect()
+        })
+    });
+
+    let mut mps_per_bucket = maplit::hashmap! {
+        MergeProposalStatus::Open => maplit::hashmap! {},
+        MergeProposalStatus::Closed => maplit::hashmap! {},
+        MergeProposalStatus::Merged => maplit::hashmap! {},
+        MergeProposalStatus::Applied => maplit::hashmap! {},
+        MergeProposalStatus::Abandoned => maplit::hashmap! {},
+        MergeProposalStatus::Rejected => maplit::hashmap! {},
+    };
+    let mut status_count: HashMap<MergeProposalStatus, i32> = HashMap::new();
+    let mut no_run_for_mp = 0;
+    let mut no_run_first: Option<url::Url> = None;
+    let mut was_forge_ratelimited = false;
+    let mut gave_up = limits.give_up.load(Ordering::SeqCst);
+    for scan in scans {
+        for (status, buckets) in scan.mps_per_bucket {
+            let merged = mps_per_bucket.entry(status).or_default();
+            for (bucket, count) in buckets {
+                *merged.entry(bucket).or_insert(0) += count;
             }
         }
+        for (status, count) in scan.status_count {
+            *status_count.entry(status).or_insert(0) += count;
+        }
+        no_run_for_mp += scan.no_run_for_mp;
+        if no_run_first.is_none() {
+            no_run_first = scan.no_run_first;
+        }
+        was_forge_ratelimited |= scan.was_forge_ratelimited;
+        gave_up |= scan.gave_up;
+    }
+    if gave_up {
+        return false;
     }
 
     let scanned_total: i32 = status_count.values().sum();
     log::info!(
-        "Successfully scanned {} existing merge proposals ({} iter errors)",
+        "Successfully scanned {} existing merge proposals ({} could not be checked)",
         scanned_total,
-        iter_errors,
+        limits.failed.load(Ordering::SeqCst),
     );
     if no_run_for_mp > 0 {
         log::warn!(

@@ -2016,7 +2016,7 @@ async fn refresh_status(
             status,
             &state.vcs_managers,
             &state.bucket_rate_limiter,
-            false,
+            None,
             None,
             None,
             &state.http_client,
