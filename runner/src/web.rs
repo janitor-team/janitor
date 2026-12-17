@@ -3310,6 +3310,25 @@ async fn finish_run_multipart_internal(
     {
         Ok(crate::database::FinishOutcome::Stored) => {}
         Ok(crate::database::FinishOutcome::AlreadyStored) => {
+            // Stored by a finish that stopped before publish_finish_events.
+            // Only the request that removes the active run sends its events,
+            // from the stored run. If that can't be read, the watchdog frees
+            // the claim.
+            if state.active_runs.remove(&run_id).await {
+                match state.database.get_run(&run_id).await {
+                    Ok(Some(stored)) => {
+                        publish_finish_events(&state, &run_id, &stored, active_run.queue_id).await
+                    }
+                    Ok(None) => {
+                        log::warn!("Stored run {} not found, not sending its result", run_id)
+                    }
+                    Err(e) => log::warn!(
+                        "Failed to read stored run {}, not sending its result: {}",
+                        run_id,
+                        e
+                    ),
+                }
+            }
             log::info!(
                 "Run {} already stored; replying 409 so the worker stops retrying",
                 run_id

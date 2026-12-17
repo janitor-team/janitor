@@ -134,6 +134,12 @@ pub struct WatchdogConfig {
     pub maintenance_interval: u64,
     /// Maximum age for stale runs before cleanup (in hours).
     pub max_run_age_hours: i64,
+    /// How long a queue claim may exist without an active run before
+    /// maintenance frees it (in seconds). An assign stores the active
+    /// run at most about 90 seconds after claiming the item (60 for
+    /// opening the branch and the forge lookup, 30 for the VCS manager
+    /// fallback), so this must stay well above that.
+    pub queue_claim_grace: u64,
 }
 
 impl Default for WatchdogConfig {
@@ -146,6 +152,7 @@ impl Default for WatchdogConfig {
             worker_idle_timeout: 900,  // 15 minutes
             maintenance_interval: 300, // 5 minutes
             max_run_age_hours: 6,      // 6 hours
+            queue_claim_grace: 600,    // 10 minutes
         }
     }
 }
@@ -619,6 +626,23 @@ impl Watchdog {
                     run.start_time
                 );
             }
+        }
+
+        // Free queue claims that no run is using, so their queue items
+        // can be assigned again. Skipped if the active runs can't be
+        // read, as every claim would then look unused.
+        match self.active_runs.log_ids().await {
+            Ok(active) => {
+                let grace = Duration::seconds(self.config.queue_claim_grace as i64);
+                if let Err(e) = self
+                    .database
+                    .release_stale_queue_claims(&active, grace)
+                    .await
+                {
+                    log::error!("Failed to free stale queue claims: {}", e);
+                }
+            }
+            Err(e) => log::error!("Failed to read active runs: {}", e),
         }
 
         // General database maintenance. The old `mark_runs_for_retry`

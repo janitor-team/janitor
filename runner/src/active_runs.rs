@@ -20,7 +20,7 @@
 use crate::ActiveRun;
 use janitor_types::RunId;
 use redis::AsyncCommands;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The default Redis hash key under which active runs are stored.
 const DEFAULT_KEY: &str = "runner:active-runs";
@@ -133,6 +133,14 @@ impl ActiveRunStore {
             .collect();
         runs.sort_by_key(|r| r.start_time);
         runs
+    }
+
+    /// The ids of all active runs, read without parsing the rows. Unlike
+    /// [`Self::list`], a Redis error is returned, not read as "no
+    /// active runs".
+    pub async fn log_ids(&self) -> redis::RedisResult<HashSet<String>> {
+        let mut conn = self.redis.get_multiplexed_async_connection().await?;
+        conn.hkeys(&self.key).await
     }
 
     /// Drop an active run from the store. Returns `true` if a row was
