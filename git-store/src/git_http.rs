@@ -519,6 +519,7 @@ fn strip_branch_segment(segment: &str) -> &str {
     segment
 }
 
+const GIT_BACKEND_CHUNK_SIZE: usize = 65536;
 const GIT_BACKEND_TERM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 const GIT_BACKEND_REAP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -545,28 +546,46 @@ async fn wait_backend(process: &mut tokio::process::Child, limit: std::time::Dur
     tokio::time::timeout(limit, process.wait()).await.is_ok()
 }
 
-/// Scope guard: on drop, if it was given the http-backend's output,
-/// read the rest of it and wait for the backend to exit. Otherwise
+/// Scope guard: on drop, if `finish` is set, read the rest of the
+/// http-backend's output and wait for the backend to exit. Otherwise
 /// SIGTERM its process group, wait up to `GIT_BACKEND_TERM_TIMEOUT`,
 /// then SIGKILL and wait up to `GIT_BACKEND_REAP_TIMEOUT`. SIGTERM
 /// first lets git remove its own ref lockfiles.
 struct BackendReaper {
     process: Option<tokio::process::Child>,
     stdout: Option<tokio::io::BufReader<tokio::process::ChildStdout>>,
+    finish: bool,
 }
 
 impl BackendReaper {
-    fn new(process: tokio::process::Child, stdout: Option<tokio::process::ChildStdout>) -> Self {
+    fn new(
+        process: tokio::process::Child,
+        stdout: tokio::process::ChildStdout,
+        finish: bool,
+    ) -> Self {
         Self {
             process: Some(process),
-            stdout: stdout.map(tokio::io::BufReader::new),
+            stdout: Some(tokio::io::BufReader::new(stdout)),
+            finish,
         }
     }
 
     fn stdout(&mut self) -> &mut tokio::io::BufReader<tokio::process::ChildStdout> {
-        self.stdout
-            .as_mut()
-            .expect("only called on a reaper given stdout")
+        self.stdout.as_mut().expect("only taken on drop")
+    }
+
+    /// The rest of the backend's output, in chunks. The backend is
+    /// reaped once the stream ends or is dropped.
+    fn into_stream(self) -> impl futures_util::Stream<Item = std::io::Result<bytes::Bytes>> {
+        futures_util::stream::try_unfold(self, |mut reaper| async move {
+            let mut buf = bytes::BytesMut::with_capacity(GIT_BACKEND_CHUNK_SIZE);
+            let n = reaper
+                .stdout()
+                .read_buf(&mut buf)
+                .await
+                .inspect_err(|e| warn!("read git body: {}", e))?;
+            Ok((n > 0).then(|| (buf.freeze(), reaper)))
+        })
     }
 }
 
@@ -578,7 +597,11 @@ impl Drop for BackendReaper {
         if matches!(process.try_wait(), Ok(Some(_))) {
             return;
         }
-        let stdout = self.stdout.take();
+        let stdout = if self.finish {
+            self.stdout.take()
+        } else {
+            None
+        };
         tokio::spawn(async move { reap_backend(&mut process, stdout).await });
     }
 }
@@ -820,18 +843,9 @@ pub async fn git_backend(
         .take()
         .ok_or_else(|| GitStoreError::Other(anyhow::anyhow!("no stdout on git process")))?;
 
-    let (mut reaper, mut own_stdout) = if subpath == "git-receive-pack" {
-        (BackendReaper::new(process, Some(stdout)), None)
-    } else {
-        (
-            BackendReaper::new(process, None),
-            Some(tokio::io::BufReader::new(stdout)),
-        )
-    };
-    let reader = match own_stdout.as_mut() {
-        Some(reader) => reader,
-        None => reaper.stdout(),
-    };
+    // A push is left to finish even if the client goes away.
+    let mut reaper = BackendReaper::new(process, stdout, subpath == "git-receive-pack");
+    let reader = reaper.stdout();
 
     let mut response_headers = HeaderMap::new();
     let mut status_code = StatusCode::OK;
@@ -879,31 +893,26 @@ pub async fn git_backend(
         }
     }
 
-    // Buffer the body: streaming via `Body::from_stream` triggered
-    // "Transport error: Connection closed early" on dulwich/breezy
-    // clients because they expected either Content-Length or clean
-    // chunked framing.
-    let body_data = if let Some(length) = content_length {
-        let mut buf = vec![0u8; length];
-        reader
-            .read_exact(&mut buf)
-            .await
-            .map_err(|e| GitStoreError::Other(anyhow::anyhow!("read git body: {}", e)))?;
-        buf
-    } else {
-        let mut buf = Vec::new();
-        tokio::io::AsyncReadExt::read_to_end(reader, &mut buf)
-            .await
-            .map_err(|e| GitStoreError::Other(anyhow::anyhow!("read git body: {}", e)))?;
-        buf
-    };
-
     let mut response = Response::builder().status(status_code);
     for (name, value) in response_headers.iter() {
         response = response.header(name, value);
     }
 
-    Ok(response.body(Body::from(body_data))?)
+    let body = if let Some(length) = content_length {
+        let mut buf = vec![0u8; length];
+        reader
+            .read_exact(&mut buf)
+            .await
+            .map_err(|e| GitStoreError::Other(anyhow::anyhow!("read git body: {}", e)))?;
+        Body::from(buf)
+    } else {
+        // The stream owns the reaper, so the backend outlives this
+        // handler and is only reaped once the body has been sent or
+        // the client has gone away.
+        Body::from_stream(reaper.into_stream())
+    };
+
+    Ok(response.body(body)?)
 }
 
 #[cfg(test)]
