@@ -16,6 +16,7 @@ use axum::http::Request;
 use axum::response::Response;
 use axum::Router;
 use base64::Engine;
+use futures_util::StreamExt as _;
 use janitor_git_store::{
     config::Config,
     database::DatabaseManager,
@@ -1491,6 +1492,54 @@ db_test! {
         assert_eq!(topics, 50, "every branch should have been fetched");
 
         handle.abort();
+    }
+}
+
+db_test! {
+    async fn test_admin_upload_pack_streams_pack(test_db: TestDatabase) {
+        seed_codebase(test_db.pool(), "bigpack").await;
+
+        let tmp = TempDir::new().unwrap();
+        let repo = git2::Repository::init_bare(tmp.path().join("bigpack")).unwrap();
+        let sig = git2::Signature::now("Test", "test@example.com").unwrap();
+        // Incompressible, so the pack is far larger than a pipe buffer.
+        let mut seed: u64 = 88172645463325252;
+        let data: Vec<u8> = (0..2 << 20)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed as u8
+            })
+            .collect();
+        let blob_oid = repo.blob(&data).unwrap();
+        let mut tb = repo.treebuilder(None).unwrap();
+        tb.insert("big.bin", blob_oid, 0o100644).unwrap();
+        let tree = repo.find_tree(tb.write().unwrap()).unwrap();
+        let commit = repo
+            .commit(Some("refs/heads/main"), &sig, &sig, "big", &tree, &[])
+            .unwrap();
+
+        let state = build_state(&tmp, &test_db, AppRole::Admin).await;
+        let app = web::create_admin_app(state, 0);
+
+        let want = format!("want {}\n", commit);
+        let request = format!("{:04x}{}00000009done\n", want.len() + 4, want);
+        let req = Request::post("/bigpack/git-upload-pack")
+            .header("Content-Type", "application/x-git-upload-pack-request")
+            .body(Body::from(request))
+            .unwrap();
+        let resp = call(&app, req).await;
+        assert_eq!(resp.status(), 200);
+        // The body must arrive in pieces, not as one buffer holding the whole pack.
+        let mut chunks = resp.into_body().into_data_stream();
+        let mut body = chunks.next().await.unwrap().unwrap().to_vec();
+        assert!(body.len() <= 65536, "first chunk is {} bytes", body.len());
+        while let Some(chunk) = chunks.next().await {
+            body.extend_from_slice(&chunk.unwrap());
+        }
+        assert_eq!(&body[..12], b"0008NAK\nPACK");
+        assert!(body.len() > data.len(), "pack was cut short: {}", body.len());
     }
 }
 
