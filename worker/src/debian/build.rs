@@ -31,7 +31,7 @@ fn build_failure(e: IterateBuildError) -> WorkerFailure {
             WorkerFailure::new(e.kind().to_string(), e.to_string(), phase_stage(phase))
                 .with_details(e.json())
         }
-        IterateBuildError::MissingPhase => {
+        IterateBuildError::MissingPhase(_) => {
             WorkerFailure::new("missing-phase", "Missing phase", Vec::<String>::new())
         }
         IterateBuildError::FixerLimitReached(n) => WorkerFailure::new(
@@ -272,6 +272,7 @@ mod tests {
                     retcode: 2,
                     command: vec!["sbuild".to_string()],
                     description: "Build failed with exit code 2".to_string(),
+                    secondary: None,
                 }),
                 WorkerFailure::new("unidentified", "Build failed with exit code 2", stage)
             );
@@ -292,7 +293,7 @@ mod tests {
                     Phase::AutoPkgTest("smoke".to_string()),
                     missing()
                 )),
-                failure(IterateBuildError::MissingPhase),
+                failure(IterateBuildError::MissingPhase(missing())),
                 failure(IterateBuildError::FixerLimitReached(10)),
                 failure(IterateBuildError::Unidentified {
                     retcode: 2,

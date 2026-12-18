@@ -1264,7 +1264,7 @@ mod tests {
         let f = session_failure(
             Error::SetupFailure(
                 "E: sid: Chroot not found".to_string(),
-                "E: sid: Chroot not found\n".to_string(),
+                Some("E: sid: Chroot not found\n".to_string()),
             ),
             &["build"],
         );
