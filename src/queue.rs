@@ -1,5 +1,5 @@
 use chrono::TimeDelta;
-use janitor_types::{Campaign, ChangeSetId, CodebaseName};
+use janitor_types::{Campaign, ChangeSetId, CodebaseName, VcsType};
 use sqlx::postgres::types::PgInterval;
 use sqlx::{Error, FromRow, PgPool};
 use std::collections::HashSet;
@@ -59,7 +59,7 @@ pub struct ETA {
 pub struct VcsInfo {
     pub branch_url: Option<String>,
     pub subpath: Option<String>,
-    pub vcs_type: Option<String>,
+    pub vcs_type: Option<VcsType>,
 }
 
 impl<'a> Queue<'a> {
