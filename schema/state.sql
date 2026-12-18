@@ -489,7 +489,7 @@ CREATE OR REPLACE VIEW perpetual_candidates AS
 
 CREATE OR REPLACE VIEW first_run_time AS
  SELECT DISTINCT ON (run.codebase, run.campaign) run.codebase, run.campaign, run.start_time
- FROM run ORDER BY run.codebase, run.campaign;
+ FROM run ORDER BY run.codebase, run.campaign, run.start_time;
 
 CREATE OR REPLACE FUNCTION publish_trigger_refresh_change_set_state()
   RETURNS TRIGGER
