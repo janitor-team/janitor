@@ -396,6 +396,14 @@ mod tests {
 
     #[tokio::test]
     async fn run_diffoscope_produces_expected_tree() {
+        // The expected output below includes the "Similarity:" and
+        // "Differences:" comments that diffoscope's JSON comparator
+        // only emits when its optional `jsondiff` module is installed.
+        Python::attach(|py| {
+            py.import("jsondiff")
+                .expect("jsondiff is required for this test");
+        });
+
         let td = tempfile::tempdir().unwrap();
         let old = td.path().join("old.json");
         let new = td.path().join("new.json");
