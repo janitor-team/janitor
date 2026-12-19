@@ -83,8 +83,7 @@ impl Browser {
         let lh_state = Arc::new(loggerhead::app::AppState::new(
             repo_path.to_string_lossy().into_owned(),
             None,
-            // TODO: Allow downloading tarballs, as klaus did.
-            false,
+            true,
             static_dir,
             false,
             None,

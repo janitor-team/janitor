@@ -1689,6 +1689,14 @@ db_test! {
             assert_eq!(resp.status(), 200, "/git/browse/{}", page);
         }
 
+        let resp = call(&app, browser_get("/git/browse/tarball/1")).await;
+        assert_eq!(resp.status(), 200);
+        assert_eq!(
+            resp.headers()["Content-Disposition"],
+            "attachment; filename*=utf-8''main%2Dr1%2Etgz"
+        );
+        assert_eq!(body_bytes(resp).await[..2], [0x1f, 0x8b]);
+
         for (name, content) in files {
             for view in ["view", "annotate"] {
                 let path = format!("/git/browse/{}/1/{}", view, name);
