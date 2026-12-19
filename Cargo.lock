@@ -3256,6 +3256,7 @@ dependencies = [
  "janitor-service",
  "janitor-types",
  "loggerhead",
+ "lru",
  "metrics",
  "serde",
  "serde_json",
