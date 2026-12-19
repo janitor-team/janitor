@@ -35,31 +35,92 @@ pub fn push_branch(
         },
     );
     let transport = breezyshim::transport::get_transport(&url, possible_transports.as_mut())?;
-    let target = match breezyshim::controldir::open_from_transport(&transport, None) {
-        Ok(cd) => cd,
-        Err(BrzError::NotBranchError(..)) => {
-            match breezyshim::controldir::create_on_transport(&transport, &vcs_type) {
-                Err(BrzError::NoSuchFile(..)) => {
-                    transport.create_prefix()?;
-                    breezyshim::controldir::create_on_transport(&transport, &vcs_type)?
+    let tag_selector = tag_selector.map(std::rc::Rc::from);
+    retry_vcs(|| {
+        let target = match breezyshim::controldir::open_from_transport(&transport, None) {
+            Ok(cd) => cd,
+            Err(BrzError::NotBranchError(..)) => {
+                match breezyshim::controldir::create_on_transport(&transport, &vcs_type) {
+                    Err(BrzError::NoSuchFile(..)) => {
+                        transport.create_prefix()?;
+                        breezyshim::controldir::create_on_transport(&transport, &vcs_type)?
+                    }
+                    r => r?,
                 }
-                r => r?,
             }
-        }
-        Err(e) => {
-            return Err(e);
-        }
-    };
+            Err(e) => {
+                return Err(e);
+            }
+        };
 
-    target.push_branch(
-        source_branch,
-        branch_name.as_deref(),
-        stop_revision.as_ref(),
-        Some(overwrite),
-        tag_selector,
-    )?;
+        let tag_selector = tag_selector
+            .clone()
+            .map(|f: std::rc::Rc<dyn Fn(String) -> bool>| {
+                Box::new(move |tag| f(tag)) as Box<dyn Fn(String) -> bool>
+            });
+        target.push_branch(
+            source_branch,
+            branch_name.as_deref(),
+            stop_revision.as_ref(),
+            Some(overwrite),
+            tag_selector,
+        )?;
 
-    Ok(())
+        Ok(())
+    })
+}
+
+/// Errors after which a push or import is tried again.
+fn retryable(e: &BrzError) -> bool {
+    matches!(
+        e,
+        BrzError::InvalidHttpResponse(..)
+            | BrzError::IncompleteRead(..)
+            | BrzError::ConnectionError(..)
+            | BrzError::UnexpectedHttpStatus {
+                code: 408 | 429 | 500..=599,
+                ..
+            }
+    )
+}
+
+/// Name of the metric that counts push and import retries.
+pub const METRIC_PUSH_BRANCH_RETRIES: &str = "push_branch_retries";
+
+/// Describe the push and import counters and start them at zero.
+pub fn register_metrics() {
+    metrics::describe_counter!(METRIC_PUSH_BRANCH_RETRIES, "Number of branch push retries.");
+    metrics::counter!(METRIC_PUSH_BRANCH_RETRIES).increment(0);
+}
+
+/// Run a push or import again while it fails with a `retryable` error.
+fn retry_vcs<T>(op: impl FnMut() -> Result<T, BrzError>) -> Result<T, BrzError> {
+    retry_vcs_with(op, backoff::ExponentialBackoff::default())
+}
+
+fn retry_vcs_with<T>(
+    mut op: impl FnMut() -> Result<T, BrzError>,
+    waits: impl backoff::backoff::Backoff,
+) -> Result<T, BrzError> {
+    backoff::retry_notify(
+        waits,
+        || {
+            op().map_err(|e| {
+                if retryable(&e) {
+                    backoff::Error::transient(e)
+                } else {
+                    backoff::Error::permanent(e)
+                }
+            })
+        },
+        |e: BrzError, wait: std::time::Duration| {
+            metrics::counter!(METRIC_PUSH_BRANCH_RETRIES).increment(1);
+            log::warn!("Push failed: {}; trying again in {:?}", e, wait);
+        },
+    )
+    .map_err(|e| match e {
+        backoff::Error::Permanent(e) | backoff::Error::Transient { err: e, .. } => e,
+    })
 }
 
 /// Import branches into a new location.
@@ -325,16 +386,18 @@ pub fn import_branches(
             return Err(BrzError::UnsupportedVcs(other.to_string()));
         }
     };
-    import(
-        repo_url,
-        local_branch,
-        campaign,
-        log_id,
-        branches,
-        tags,
-        update_current,
-        possible_transports,
-    )
+    retry_vcs(|| {
+        import(
+            repo_url,
+            local_branch,
+            campaign,
+            log_id,
+            branches,
+            tags.clone(),
+            update_current,
+            possible_transports,
+        )
+    })
 }
 
 #[cfg(test)]
@@ -513,5 +576,102 @@ mod tests {
             }
         );
         std::mem::drop(env);
+    }
+
+    /// Gives `tries` retries without waiting, then gives up.
+    struct Tries(usize);
+
+    impl backoff::backoff::Backoff for Tries {
+        fn next_backoff(&mut self) -> Option<std::time::Duration> {
+            self.0 = self.0.checked_sub(1)?;
+            Some(std::time::Duration::ZERO)
+        }
+    }
+
+    fn retry(errors: Vec<BrzError>, tries: usize) -> (Result<(), BrzError>, u64) {
+        let mut errors = errors.into_iter();
+        let mut ret = None;
+        let snapshot = janitor_service::testing::capture(|| {
+            ret = Some(retry_vcs_with(
+                || errors.next().map_or(Ok(()), Err),
+                Tries(tries),
+            ));
+        });
+        let retries = match snapshot.get(METRIC_PUSH_BRANCH_RETRIES) {
+            None => 0,
+            Some(janitor_service::testing::Value::Counter(n)) => *n,
+            Some(v) => panic!("expected a counter, got {:?}", v),
+        };
+        (ret.unwrap(), retries)
+    }
+
+    fn connection_error() -> BrzError {
+        BrzError::ConnectionError("while sending POST /codebase/git-receive-pack:".to_string())
+    }
+
+    fn http_status(code: u16) -> BrzError {
+        BrzError::UnexpectedHttpStatus {
+            url: Url::parse("http://example.com/codebase").unwrap(),
+            code,
+            extra: None,
+            headers: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn test_retry_vcs() {
+        let (ret, retries) = retry((0..3).map(|_| connection_error()).collect(), 5);
+        assert!(ret.is_ok());
+        assert_eq!(retries, 3);
+
+        let (ret, retries) = retry((0..20).map(|_| connection_error()).collect(), 5);
+        assert!(matches!(ret, Err(BrzError::ConnectionError(_))));
+        assert_eq!(retries, 5);
+
+        let (ret, retries) = retry(vec![http_status(503), http_status(403)], 5);
+        assert!(matches!(
+            ret,
+            Err(BrzError::UnexpectedHttpStatus { code: 403, .. })
+        ));
+        assert_eq!(retries, 1);
+    }
+
+    #[test]
+    fn test_register_metrics_starts_the_counter_at_zero() {
+        let snapshot = janitor_service::testing::capture(register_metrics);
+        assert_eq!(
+            snapshot,
+            janitor_service::testing::Snapshot::from([(
+                METRIC_PUSH_BRANCH_RETRIES.to_string(),
+                janitor_service::testing::Value::Counter(0)
+            )])
+        );
+    }
+
+    #[test]
+    fn test_retryable_errors() {
+        let errors = [
+            connection_error(),
+            BrzError::IncompleteRead(vec![], Some(10)),
+            BrzError::InvalidHttpResponse(
+                "http://example.com/codebase".to_string(),
+                "Bad status line received".to_string(),
+                None,
+                HashMap::new(),
+            ),
+            http_status(408),
+            http_status(429),
+            http_status(500),
+            http_status(504),
+            http_status(403),
+            http_status(404),
+            BrzError::TransportError("No space left on device".to_string()),
+            BrzError::DivergedBranches,
+        ];
+        let kinds: Vec<bool> = errors.iter().map(retryable).collect();
+        assert_eq!(
+            kinds,
+            vec![true, true, true, true, true, true, true, false, false, false, false]
+        );
     }
 }
