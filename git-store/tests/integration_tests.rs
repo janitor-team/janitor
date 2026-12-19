@@ -18,6 +18,7 @@ use axum::Router;
 use base64::Engine;
 use futures_util::StreamExt as _;
 use janitor_git_store::{
+    browse::Browser,
     config::Config,
     database::DatabaseManager,
     repository::RepositoryManager,
@@ -210,6 +211,7 @@ async fn build_state(tmp: &TempDir, test_db: &TestDatabase, role: AppRole) -> Ap
         db_manager,
         health_checker,
         role,
+        browser: Arc::new(Browser::new(janitor_service::loggerhead::static_dir())),
     }
 }
 
@@ -253,7 +255,7 @@ async fn body_json<T: serde::de::DeserializeOwned>(resp: Response) -> T {
     serde_json::from_slice(&body_bytes(resp).await).unwrap()
 }
 
-/// Browser-style request, so `is_git_client_request` routes to klaus
+/// Browser-style request, so `is_git_client_request` routes to loggerhead
 /// rather than the smart-HTTP backend.
 fn browser_get(uri: &str) -> Request<Body> {
     Request::get(uri)
@@ -588,59 +590,6 @@ db_test! {
                 ("info/refs?x&service=git-upload-pack".to_string(), 200, smart.clone()),
                 ("info/refs?service=git-upload-pack".to_string(), 200, smart),
             ]
-        );
-    }
-}
-
-/// True when the Python interpreter this build was linked against
-/// has `klaus` importable. Skipping keeps CI green on hosts without
-/// the Python side installed, unless `TEST_REQUIRE_KLAUS` is set, in
-/// which case a missing klaus panics so CI signals loud.
-fn klaus_available() -> bool {
-    use pyo3::prelude::*;
-    let available = Python::attach(|py| py.import("klaus").is_ok());
-    if !available && std::env::var_os("TEST_REQUIRE_KLAUS").is_some() {
-        panic!("klaus is not importable and TEST_REQUIRE_KLAUS is set");
-    }
-    available
-}
-
-db_test! {
-    async fn test_public_klaus_renders_repo_index(test_db: TestDatabase) {
-        if !klaus_available() {
-            eprintln!("skipping: klaus not importable");
-            return;
-        }
-        seed_codebase(test_db.pool(), "klauzy").await;
-
-        // Give klaus a real repo with one commit so the index page
-        // has something to render.
-        let tmp = TempDir::new().unwrap();
-        let bare = tmp.path().join("klauzy");
-        let repo = git2::Repository::init_bare(&bare).unwrap();
-        let sig = git2::Signature::now("Test", "test@example.com").unwrap();
-        let tree_id = {
-            let tb = repo.treebuilder(None).unwrap();
-            tb.write().unwrap()
-        };
-        let tree = repo.find_tree(tree_id).unwrap();
-        repo.commit(Some("refs/heads/main"), &sig, &sig, "init", &tree, &[])
-            .unwrap();
-
-        let state = build_state(&tmp, &test_db, AppRole::Public).await;
-        let app = web::create_public_app(state, 0);
-
-        // Browser-style Accept + non-git User-Agent, so
-        // is_git_client_request routes to klaus rather than the
-        // smart-HTTP backend.
-        let resp = call(&app, browser_get("/git/klauzy/")).await;
-        assert_eq!(resp.status(), 200, "klaus index should render 200");
-        let body = body_text(resp).await;
-        // Sanity: klaus's index template mentions the repo somewhere.
-        assert!(
-            body.contains("klauzy"),
-            "expected 'klauzy' in klaus body, got:\n{}",
-            body
         );
     }
 }
@@ -1644,40 +1593,23 @@ db_test! {
 }
 
 db_test! {
-    async fn test_public_klaus_auto_creates_repo_for_known_codebase(test_db: TestDatabase) {
-        // Mirror Python `_git_open_repo`: klaus browsing a codebase
-        // that's in the DB but has no local clone must trigger repo
-        // auto-creation, not 404.
-        if !klaus_available() {
-            eprintln!("skipping: klaus not importable");
-            return;
-        }
+    async fn test_public_browse_auto_creates_repo_for_known_codebase(test_db: TestDatabase) {
+        // Mirror Python `_git_open_repo`: browsing a codebase that's in
+        // the DB but has no local clone creates the repository.
         seed_codebase(test_db.pool(), "auto").await;
 
         let tmp = TempDir::new().unwrap();
-        // Deliberately do NOT pre-create the bare repo.
         let state = build_state(&tmp, &test_db, AppRole::Public).await;
         let app = web::create_public_app(state, 0);
 
-        let resp = call(&app, browser_get("/git/auto/")).await;
-        // klaus itself may render 404 for a ref-less repo since it
-        // can't resolve a default branch. The real assertion is that
-        // the on-disk clone got created, which is what Python does.
-        let _ = resp.status();
-        assert!(tmp.path().join("auto").exists());
+        let resp = call(&app, browser_get("/git/auto/changes")).await;
+        assert_eq!(resp.status(), 200);
         assert!(tmp.path().join("auto").join("HEAD").exists());
     }
 }
 
 db_test! {
-    async fn test_public_klaus_unknown_codebase_404(test_db: TestDatabase) {
-        // klaus on a codebase that isn't in the DB and has no local
-        // clone must 404.
-        if !klaus_available() {
-            eprintln!("skipping: klaus not importable");
-            return;
-        }
-
+    async fn test_public_browse_unknown_codebase_404(test_db: TestDatabase) {
         let tmp = TempDir::new().unwrap();
         let state = build_state(&tmp, &test_db, AppRole::Public).await;
         let app = web::create_public_app(state, 0);
@@ -1686,95 +1618,175 @@ db_test! {
         assert_eq!(resp.status(), 404);
         let body = body_text(resp).await;
         assert_eq!(body, "no such codebase: ghost");
+        assert!(!tmp.path().join("ghost").exists());
     }
 }
 
+/// Create a bare repository at `path` whose `main` branch has a single
+/// commit of `files` (path, content).
+fn init_repo(path: &std::path::Path, message: &str, files: &[(&str, &str)]) -> git2::Oid {
+    let mut opts = git2::RepositoryInitOptions::new();
+    opts.bare(true).initial_head("refs/heads/main");
+    let repo = git2::Repository::init_opts(path, &opts).unwrap();
+    let mut index = git2::Index::new().unwrap();
+    for (name, content) in files {
+        let entry = git2::IndexEntry {
+            ctime: git2::IndexTime::new(0, 0),
+            mtime: git2::IndexTime::new(0, 0),
+            dev: 0,
+            ino: 0,
+            mode: 0o100644,
+            uid: 0,
+            gid: 0,
+            file_size: 0,
+            id: repo.blob(content.as_bytes()).unwrap(),
+            flags: 0,
+            flags_extended: 0,
+            path: name.as_bytes().to_vec(),
+        };
+        index.add(&entry).unwrap();
+    }
+    let tree = repo.find_tree(index.write_tree_to(&repo).unwrap()).unwrap();
+    let sig = git2::Signature::now("Test", "test@example.com").unwrap();
+    repo.commit(Some("HEAD"), &sig, &sig, message, &tree, &[])
+        .unwrap()
+}
+
 db_test! {
-    async fn test_public_klaus_tree_and_commit_views(test_db: TestDatabase) {
-        // Exercise more than the index page: /tree/<rev>/ (browse
-        // files) and /commit/<sha>/ (commit view). Catches regressions
-        // where klaus's URL rules don't match what we register.
-        if !klaus_available() {
-            eprintln!("skipping: klaus not importable");
-            return;
-        }
+    async fn test_public_browse_pages(test_db: TestDatabase) {
         seed_codebase(test_db.pool(), "browse").await;
 
         let tmp = TempDir::new().unwrap();
-        let bare = tmp.path().join("browse");
-        let repo = git2::Repository::init_bare(&bare).unwrap();
-        let sig = git2::Signature::now("Test", "test@example.com").unwrap();
-        let tree_id = {
-            let mut debian = repo.treebuilder(None).unwrap();
-            let control = repo.blob(b"Source: browse\n").unwrap();
-            debian.insert("control", control, 0o100644).unwrap();
-            let mut tb = repo.treebuilder(None).unwrap();
-            let readme = repo.blob(b"hello\n").unwrap();
-            tb.insert("README", readme, 0o100644).unwrap();
-            tb.insert("debian", debian.write().unwrap(), 0o040000)
-                .unwrap();
-            tb.write().unwrap()
-        };
-        let tree = repo.find_tree(tree_id).unwrap();
-        let commit = repo
-            .commit(Some("refs/heads/main"), &sig, &sig, "init", &tree, &[])
-            .unwrap();
+        let files = [
+            ("README", "hello\n"),
+            ("debian/control", "Source: browse\n"),
+            ("debian/ünïcode.txt", "unicode\n"),
+            ("debian/€uro.txt", "euro\n"),
+        ];
+        let commit = init_repo(&tmp.path().join("browse"), "init", &files);
 
         let state = build_state(&tmp, &test_db, AppRole::Public).await;
         let app = web::create_public_app(state, 0);
-        for (page, files) in [
-            ("/git/browse/tree/main/".to_string(), vec!["main/README".to_string()]),
-            (
-                format!("/git/browse/commit/{}/", commit),
-                vec![
-                    format!("{}/README", commit),
-                    format!("{}/debian/control", commit),
-                ],
-            ),
+
+        // loggerhead redirects the branch root to its changes page.
+        for root in ["/git/browse", "/git/browse/"] {
+            let resp = call(&app, browser_get(root)).await;
+            assert_eq!(resp.status(), 308, "{}", root);
+            assert_eq!(resp.headers()["Location"], "/git/browse/changes", "{}", root);
+        }
+
+        for page in [
+            "changes".to_string(),
+            "changes/1".to_string(),
+            "files".to_string(),
+            "files/1/debian".to_string(),
+            "revision/1".to_string(),
+            format!("revision/git-v1:{}", commit),
+            "atom".to_string(),
+            "static/css/global.css".to_string(),
         ] {
-            let resp = call(&app, browser_get(&page)).await;
-            assert_eq!(resp.status(), 200, "expected 200 from {}", page);
-            let body = body_text(resp).await;
-            let doc = select::document::Document::from(body.as_str());
-            let blob_links: Vec<&str> = doc
-                .find(select::predicate::Name("a"))
-                .filter_map(|a| a.attr("href"))
-                .filter(|href| href.starts_with("/git/browse/blob/"))
-                .collect();
-            let expected: Vec<String> = files
-                .iter()
-                .map(|f| format!("/git/browse/blob/{}", f))
-                .collect();
-            assert_eq!(blob_links, expected, "blob links on {}", page);
-            for link in blob_links {
-                let resp = call(&app, browser_get(link)).await;
-                assert_eq!(resp.status(), 200, "expected 200 from {}", link);
+            let resp = call(&app, browser_get(&format!("/git/browse/{}", page))).await;
+            assert_eq!(resp.status(), 200, "/git/browse/{}", page);
+        }
+
+        for (name, content) in files {
+            for view in ["view", "annotate"] {
+                let path = format!("/git/browse/{}/1/{}", view, name);
+                let resp = call(&app, browser_get(&path)).await;
+                assert_eq!(resp.status(), 200, "{}", path);
             }
+            let path = format!("/git/browse/download/1/{}", name);
+            let resp = call(&app, browser_get(&path)).await;
+            assert_eq!(
+                (resp.status().as_u16(), body_text(resp).await),
+                (200, content.to_string()),
+                "{}",
+                path
+            );
         }
     }
 }
 
 db_test! {
-    async fn test_public_klaus_serves_each_codebase(test_db: TestDatabase) {
-        // All codebases share one klaus app; each page must show its own
-        // repository and link back to it.
-        if !klaus_available() {
-            eprintln!("skipping: klaus not importable");
-            return;
-        }
+    async fn test_public_browse_branches(test_db: TestDatabase) {
+        seed_codebase(test_db.pool(), "branches").await;
+
         let tmp = TempDir::new().unwrap();
-        let mut commits = Vec::new();
-        for name in ["alpha", "beta"] {
+        let path = tmp.path().join("branches");
+        let head = init_repo(&path, "head commit", &[("README", "hello\n")]);
+        let repo = git2::Repository::open_bare(&path).unwrap();
+        let head = repo.find_commit(head).unwrap();
+        let sig = git2::Signature::now("Test", "test@example.com").unwrap();
+        repo.commit(
+            Some("refs/heads/lintian-fixes/main"),
+            &sig,
+            &sig,
+            "campaign commit",
+            &head.tree().unwrap(),
+            &[&head],
+        )
+        .unwrap();
+
+        let state = build_state(&tmp, &test_db, AppRole::Public).await;
+        let app = web::create_public_app(state, 0);
+
+        for (page, campaign) in [
+            ("/git/branches/changes", false),
+            ("/git/branches/+branch/lintian-fixes%2Fmain/changes", true),
+        ] {
+            let resp = call(&app, browser_get(page)).await;
+            assert_eq!(resp.status(), 200, "{}", page);
+            let body = body_text(resp).await;
+            assert!(body.contains("head commit"), "{}: {}", page, body);
+            assert_eq!(body.contains("campaign commit"), campaign, "{}: {}", page, body);
+        }
+
+        let resp = call(&app, browser_get("/git/branches/+branch/nonexistent/changes")).await;
+        assert_eq!(resp.status(), 404);
+
+        let resp = call(&app, browser_get("/git/branches/+json/refs")).await;
+        assert_eq!(resp.status(), 200);
+        let refs: serde_json::Value = serde_json::from_str(&body_text(resp).await).unwrap();
+        assert_eq!(
+            refs,
+            serde_json::json!({
+                "branches": [
+                    {
+                        "current": false,
+                        "name": "lintian-fixes/main",
+                        "url": "/git/branches/+branch/lintian-fixes%2Fmain/changes",
+                    },
+                    {
+                        "current": true,
+                        "name": "main",
+                        "url": "/git/branches/+branch/main/changes",
+                    },
+                ],
+                "current": "main",
+                "tags": [],
+            })
+        );
+
+        // The run page of the site links here.
+        let resp = call(&app, browser_get("/git/branches/+branch/lintian-fixes%2Fmain/")).await;
+        assert_eq!(resp.status(), 308);
+        assert_eq!(
+            resp.headers()["Location"],
+            "/git/branches/+branch/lintian-fixes%2Fmain/changes"
+        );
+    }
+}
+
+db_test! {
+    async fn test_public_browse_serves_each_codebase(test_db: TestDatabase) {
+        // Each codebase has its own loggerhead router; its pages must show
+        // its own history and link back to it.
+        let tmp = TempDir::new().unwrap();
+        let names = ["alpha", "beta"];
+        for name in names {
             seed_codebase(test_db.pool(), name).await;
-            let repo = git2::Repository::init_bare(tmp.path().join(name)).unwrap();
-            let sig = git2::Signature::now("Test", "test@example.com").unwrap();
-            let tree_id = repo.treebuilder(None).unwrap().write().unwrap();
-            let tree = repo.find_tree(tree_id).unwrap();
             let message = format!("{} commit", name);
-            let commit = repo
-                .commit(Some("refs/heads/main"), &sig, &sig, &message, &tree, &[])
-                .unwrap();
-            commits.push((name, message, commit));
+            init_repo(&tmp.path().join(name), &message, &[("README", name)]);
         }
 
         for prefix in ["/git", "/janitor/git", ""] {
@@ -1790,97 +1802,24 @@ db_test! {
             let link = format!("{}/alpha/", prefix);
             assert!(hrefs(&body).contains(&link), "list lacks {}: {}", link, body);
 
-            for (name, message, commit) in commits.iter().chain(commits.iter()) {
-                let resp = call(&app, browser_get(&format!("{}/{}/tree/main/", prefix, name))).await;
+            for name in names.iter().chain(names.iter()) {
+                let resp = call(&app, browser_get(&format!("{}/{}/changes", prefix, name))).await;
                 assert_eq!(resp.status(), 200);
                 let body = body_text(resp).await;
-                assert!(body.contains(message.as_str()), "{} page: {}", name, body);
-                let link = format!("{}/{}/commit/{}/", prefix, name, commit);
-                assert!(body.contains(&link), "{} page lacks {}: {}", name, link, body);
-                let static_link = format!("\"{}/_static/", prefix);
-                assert!(body.contains(&static_link), "{} page lacks {}: {}", name, static_link, body);
-                for (other, other_message, _) in &commits {
-                    if other != name {
-                        assert!(!body.contains(other_message.as_str()), "{} page: {}", name, body);
-                    }
+                for other in names {
+                    assert_eq!(
+                        body.contains(&format!("{} commit", other)),
+                        other == *name,
+                        "{} on the page of {}: {}",
+                        other,
+                        name,
+                        body
+                    );
                 }
+                let link = format!("{}/{}/revision/1", prefix, name);
+                assert!(hrefs(&body).contains(&link), "{} page lacks {}: {}", name, link, body);
             }
         }
-    }
-}
-
-db_test! {
-    async fn test_public_klaus_file_pages(test_db: TestDatabase) {
-        if !klaus_available() {
-            eprintln!("skipping: klaus not importable");
-            return;
-        }
-        seed_codebase(test_db.pool(), "files").await;
-
-        let tmp = TempDir::new().unwrap();
-        let repo = git2::Repository::init_bare(tmp.path().join("files")).unwrap();
-        let sig = git2::Signature::now("Test", "test@example.com").unwrap();
-        let files = [
-            ("control", "Source: files\n"),
-            ("ünïcode.txt", "unicode\n"),
-            ("€uro.txt", "euro\n"),
-        ];
-        let tree_id = {
-            let mut debian = repo.treebuilder(None).unwrap();
-            for (name, content) in files {
-                let blob = repo.blob(content.as_bytes()).unwrap();
-                debian.insert(name, blob, 0o100644).unwrap();
-            }
-            let mut tb = repo.treebuilder(None).unwrap();
-            tb.insert("debian", debian.write().unwrap(), 0o040000)
-                .unwrap();
-            tb.write().unwrap()
-        };
-        let tree = repo.find_tree(tree_id).unwrap();
-        repo.commit(Some("refs/heads/main"), &sig, &sig, "init", &tree, &[])
-            .unwrap();
-
-        let state = build_state(&tmp, &test_db, AppRole::Public).await;
-        let app = web::create_public_app(state, 0);
-        for (name, content) in files {
-            for view in ["blob", "raw", "blame", "tree"] {
-                let path = format!("/git/files/{}/main/debian/{}", view, name);
-                let resp = call(&app, browser_get(&path)).await;
-                let status = resp.status().as_u16();
-                let raw = view == "raw";
-                let body = if raw { Some(body_text(resp).await) } else { None };
-                assert_eq!(
-                    (status, body),
-                    (200, raw.then(|| content.to_string())),
-                    "{}",
-                    path
-                );
-            }
-        }
-    }
-}
-
-db_test! {
-    async fn test_public_klaus_static_assets_served(test_db: TestDatabase) {
-        // klaus.rs mounts klaus's bundled static dir at /git/_static/.
-        // Fetch one of its shipped files to prove the ServeDir mount
-        // actually works. Skip if the file isn't there.
-        if !klaus_available() {
-            eprintln!("skipping: klaus not importable");
-            return;
-        }
-
-        let tmp = TempDir::new().unwrap();
-        let state = build_state(&tmp, &test_db, AppRole::Public).await;
-        let app = web::create_public_app(state, 0);
-
-        // Pygments CSS is one of the assets klaus ships.
-        let resp = get(&app, "/git/_static/pygments.css").await;
-        assert!(
-            resp.status().is_success(),
-            "expected pygments.css to be served, got {}",
-            resp.status()
-        );
     }
 }
 
@@ -2035,8 +1974,8 @@ db_test! {
         .await;
         assert_eq!(resp.status(), 400);
 
-        // klaus browsing is validated before touching the filesystem.
-        for path in ["/git/Ghost/", "/git/Ghost/tree/master/"] {
+        // Browsing is validated before touching the filesystem.
+        for path in ["/git/Ghost/", "/git/Ghost/changes"] {
             let resp = call(
                 &app,
                 Request::get(path)

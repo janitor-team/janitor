@@ -41,6 +41,10 @@ pub enum GitStoreError {
         revision: String,
     },
 
+    /// The HTML browser can't be served by this installation.
+    #[error("browsing unavailable: {0}")]
+    BrowserUnavailable(String),
+
     /// Codebase is known but the on-disk clone is missing.
     #[error("Local VCS repository for {0} temporarily inaccessible")]
     LocalRepositoryUnavailable(CodebaseName),
@@ -96,6 +100,7 @@ fn error_class(err: &GitStoreError) -> &'static str {
         GitStoreError::RepositoryNotFound(_) => "repository-not-found",
         GitStoreError::GitPathNotFound(_) => "git-path-not-found",
         GitStoreError::RevisionNotFound { .. } => "revision-not-found",
+        GitStoreError::BrowserUnavailable(_) => "browser-unavailable",
         GitStoreError::LocalRepositoryUnavailable(_) => "local-repository-unavailable",
         GitStoreError::InvalidSha(_) => "invalid-sha",
         GitStoreError::Timeout => "timeout",
@@ -127,6 +132,9 @@ impl axum::response::IntoResponse for GitStoreError {
             GitStoreError::RepositoryNotFound(_) => (StatusCode::NOT_FOUND, self.to_string()),
             GitStoreError::GitPathNotFound(_) => (StatusCode::NOT_FOUND, self.to_string()),
             GitStoreError::RevisionNotFound { .. } => (StatusCode::NOT_FOUND, self.to_string()),
+            GitStoreError::BrowserUnavailable(_) => {
+                (StatusCode::SERVICE_UNAVAILABLE, self.to_string())
+            }
             // Matches Python `git_diff_request` / `git_revision_info_request`:
             // raises HTTPServiceUnavailable when the on-disk clone is
             // missing so callers with retry-on-503 keep polling.
