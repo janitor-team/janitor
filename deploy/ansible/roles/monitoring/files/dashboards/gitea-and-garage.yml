@@ -1,0 +1,149 @@
+---
+# Rendered by templates/dashboard.json.j2.
+title: Gitea and Garage
+uid: janitor-gitea-and-garage
+tags: [janitor, optional, storage, control, gitea, garage]
+description: Gitea and Garage.
+panels:
+  - title: Status
+    type: row
+  - title: Gitea metrics reachable
+    type: stat
+    unit: short
+    width: 12
+    requires: [enable_gitea]
+    defaults: &yes_no
+      mappings:
+        - type: value
+          options:
+            "0": {text: "no", color: red, index: 0}
+            "1": {text: "yes", color: green, index: 1}
+        - type: special
+          options: {match: "null", result: {text: no data, color: red, index: 9}}
+    options: &background
+      colorMode: background
+      graphMode: none
+    targets:
+      - expr: max_over_time(up{job="gitea"}[2m])
+        legend: gitea
+  - title: Garage metrics reachable
+    type: stat
+    unit: short
+    width: 12
+    requires: [enable_garage]
+    defaults: *yes_no
+    options: *background
+    targets:
+      - expr: max_over_time(up{job="garage"}[2m])
+        legend: garage
+  - title: Gitea
+    type: row
+    requires: [enable_gitea]
+  - title: "Gitea repositories, users and organisations"
+    type: timeseries
+    unit: short
+    requires: [enable_gitea]
+    targets:
+      - expr: gitea_repositories
+        legend: repositories
+      - expr: gitea_users
+        legend: "{{state}} users"
+      - expr: gitea_organizations
+        legend: organisations
+  - title: Gitea issues and webhook delivery records
+    type: timeseries
+    unit: short
+    requires: [enable_gitea]
+    description: >-
+      The webhook line is the number of webhook delivery records Gitea keeps, not the deliveries per hour.
+    targets:
+      - expr: gitea_issues_open
+        legend: open issues
+      - expr: gitea_issues_closed
+        legend: closed issues
+      - expr: gitea_hooktasks
+        legend: webhook delivery records kept
+  - title: Gitea memory
+    type: timeseries
+    unit: bytes
+    description: >-
+      Memory in use, without file cache. Data sources and limits: see deploy/README.md, Monitoring.
+    requires: [enable_gitea, enable_node_exporter]
+    targets:
+      - expr: janitor_unit_memory_in_use_bytes{unit="gitea.service"}
+        legend: gitea
+  - title: Gitea CPU, in cores
+    type: timeseries
+    defaults: {custom: {axisSoftMax: 0.01}}
+    unit: short
+    description: >-
+      Data sources and limits: see deploy/README.md, Monitoring.
+    requires: [enable_gitea, enable_node_exporter]
+    targets:
+      - expr: rate(janitor_unit_cpu_seconds_total{unit="gitea.service"}[5m])
+        legend: gitea
+  - title: Garage
+    type: row
+    requires: [enable_garage]
+  - title: Garage S3 requests per second
+    type: timeseries
+    unit: reqps
+    requires: [enable_garage]
+    targets:
+      - expr: |-
+          sum by (api_endpoint) ((((api_s3_request_counter unless api_s3_request_counter offset 5m) and on (job, instance) (up offset 5m == 1)) or
+          increase(api_s3_request_counter[5m])) / 300)
+        legend: "{{api_endpoint}}"
+  - title: Garage S3 errors per hour
+    type: timeseries
+    unit: short
+    requires: [enable_garage]
+    defaults: {noValue: "the counts could not be read in this time range", color: {mode: shades, fixedColor: red}}
+    targets:
+      - expr: |-
+          round(sum by (api_endpoint, status_code) (((api_s3_error_counter unless api_s3_error_counter offset 1h) and on (job, instance) (up offset 1h == 1)) or
+          increase(api_s3_error_counter[1h])))
+        legend: "{{api_endpoint}} {{status_code}}"
+      - expr: (0 * (max(max_over_time(up{job="garage"}[2m])) == 1)) unless on () api_s3_error_counter
+        legend: none counted
+  - title: "Garage S3 request time, slowest 10% take at least"
+    type: timeseries
+    unit: s
+    description: >-
+      The line is estimated from fixed time buckets. When nearly every request is faster than the limit of the first
+      bucket, the line reads just under that limit, and the real time can be lower.
+    requires: [enable_garage]
+    targets:
+      - expr: |-
+          histogram_quantile(0.9, sum by (le) ((((api_s3_request_duration_bucket unless api_s3_request_duration_bucket offset 5m) and on (job, instance) (up
+          offset 5m == 1)) or increase(api_s3_request_duration_bucket[5m])) / 300))
+        legend: slowest 10% take at least
+  - title: Garage disk free
+    type: timeseries
+    defaults: {color: {mode: shades, fixedColor: blue}}
+    unit: bytes
+    description: The free space of the filesystem Garage keeps its data and metadata on, which it may share with other services.
+    requires: [enable_garage]
+    targets:
+      - expr: garage_local_disk_avail
+        legend: "{{volume}}"
+  - title: Garage memory
+    type: timeseries
+    unit: bytes
+    description: >-
+      Memory in use, without file cache. Data sources and limits: see deploy/README.md, Monitoring.
+    requires: [enable_garage, enable_node_exporter]
+    targets:
+      - expr: janitor_unit_memory_in_use_bytes{unit="garage.service"}
+        legend: garage
+  - title: Garage CPU, in cores
+    type: timeseries
+    defaults: {custom: {axisSoftMax: 0.01}}
+    width: 12
+    unit: short
+    description: >-
+      Data sources and limits: see deploy/README.md, Monitoring.
+    requires: [enable_garage, enable_node_exporter]
+    targets:
+      - expr: rate(janitor_unit_cpu_seconds_total{unit="garage.service"}[5m])
+        legend: garage
