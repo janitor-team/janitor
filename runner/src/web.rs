@@ -1870,7 +1870,13 @@ fn bind_current_runs_filters<'q>(
     params: &'q CurrentRunsQuery,
 ) -> sqlx::query::QueryAs<'q, sqlx::Postgres, RunSummary, sqlx::postgres::PgArguments> {
     if !params.campaign.is_empty() {
-        q = q.bind(params.campaign.iter().map(Campaign::as_str).collect::<Vec<_>>());
+        q = q.bind(
+            params
+                .campaign
+                .iter()
+                .map(Campaign::as_str)
+                .collect::<Vec<_>>(),
+        );
     }
     if let Some(cb) = params.codebase.as_ref() {
         q = q.bind(cb);
