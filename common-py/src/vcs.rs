@@ -17,7 +17,10 @@ pub struct RevisionInfo(pub(crate) janitor::vcs::RevisionInfo);
 impl RevisionInfo {
     #[getter]
     fn commit_id<'a>(&self, py: Python<'a>) -> Option<Bound<'a, PyBytes>> {
-        self.0.commit_id.as_ref().map(|x| PyBytes::new(py, x))
+        self.0
+            .commit_id
+            .as_ref()
+            .map(|x| PyBytes::new(py, x.as_bytes()))
     }
 
     #[getter]
@@ -78,7 +81,10 @@ impl VcsManager {
     ) -> PyResult<Bound<'a, PyAny>> {
         let z = self.0.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let infos = z.get_revision_info(&codebase, &old_revid, &new_revid).await;
+            let infos = z
+                .get_revision_info(&codebase, &old_revid, &new_revid)
+                .await
+                .map_err(|e| RevisionInfoUnavailable::new_err(format!("{e:?}")))?;
             Ok(infos
                 .into_iter()
                 .map(|info| RevisionInfo(info))
@@ -314,6 +320,11 @@ create_exception!(
     pyo3::exceptions::PyException
 );
 create_exception!(janitor.vcs, UnsupportedVcs, pyo3::exceptions::PyException);
+create_exception!(
+    janitor.vcs,
+    RevisionInfoUnavailable,
+    pyo3::exceptions::PyException
+);
 
 #[pyfunction]
 #[pyo3(signature = (vcs_url, possible_transports=None, probers=None))]
@@ -355,5 +366,9 @@ pub(crate) fn init(py: Python, module: &Bound<PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(open_branch_ext, module)?)?;
     module.add("BranchOpenFailure", py.get_type::<BranchOpenFailure>())?;
     module.add("UnsupportedVcs", py.get_type::<UnsupportedVcs>())?;
+    module.add(
+        "RevisionInfoUnavailable",
+        py.get_type::<RevisionInfoUnavailable>(),
+    )?;
     Ok(())
 }
