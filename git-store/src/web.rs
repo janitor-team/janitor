@@ -44,6 +44,7 @@ pub struct AppState {
     pub db_manager: Arc<DatabaseManager>,
     pub health_checker: Arc<HealthChecker>,
     pub role: AppRole,
+    pub browser: Arc<crate::browse::Browser>,
 }
 
 /// Sub-router carrying the health / ready / metrics endpoints under
@@ -202,43 +203,18 @@ pub fn create_public_app(state: AppState, client_max_size: usize) -> Router {
         // bare `{prefix}/{codebase}` and `{prefix}/{codebase}/` explicitly.
         .route(
             &format!("{}/{{codebase}}", prefix),
-            get(klaus_or_git_backend_root).post(klaus_or_git_backend_root),
+            get(browse_or_git_backend).post(browse_or_git_backend),
         )
         .route(
             &format!("{}/{{codebase}}/", prefix),
-            get(klaus_or_git_backend_root).post(klaus_or_git_backend_root),
+            get(browse_or_git_backend).post(browse_or_git_backend),
         )
         .route(
             &format!("{}/{{codebase}}/{{*path}}", prefix),
-            get(klaus_or_git_backend).post(klaus_or_git_backend),
+            get(browse_or_git_backend).post(browse_or_git_backend),
         )
-        .with_state(state);
-
-    // Serve klaus's static assets from a single shared path so
-    // browsers reuse the cache across repos.
-    let static_path = format!("{}/_static", prefix);
-    let router = match crate::klaus::klaus_static_dir() {
-        Ok(dir) if dir.exists() => {
-            router.nest_service(&static_path, tower_http::services::ServeDir::new(dir))
-        }
-        Ok(dir) => {
-            tracing::warn!(
-                "klaus static dir {} missing, {} disabled",
-                dir.display(),
-                static_path
-            );
-            router
-        }
-        Err(e) => {
-            tracing::warn!(
-                "klaus static dir lookup failed: {}, {} disabled",
-                e,
-                static_path
-            );
-            router
-        }
-    };
-    let router = router.layer(body_limit_layer(client_max_size));
+        .with_state(state)
+        .layer(body_limit_layer(client_max_size));
 
     apply_standard_middleware(router, &web_config(client_max_size))
 }
@@ -266,41 +242,20 @@ enum ContentType {
     Plain,
 }
 
-/// Dispatch between the git smart-protocol backend and klaus.
-///
-/// The codebase segment is taken raw because git clients may append a
-/// `,branch=<role>` parameter that `git_backend` strips before
-/// validating; klaus requests are validated here.
-async fn klaus_or_git_backend(
+/// Dispatch between the git smart-protocol backend and loggerhead.
+async fn browse_or_git_backend(
     State(state): State<AppState>,
-    Path((codebase, sub_path)): Path<(String, String)>,
     req: axum::extract::Request,
 ) -> Result<Response> {
-    if crate::klaus::is_git_client_request(&req) {
+    if crate::browse::is_git_client_request(&req) {
         crate::git_http::git_backend(State(state), req).await
     } else {
-        let codebase = parse_codebase(codebase)?;
-        crate::klaus::handle_klaus(State(state), Path((codebase, sub_path)), req).await
+        crate::browse::handle_browse(state, req).await
     }
 }
 
 pub(crate) fn parse_codebase(codebase: String) -> Result<CodebaseName> {
     CodebaseName::new(codebase).map_err(|e| GitStoreError::BadRequest(e.to_string()))
-}
-
-/// Bare-codebase variant of [`klaus_or_git_backend`] with an empty
-/// sub-path.
-async fn klaus_or_git_backend_root(
-    State(state): State<AppState>,
-    Path(codebase): Path<String>,
-    req: axum::extract::Request,
-) -> Result<Response> {
-    if crate::klaus::is_git_client_request(&req) {
-        crate::git_http::git_backend(State(state), req).await
-    } else {
-        let codebase = parse_codebase(codebase)?;
-        crate::klaus::handle_klaus(State(state), Path((codebase, String::new())), req).await
-    }
 }
 
 #[utoipa::path(
@@ -421,9 +376,6 @@ pub fn init_templates(templates_path: Option<&std::path::Path>) -> Result<Tera> 
 
         tera.add_raw_template(
             "index.html",
-            // Trailing slash matters: klaus's WSGI app dispatches off
-            // SCRIPT_NAME ending at the repo root. Without it,
-            // `<prefix>/<repo>` redirects (308) to add the slash.
             r#"{% extends "base.html" %}
 {% block title %}Git Store - Repositories{% endblock %}
 {% block content %}
