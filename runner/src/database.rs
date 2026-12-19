@@ -1363,16 +1363,19 @@ INSERT INTO run (
 
     /// Upload/update codebases, then queue the candidates of existing ones whose
     /// branch URL or subpath changed.
-    pub async fn upload_codebases(&self, codebases: &[CodebaseUpload]) -> Result<(), sqlx::Error> {
+    pub async fn upload_codebases(
+        &self,
+        codebases: &[CodebaseUpload],
+    ) -> Result<(), UploadCodebasesError> {
         let mut tx = self.pool().begin().await?;
         let mut changed = Vec::new();
 
         for codebase in codebases {
-            // TODO: split segment parameters out of branch_url (and join
-            // them into it when only url and branch are given).
-            let url = codebase.branch_url.as_ref().or(codebase.url.as_ref());
-            // A branch without a URL is meaningless; drop it.
-            let branch = url.and(codebase.branch.as_ref());
+            let (branch_url, url, branch) =
+                match normalize_urls(codebase).map_err(UploadCodebasesError::Invalid)? {
+                    Some((branch_url, url, branch)) => (Some(branch_url), Some(url), branch),
+                    None => (None, None, None),
+                };
 
             let row: (Option<CodebaseName>, Option<bool>) = sqlx::query_as(
                 r#"
@@ -1394,8 +1397,8 @@ INSERT INTO run (
                 "#
             )
             .bind(&codebase.name)
-            .bind(url)
-            .bind(url)
+            .bind(branch_url.as_ref().map(url::Url::as_str))
+            .bind(url.as_ref().map(url::Url::as_str))
             .bind(branch)
             // Store an empty subpath as "" rather than NULL when unset, so
             // downstream consumers get a string.
@@ -1657,15 +1660,106 @@ pub struct CodebaseDetail {
     pub publish_policy: Option<Vec<BranchPublishPolicyEntry>>,
 }
 
+/// Error from `RunnerDatabase::upload_codebases`.
+#[derive(Debug, thiserror::Error)]
+pub enum UploadCodebasesError {
+    /// An entry has an invalid or contradictory branch_url, url or branch.
+    #[error("{0}")]
+    Invalid(String),
+    /// The database failed.
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+}
+
+/// The branch_url, url and branch to store for a codebase.
+type CodebaseUrls = (url::Url, url::Url, Option<String>);
+
+/// Split url and branch out of `branch_url`, check them against the `url` and
+/// `branch` given, and join `branch` into `branch_url` if it names none.
+fn from_branch_url(
+    branch_url: &url::Url,
+    url: Option<&url::Url>,
+    branch: Option<&str>,
+) -> Result<CodebaseUrls, String> {
+    let (base, params) = breezyshim::urlutils::try_split_segment_parameters(branch_url)
+        .map_err(|e| format!("Invalid branch_url: {}", e))?;
+    if let Some(url) = url.filter(|url| **url != base) {
+        return Err(format!(
+            "url {} does not match {} from branch_url {}",
+            url, base, branch_url
+        ));
+    }
+    let named = match params.get("branch") {
+        Some(b) => Some(
+            percent_encoding::percent_decode_str(b)
+                .decode_utf8()
+                .map_err(|e| format!("Invalid branch in branch_url {}: {}", branch_url, e))?
+                .into_owned(),
+        ),
+        None => None,
+    };
+    match (named, branch) {
+        (Some(named), Some(b)) if named != b => Err(format!(
+            "branch {:?} does not match branch_url {}",
+            b, branch_url
+        )),
+        (None, Some(b)) => {
+            let joined = janitor::vcs::try_join_branch_parameter(branch_url, b)
+                .map_err(|e| format!("Invalid branch_url: {}", e))?;
+            Ok((joined, base, Some(b.to_string())))
+        }
+        (named, _) => Ok((branch_url.clone(), base, named)),
+    }
+}
+
+/// Join branch_url from `url` and `branch`.
+fn from_url(url: &url::Url, branch: Option<&str>) -> Result<CodebaseUrls, String> {
+    let (_, params) = breezyshim::urlutils::try_split_segment_parameters(url)
+        .map_err(|e| format!("Invalid url: {}", e))?;
+    if !params.is_empty() {
+        return Err(format!(
+            "url {} has segment parameters; use branch_url",
+            url
+        ));
+    }
+    let branch_url = match branch {
+        Some(b) => janitor::vcs::try_join_branch_parameter(url, b)
+            .map_err(|e| format!("Invalid url: {}", e))?,
+        None => url.clone(),
+    };
+    Ok((branch_url, url.clone(), branch.map(str::to_string)))
+}
+
+/// The URLs and branch to store for `codebase`, or `None` if it has no URL.
+fn normalize_urls(codebase: &CodebaseUpload) -> Result<Option<CodebaseUrls>, String> {
+    let branch = codebase.branch.as_deref();
+    let (branch_url, url, branch) = match (&codebase.branch_url, &codebase.url) {
+        (Some(branch_url), url) => from_branch_url(branch_url, url.as_ref(), branch)?,
+        (None, Some(url)) => from_url(url, branch)?,
+        (None, None) => {
+            return match branch {
+                Some(b) => Err(format!("branch {:?} needs a branch_url or url", b)),
+                None => Ok(None),
+            };
+        }
+    };
+    if let Some(b) = branch.as_ref().filter(|b| b.contains('\0')) {
+        return Err(format!("branch {:?} contains a NUL character", b));
+    }
+    Ok(Some((branch_url, url, branch)))
+}
+
 /// Entry in a `POST /codebases` request body.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct CodebaseUpload {
     /// Name of the codebase.
     pub name: Option<CodebaseName>,
     /// URL of the branch, including any branch parameters.
-    pub branch_url: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_vcs_url")]
+    pub branch_url: Option<url::Url>,
     /// URL of the repository; used when `branch_url` is absent.
-    pub url: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_vcs_url")]
+    pub url: Option<url::Url>,
     /// Name of the branch.
     pub branch: Option<String>,
     /// Subpath within the repository.
@@ -1678,6 +1772,24 @@ pub struct CodebaseUpload {
     pub vcs_last_revision: Option<String>,
     /// Value of the codebase.
     pub value: Option<i64>,
+}
+
+/// Deserialize a VCS URL, refusing a user name or password so that none is
+/// stored. The error leaves the URL out.
+fn deserialize_vcs_url<'de, D>(deserializer: D) -> Result<Option<url::Url>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let Some(url) = Option::<String>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    let url = url::Url::parse(&url).map_err(serde::de::Error::custom)?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(serde::de::Error::custom(
+            "URL must not contain a user name or password",
+        ));
+    }
+    Ok(Some(url))
 }
 
 /// Row of the candidate table as served by `GET /candidates`.
