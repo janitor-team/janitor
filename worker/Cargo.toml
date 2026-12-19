@@ -28,7 +28,7 @@ silver-platter = { workspace = true, features = ["debian"] }
 debian-analyzer = { workspace = true, optional = true }
 shlex = { workspace = true }
 axum = { workspace = true }
-nix = { workspace = true, features = ["fs"] }
+nix = { workspace = true, features = ["fs", "process", "signal"] }
 percent-encoding = "2.3.1"
 maplit = "1.0.2"
 metrics = { workspace = true }
@@ -49,6 +49,7 @@ debian = ["dep:debversion", "dep:debian-analyzer", "dep:debian-changelog", "jani
 cli = ["dep:clap"]
 
 [dev-dependencies]
+axum = { workspace = true, features = ["multipart"] }
 buildlog-consultant = { workspace = true }
 janitor-service = { workspace = true, features = ["testing"] }
 http-body-util = "0.1.3"
