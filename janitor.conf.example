@@ -205,6 +205,9 @@ oauth2_provider {
   # Group on the identity provider whose members can perform admin actions.
   # If unset, every logged-in user is an admin.
   admin_group: "janitor-team/admins"
+  # Group on the identity provider whose members can publish changes from
+  # the site. If unset, every logged-in user can.
+  publisher_group: "janitor-team/publishers"
 }
 
 # Note that you'll need to run janitor-archive to publish apt archives

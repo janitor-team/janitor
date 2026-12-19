@@ -57,6 +57,7 @@ from . import (
     get_archive_diff,
     hide_private_worker_links,
     highlight_diff,
+    is_publisher,
     is_qa_reviewer,
     serve_run_log,
 )
@@ -125,6 +126,8 @@ def _requester(request):
 @routes.post("/{campaign}/c/{codebase}/publish", name="codebase-publish")
 async def handle_publish(request):
     check_logged_in(request)
+    if not is_publisher(request):
+        raise web.HTTPUnauthorized()
     publisher_url = request.app["publisher_url"]
     codebase = request.match_info["codebase"]
     campaign = request.match_info["campaign"]

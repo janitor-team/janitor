@@ -148,6 +148,9 @@ message OAuth2Provider {
 
   // Name of the OpenID group for admins
   optional string admin_group = 5;
+
+  // Name of the OpenID group for users who can publish changes
+  optional string publisher_group = 6;
 };
 
 enum BugTrackerKind {

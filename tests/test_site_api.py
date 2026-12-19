@@ -240,7 +240,15 @@ async def test_codebase_names_runner_error(aiohttp_client, db):
     )
 
 
-async def test_publish_mode_needs_admin(aiohttp_client, db):
+@pytest.mark.parametrize(
+    "groups,data,status",
+    [
+        (["users"], {}, 401),
+        (["publishers"], {"mode": "push"}, 401),
+        (["publishers"], {}, 202),
+    ],
+)
+async def test_publish_needs_groups(aiohttp_client, db, groups, data, status):
     publisher_calls: list[str] = []
     publisher_app = web.Application()
 
@@ -255,13 +263,14 @@ async def test_publish_mode_needs_admin(aiohttp_client, db):
         aiohttp_client,
         db,
         publisher_url=str(publisher_client.make_url("/")),
-        user={"email": "alice@example.com", "groups": ["users"]},
-        config='oauth2_provider { client_id: "site" admin_group: "admins" }',
+        user={"email": "alice@example.com", "groups": groups},
+        config='oauth2_provider { client_id: "site" admin_group: "admins" '
+        'publisher_group: "publishers" }',
     )
 
-    resp = await client.post("/lintian-fixes/c/foo/publish", data={"mode": "push"})
-    assert resp.status == 401
-    assert publisher_calls == []
+    resp = await client.post("/lintian-fixes/c/foo/publish", data=data)
+    assert resp.status == status
+    assert publisher_calls == (["/lintian-fixes/foo/publish"] if status == 202 else [])
 
 
 async def _publisher_client(aiohttp_client, proposals, seen_paths):

@@ -108,6 +108,7 @@ def json_chart_data(max_age=None):
 def update_vars_from_request(vs, request):
     vs["is_admin"] = is_admin(request)
     vs["is_qa_reviewer"] = is_qa_reviewer(request)
+    vs["is_publisher"] = is_publisher(request)
     vs["user"] = request["user"]
     vs["rel_url"] = request.rel_url
     vs["all_campaigns"] = [c.name for c in request.app["config"].campaign]
@@ -310,6 +311,18 @@ def is_qa_reviewer(request: web.Request) -> bool:
     if qa_reviewer_group is None:
         return True
     return qa_reviewer_group in request["user"]["groups"]
+
+
+def is_publisher(request: web.Request) -> bool:
+    if not request["user"]:
+        return False
+    oauth2_provider = request.app["config"].oauth2_provider
+    if oauth2_provider is None:
+        return False
+    publisher_group = oauth2_provider.publisher_group
+    if publisher_group is None:
+        return True
+    return publisher_group in request["user"]["groups"]
 
 
 def check_admin(request: web.Request) -> None:
