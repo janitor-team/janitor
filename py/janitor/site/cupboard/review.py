@@ -10,6 +10,7 @@ from breezy.revision import NULL_REVISION
 from yarl import URL
 
 from janitor import state, tracing
+from janitor.vcs import VcsRequestFailed
 
 from ..common import render_template_for_request
 from . import iter_needs_review
@@ -192,12 +193,10 @@ async def generate_evaluate(
                         revid.encode("utf-8"),
                     )
                 ).decode("utf-8", "replace")
-        except ClientResponseError as e:
-            return f"Unable to retrieve diff; error code {e.status}"
+        except VcsRequestFailed as e:
+            return f"Unable to retrieve diff; error {e.status or e}"
         except NotImplementedError as e:
             return str(e)
-        except ClientConnectorError as e:
-            return f"Unable to retrieve diff; error {e}"
         except TimeoutError:
             return f"Timeout while retrieving diff; see it at {external_url}"
 
@@ -222,11 +221,8 @@ async def generate_evaluate(
             return await vcs_managers[run["vcs_type"]].get_revision_info(
                 run["codebase"], old_revid, new_revid
             )
-        except ClientResponseError as e:
-            logging.warning("Unable to retrieve commit info; error code %d", e.status)
-            return []
-        except ClientConnectorError as e:
-            logging.warning("Unable to retrieve diff; error %s", e)
+        except VcsRequestFailed as e:
+            logging.warning("Unable to retrieve commit info: %s", e)
             return []
         except TimeoutError:
             logging.warning("Timeout while retrieving commit info")

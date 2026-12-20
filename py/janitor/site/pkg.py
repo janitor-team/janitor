@@ -38,7 +38,7 @@ from janitor.site import (
 )
 
 from ..config import get_campaign_config
-from ..vcs import VcsManager
+from ..vcs import VcsManager, VcsRequestFailed
 from .common import fetch_unchanged_run, get_run_reviews
 
 FAIL_BUILD_LOG_LEN = 15
@@ -222,10 +222,8 @@ WHERE followup.origin = $1""",
                     else NULL_REVISION,
                     revid.encode("utf-8"),
                 )
-        except ClientResponseError as e:
-            return f"Unable to retrieve diff; error {e.status}"
-        except ClientConnectorError as e:
-            return f"Unable to retrieve diff; error {e}"
+        except VcsRequestFailed as e:
+            return f"Unable to retrieve diff; error {e.status or e}"
         except NotImplementedError:
             return "Unable to retrieve diff; unsupported vcs"
         return diff.decode("utf-8", "replace")
