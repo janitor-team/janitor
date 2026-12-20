@@ -325,12 +325,20 @@ pub fn create_admin_app(state: AppState, client_max_size: usize) -> Router {
 /// loggerhead browser (replaces the external WSGI loggerhead the
 /// Python deployment relied on).
 pub fn create_public_app(state: AppState, client_max_size: usize) -> Router {
+    let static_dir = state.loggerhead_static_dir.clone();
     let router = Router::new()
         .route("/", get(home_handler))
         .route("/bzr/", get(public_repo_list_handler))
         .nest("/bzr", bzr_router())
         .with_state(state)
         .layer(body_limit_layer(client_max_size));
+    let router = match static_dir {
+        Some(dir) => router.nest_service(
+            crate::bzr_browse::STATIC_PREFIX,
+            tower_http::services::ServeDir::new(dir),
+        ),
+        None => router,
+    };
 
     apply_standard_middleware(router, &web_config(client_max_size))
 }

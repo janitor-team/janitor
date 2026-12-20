@@ -251,6 +251,15 @@ fn hrefs(html: &str) -> Vec<String> {
         .collect()
 }
 
+/// The stylesheets, icons and scripts that a page loads.
+fn assets(html: &str) -> Vec<String> {
+    use select::predicate::Name;
+    let document = select::document::Document::from(html);
+    let links = document.find(Name("link")).filter_map(|n| n.attr("href"));
+    let scripts = document.find(Name("script")).filter_map(|n| n.attr("src"));
+    links.chain(scripts).map(str::to_string).collect()
+}
+
 async fn body_json<T: serde::de::DeserializeOwned>(resp: Response) -> T {
     serde_json::from_slice(&body_bytes(resp).await).unwrap()
 }
@@ -1671,7 +1680,7 @@ db_test! {
         // loggerhead redirects the branch root to its changes page.
         for root in ["/git/browse", "/git/browse/"] {
             let resp = call(&app, browser_get(root)).await;
-            assert_eq!(resp.status(), 308, "{}", root);
+            assert_eq!(resp.status(), 307, "{}", root);
             assert_eq!(resp.headers()["Location"], "/git/browse/changes", "{}", root);
         }
 
@@ -1683,7 +1692,6 @@ db_test! {
             "revision/1".to_string(),
             format!("revision/git-v1:{}", commit),
             "atom".to_string(),
-            "static/css/global.css".to_string(),
         ] {
             let resp = call(&app, browser_get(&format!("/git/browse/{}", page))).await;
             assert_eq!(resp.status(), 200, "/git/browse/{}", page);
@@ -1777,7 +1785,7 @@ db_test! {
 
         // The run page of the site links here.
         let resp = call(&app, browser_get("/git/branches/+branch/lintian-fixes%2Fmain/")).await;
-        assert_eq!(resp.status(), 308);
+        assert_eq!(resp.status(), 307);
         assert_eq!(
             resp.headers()["Location"],
             "/git/branches/+branch/lintian-fixes%2Fmain/changes"
@@ -1826,6 +1834,13 @@ db_test! {
                 }
                 let link = format!("{}/{}/revision/1", prefix, name);
                 assert!(hrefs(&body).contains(&link), "{} page lacks {}: {}", name, link, body);
+                let assets = assets(&body);
+                let stylesheet = format!("{}/static/css/global.css", prefix);
+                assert!(assets.contains(&stylesheet), "{:?}", assets);
+                for asset in assets {
+                    let resp = call(&app, browser_get(&asset)).await;
+                    assert_eq!(resp.status(), 200, "{}", asset);
+                }
             }
         }
     }

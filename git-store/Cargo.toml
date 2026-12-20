@@ -21,7 +21,7 @@ http = "1.1"
 janitor = { path = "..", features = ["otlp"] }
 janitor-types = { workspace = true, features = ["breezyshim", "pyo3", "sqlx", "utoipa"] }
 janitor-service = { workspace = true }
-loggerhead = "3.2"
+loggerhead = "3.2.1"
 lru = "0.18"
 nix = { workspace = true, features = ["signal"] }
 metrics = { workspace = true }

@@ -26,6 +26,9 @@ use crate::web::AppState;
 use crate::web_utils::MetricsPath;
 use janitor_types::CodebaseName;
 
+/// The URL path that loggerhead's assets are served under.
+pub const STATIC_PREFIX: &str = "/bzr/static";
+
 /// Number of codebases to keep a router for.
 const MAX_ROUTERS: NonZeroUsize = NonZeroUsize::new(100).unwrap();
 
@@ -75,6 +78,7 @@ impl BrowseRouters {
             false,
             None,
             format!("/bzr/{}", codebase),
+            STATIC_PREFIX.to_string(),
         ));
         let router = Arc::new(loggerhead::app::build_router(lh_state));
         self.inner

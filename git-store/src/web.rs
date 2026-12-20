@@ -213,8 +213,15 @@ pub fn create_public_app(state: AppState, client_max_size: usize) -> Router {
             &format!("{}/{{codebase}}/{{*path}}", prefix),
             get(browse_or_git_backend).post(browse_or_git_backend),
         )
-        .with_state(state)
+        .with_state(state.clone())
         .layer(body_limit_layer(client_max_size));
+    let router = match state.browser.static_dir() {
+        Some(dir) => router.nest_service(
+            &crate::browse::static_prefix(&prefix),
+            tower_http::services::ServeDir::new(dir),
+        ),
+        None => router,
+    };
 
     apply_standard_middleware(router, &web_config(client_max_size))
 }
