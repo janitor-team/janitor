@@ -280,6 +280,43 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn test_next_item_decodes_vcs_type() {
+        let Some(db) = crate::test_utils::TestDatabase::new_optional_with_schema(
+            crate::test_utils::TestSchema::Core,
+        )
+        .await
+        .unwrap() else {
+            return;
+        };
+        sqlx::query("INSERT INTO codebase (name, vcs_type) VALUES ('cb', 'git')")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let queue = Queue::new(db.pool());
+        queue
+            .add(
+                &CodebaseName::new("cb").unwrap(),
+                "cmd",
+                &Campaign::new("lintian-fixes").unwrap(),
+                None,
+                0.0,
+                "default",
+                None,
+                None,
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+
+        let (item, vcs_info) = queue.next_item(None, None, None, None).await.unwrap();
+        assert_eq!(item.unwrap().codebase, "cb");
+        let vcs_info = vcs_info.unwrap();
+        assert_eq!(vcs_info.vcs_type, Some(VcsType::Git));
+        assert_eq!(vcs_info.branch_url, None);
+    }
+
+    #[tokio::test]
     async fn test_add_and_get_buckets() {
         let Some(db) = crate::test_utils::TestDatabase::new_optional_with_schema(
             crate::test_utils::TestSchema::Core,
