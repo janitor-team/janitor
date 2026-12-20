@@ -3201,6 +3201,7 @@ dependencies = [
  "flate2",
  "futures",
  "janitor",
+ "janitor-service",
  "janitor-types",
  "lazy-regex",
  "log",
