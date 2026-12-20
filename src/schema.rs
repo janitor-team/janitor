@@ -116,4 +116,40 @@ mod tests {
         let db_err = err.as_database_error().unwrap();
         assert_eq!(db_err.code().as_deref(), Some("23503"));
     }
+
+    #[tokio::test]
+    async fn test_first_run_time_picks_earliest_run() {
+        let Some(db) = TestDatabase::new_optional().await.unwrap() else {
+            return;
+        };
+        setup_test_database(db.pool()).await.unwrap();
+
+        sqlx::raw_sql(
+            "INSERT INTO codebase (name) VALUES ('cb'); \
+             INSERT INTO change_set (id, campaign) VALUES ('cs', 'camp'); \
+             INSERT INTO run (id, command, start_time, finish_time, result_code, campaign, \
+                              logfilenames, change_set, codebase) VALUES \
+               ('late', 'x', '2024-03-01', '2024-03-02', 'success', 'camp', '{}', 'cs', 'cb'), \
+               ('early', 'x', '2020-01-01', '2020-01-02', 'success', 'camp', '{}', 'cs', 'cb'), \
+               ('mid', 'x', '2022-01-01', '2022-01-02', 'success', 'camp', '{}', 'cs', 'cb')",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        let rows: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT codebase::text, campaign::text, start_time::text FROM first_run_time",
+        )
+        .fetch_all(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            rows,
+            vec![(
+                "cb".to_string(),
+                "camp".to_string(),
+                "2020-01-01 00:00:00".to_string()
+            )]
+        );
+    }
 }
