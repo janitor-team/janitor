@@ -170,7 +170,7 @@ pub async fn create_applications(
     let health_checker = Arc::new(HealthChecker::new().with_db(database.pool().clone()));
 
     let browse_routers = BrowseRouters::new();
-    let loggerhead_static_dir = default_loggerhead_static_dir();
+    let loggerhead_static_dir = janitor_service::loggerhead::static_dir();
     if loggerhead_static_dir.is_none() {
         warn!(
             "LOGGERHEAD_STATIC_DIR not set and the crate's bundled static dir \
@@ -205,46 +205,6 @@ pub async fn create_applications(
     let admin_app = create_admin_app(admin_state, client_max_size);
     let public_app = create_public_app(public_state, client_max_size);
     Ok((admin_app, public_app))
-}
-
-/// Figure out where loggerhead's bundled `static/` directory lives.
-///
-/// Checked in order:
-/// 1. `LOGGERHEAD_STATIC_DIR` env var (lets packagers point us at
-///    `/usr/share/loggerhead/static` or similar).
-/// 2. `${CARGO_MANIFEST_DIR}/../target/..` guess so `cargo run` works
-///    out of a checked-out source tree.
-fn default_loggerhead_static_dir() -> Option<std::path::PathBuf> {
-    if let Ok(p) = std::env::var("LOGGERHEAD_STATIC_DIR") {
-        let pb = std::path::PathBuf::from(p);
-        if pb.is_dir() {
-            return Some(pb);
-        }
-    }
-    // Fallback: search cargo's registry for the loggerhead crate's
-    // bundled assets. This isn't guaranteed to resolve in production
-    // installs but makes `cargo run` and `cargo test` work out of the
-    // box.
-    let home = std::env::var("CARGO_HOME")
-        .ok()
-        .or_else(|| std::env::var("HOME").ok().map(|h| format!("{}/.cargo", h)))?;
-    let candidates = std::fs::read_dir(format!("{}/registry/src", home)).ok()?;
-    for entry in candidates.flatten() {
-        let sub = entry.path();
-        if let Ok(index) = std::fs::read_dir(&sub) {
-            for lh in index.flatten() {
-                let name = lh.file_name();
-                let name = name.to_string_lossy();
-                if name.starts_with("loggerhead-") {
-                    let s = lh.path().join("static");
-                    if s.is_dir() {
-                        return Some(s);
-                    }
-                }
-            }
-        }
-    }
-    None
 }
 
 fn web_config(client_max_size: usize) -> janitor::shared_config::WebConfig {
@@ -365,12 +325,20 @@ pub fn create_admin_app(state: AppState, client_max_size: usize) -> Router {
 /// loggerhead browser (replaces the external WSGI loggerhead the
 /// Python deployment relied on).
 pub fn create_public_app(state: AppState, client_max_size: usize) -> Router {
+    let static_dir = state.loggerhead_static_dir.clone();
     let router = Router::new()
         .route("/", get(home_handler))
         .route("/bzr/", get(public_repo_list_handler))
         .nest("/bzr", bzr_router())
         .with_state(state)
         .layer(body_limit_layer(client_max_size));
+    let router = match static_dir {
+        Some(dir) => router.nest_service(
+            crate::bzr_browse::STATIC_PREFIX,
+            tower_http::services::ServeDir::new(dir),
+        ),
+        None => router,
+    };
 
     apply_standard_middleware(router, &web_config(client_max_size))
 }

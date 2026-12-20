@@ -1,7 +1,7 @@
 //! Loggerhead-backed browse handlers for `/bzr/{codebase}/...`.
 //!
 //! Per-codebase `loggerhead` routers are built on demand and cached in
-//! `BrowseRouters` (insert-once map). Each request strips the
+//! `BrowseRouters`. Each request strips the
 //! `/bzr/{codebase}` prefix from the URI, dispatches via a `tower`
 //! oneshot into the cached `Router`, and forwards loggerhead's
 //! response back.
@@ -15,8 +15,10 @@ use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
+use lru::LruCache;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
 
 use crate::error::{BzrError, Result};
@@ -24,25 +26,39 @@ use crate::web::AppState;
 use crate::web_utils::MetricsPath;
 use janitor_types::CodebaseName;
 
-/// Insert-once cache of `(codebase) -> loggerhead Router`. Routers are
-/// cheap to build but they pay a Python-GIL hop to open the branch on
-/// first use, so we hold them across requests.
-#[derive(Clone, Default)]
+/// The URL path that loggerhead's assets are served under.
+pub const STATIC_PREFIX: &str = "/bzr/static";
+
+/// Number of codebases to keep a router for.
+const MAX_ROUTERS: NonZeroUsize = NonZeroUsize::new(100).unwrap();
+
+/// Cache of the `loggerhead` routers of the codebases browsed most
+/// recently. A router caches the history of its branch, so they are
+/// kept across requests.
+#[derive(Clone)]
 pub struct BrowseRouters {
-    inner: Arc<RwLock<std::collections::HashMap<CodebaseName, Arc<axum::Router>>>>,
+    inner: Arc<Mutex<LruCache<CodebaseName, Arc<axum::Router>>>>,
+}
+
+impl Default for BrowseRouters {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl BrowseRouters {
     /// Create an empty cache. Routers are inserted lazily on first
     /// browse request per codebase.
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            inner: Arc::new(Mutex::new(LruCache::new(MAX_ROUTERS))),
+        }
     }
 
     /// Fast path: return the cached router for `codebase` without
-    /// building. `None` means no router has been built yet.
+    /// building. `None` means no router is cached for it.
     pub fn get(&self, codebase: &CodebaseName) -> Option<Arc<axum::Router>> {
-        self.inner.read().unwrap().get(codebase).cloned()
+        self.inner.lock().unwrap().get(codebase).cloned()
     }
 
     fn get_or_build(
@@ -51,7 +67,7 @@ impl BrowseRouters {
         repo_path: &std::path::Path,
         static_dir: &std::path::Path,
     ) -> Arc<axum::Router> {
-        if let Some(r) = self.inner.read().unwrap().get(codebase).cloned() {
+        if let Some(r) = self.get(codebase) {
             return r;
         }
         let lh_state = Arc::new(loggerhead::app::AppState::new(
@@ -62,13 +78,13 @@ impl BrowseRouters {
             false,
             None,
             format!("/bzr/{}", codebase),
+            STATIC_PREFIX.to_string(),
         ));
         let router = Arc::new(loggerhead::app::build_router(lh_state));
         self.inner
-            .write()
+            .lock()
             .unwrap()
-            .entry(codebase.clone())
-            .or_insert_with(|| router.clone())
+            .get_or_insert(codebase.clone(), || router)
             .clone()
     }
 }

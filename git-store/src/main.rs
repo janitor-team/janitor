@@ -6,11 +6,11 @@ use std::sync::Arc;
 use anyhow::{anyhow, Result};
 use clap::Parser;
 use janitor_git_store::{
-    config::Config, database::DatabaseManager, repository::RepositoryManager, tracing_setup, web,
-    web_utils::HealthChecker,
+    browse::Browser, config::Config, database::DatabaseManager, repository::RepositoryManager,
+    tracing_setup, web, web_utils::HealthChecker,
 };
 use tokio::net::TcpListener;
-use tracing::info;
+use tracing::{info, warn};
 
 /// Serve admin and public HTTP interfaces to a directory of
 /// per-codebase bare git repositories.
@@ -144,6 +144,15 @@ async fn main() -> Result<()> {
 
     let health_checker = Arc::new(HealthChecker::new().with_db(db_pool));
 
+    let static_dir = janitor_service::loggerhead::static_dir();
+    if static_dir.is_none() {
+        warn!(
+            "loggerhead's static assets were not found, set LOGGERHEAD_STATIC_DIR; \
+             browsing repositories is unavailable"
+        );
+    }
+    let browser = Arc::new(Browser::new(static_dir));
+
     let admin_state = web::AppState {
         repo_manager: repo_manager.clone(),
         config: config.clone(),
@@ -151,6 +160,7 @@ async fn main() -> Result<()> {
         db_manager: db_manager.clone(),
         health_checker: health_checker.clone(),
         role: web::AppRole::Admin,
+        browser: browser.clone(),
     };
     let public_state = web::AppState {
         repo_manager,
@@ -159,6 +169,7 @@ async fn main() -> Result<()> {
         db_manager,
         health_checker,
         role: web::AppRole::Public,
+        browser,
     };
 
     let client_max_size = usize::try_from(cli.client_max_size).unwrap_or(usize::MAX);

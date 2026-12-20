@@ -29,7 +29,7 @@ cd {{ codebase }}
         <div class="highlight-default notranslate">
             <div class="highlight">
                 {% for role, remote_name, base_revision, revision in result_branches %}
-                    <pre>git pull <a href="{{ git_vcs_manager.get_repository_url(codebase) }}">{{ git_vcs_manager.get_repository_url(codebase) }}</a> {{ campaign }}/{{ role }}</pre>
+                    <pre>git pull <a href="{{ git_vcs_manager.get_repository_url(codebase) }}/+branch/{{ campaign|urlencode }}%2F{{ role|urlencode }}/">{{ git_vcs_manager.get_repository_url(codebase) }}</a> {{ campaign }}/{{ role }}</pre>
                 {% endfor %}
             </div>
         </div>

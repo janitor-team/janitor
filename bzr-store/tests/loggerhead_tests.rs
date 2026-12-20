@@ -81,7 +81,7 @@ fn test_loggerhead_browse_known_codebase_renders() {
 
         // loggerhead redirects the branch root to its changes page.
         let resp = send(&public, get("/bzr/foo/")).await;
-        assert_eq!(resp.status(), StatusCode::PERMANENT_REDIRECT);
+        assert_eq!(resp.status(), StatusCode::TEMPORARY_REDIRECT);
         assert_eq!(resp.headers()["Location"], "/bzr/foo/changes");
     });
 }
@@ -135,5 +135,9 @@ fn test_loggerhead_changes_endpoint_reachable() {
             let resp = send(&public, get(&format!("/bzr/foo/{}", page))).await;
             assert_eq!(resp.status(), StatusCode::OK, "/bzr/foo/{}", page);
         }
+
+        // The pages load their stylesheets and scripts from here.
+        let resp = send(&public, get("/bzr/static/css/global.css")).await;
+        assert_eq!(resp.status(), StatusCode::OK);
     });
 }

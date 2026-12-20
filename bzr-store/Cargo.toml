@@ -41,7 +41,8 @@ utoipa.workspace = true
 utoipa-axum.workspace = true
 
 # Bazaar branch web browser (replaces Python loggerhead)
-loggerhead = "3.0.2"
+loggerhead = "3.2.1"
+lru = "0.18"
 
 # Breezy PyO3 shim: initialize on startup so loggerhead's branch access
 # works. Pinned to the same version loggerhead=3 uses.
