@@ -86,6 +86,7 @@ async fn build_state(pool: PgPool, bucket_rate_limiter: Box<dyn RateLimiter>) ->
         bucket_rate_limiter: Arc::new(Mutex::new(bucket_rate_limiter)),
         forge_rate_limiter: Arc::new(RwLock::new(HashMap::new())),
         push_limit: None,
+        publish_limit: None,
         redis: None,
         redis_manager: None,
         config,

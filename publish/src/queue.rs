@@ -240,6 +240,33 @@ impl PushBudget {
     }
 }
 
+/// What is left of `--publish-limit` in one publish round. It counts runs
+/// that published something, in any mode.
+struct PublishBudget {
+    limit: Option<usize>,
+    used: usize,
+}
+
+impl PublishBudget {
+    fn new(limit: Option<usize>) -> Self {
+        Self { limit, used: 0 }
+    }
+
+    fn exhausted(&self) -> bool {
+        self.limit.is_some_and(|limit| self.used >= limit)
+    }
+
+    fn record(&mut self, modes: &HashMap<String, Option<Mode>>) {
+        if modes
+            .values()
+            .flatten()
+            .any(|m| !matches!(m, Mode::BuildOnly | Mode::Skip))
+        {
+            self.used += 1;
+        }
+    }
+}
+
 /// Publish all pending ready changes.
 ///
 /// This function identifies runs that are ready to be published and initiates
@@ -261,11 +288,14 @@ pub async fn publish_pending_ready(
     let mut actions: HashMap<Option<String>, usize> = HashMap::new();
     let mut published_count = 0;
     let mut push_budget = PushBudget::new(push_limit);
+    let mut publish_budget = PublishBudget::new(state.publish_limit);
     let mut error_count = 0;
 
     log::info!(
-        "Starting publish_pending_ready (push_limit: {:?}, require_binary_diff: {})",
+        "Starting publish_pending_ready (push_limit: {:?}, publish_limit: {:?}, \
+         require_binary_diff: {})",
         push_limit,
+        state.publish_limit,
         require_binary_diff
     );
 
@@ -287,6 +317,14 @@ pub async fn publish_pending_ready(
         })?;
 
     for (run, rate_limit_bucket, policy_command, unpublished_branches) in ready_runs {
+        if publish_budget.exhausted() {
+            log::info!(
+                "Publish limit of {:?} runs reached; leaving the rest for the next cycle",
+                state.publish_limit
+            );
+            break;
+        }
+
         log::info!(
             "Processing publish-ready run: {} (campaign: {}, codebase: {})",
             run.id,
@@ -336,6 +374,7 @@ pub async fn publish_pending_ready(
                     }
                     PublishRunOutcome::Published(modes) => {
                         push_budget.record(&modes);
+                        publish_budget.record(&modes);
                         for (role, mode) in &modes {
                             match mode {
                                 Some(m) => {
@@ -423,7 +462,7 @@ pub async fn check_stragglers(
 
 #[cfg(test)]
 mod tests {
-    use super::PushBudget;
+    use super::{PublishBudget, PushBudget};
     use crate::should_skip_for_push_limit;
     use janitor_types::publish::Mode;
     use std::collections::HashMap;
@@ -457,5 +496,29 @@ mod tests {
         let mut unlimited = PushBudget::new(None);
         unlimited.record(&results(&[("main", Some(Mode::Push))]));
         assert_eq!(unlimited.remaining(), None);
+    }
+
+    #[test]
+    fn test_publish_budget_counts_runs_that_published() {
+        let mut budget = PublishBudget::new(Some(2));
+        budget.record(&results(&[("main", None)]));
+        budget.record(&results(&[("main", Some(Mode::BuildOnly))]));
+        budget.record(&results(&[("main", Some(Mode::Skip))]));
+        budget.record(&results(&[]));
+        assert!(!budget.exhausted());
+        budget.record(&results(&[("main", Some(Mode::Propose))]));
+        assert!(!budget.exhausted());
+        // A run that publishes several branches uses one.
+        budget.record(&results(&[
+            ("main", Some(Mode::Push)),
+            ("upstream", Some(Mode::PushDerived)),
+        ]));
+        assert!(budget.exhausted());
+
+        let mut unlimited = PublishBudget::new(None);
+        unlimited.record(&results(&[("main", Some(Mode::Push))]));
+        assert!(!unlimited.exhausted());
+
+        assert!(PublishBudget::new(Some(0)).exhausted());
     }
 }
