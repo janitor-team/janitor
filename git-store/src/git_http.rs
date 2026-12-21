@@ -84,7 +84,7 @@ pub async fn git_diff(
     let (tx, mut rx) = tokio::sync::mpsc::channel(4);
     let path = params.path;
     tokio::task::spawn_blocking(move || {
-        if let Err(e) = write_diff(&repo_path, &old, &new, path.as_deref(), &tx) {
+        if let Err(e) = write_diff(&repo_path, &codebase, &old, &new, path.as_deref(), &tx) {
             warn!("git diff failed: {}", e);
             // A send failure means the client has gone away.
             let _ = tx.blocking_send(Err(e));
@@ -92,16 +92,14 @@ pub async fn git_diff(
     });
 
     // Wait for the first chunk before writing headers so an immediate
-    // failure (bad object, broken repo) still surfaces as 500 rather
-    // than a 200 with a truncated/empty body.
+    // failure (missing commit, broken repo) still surfaces as an error
+    // status rather than a 200 with a truncated/empty body.
     let timeout = std::time::Duration::from_secs(state.config.git.git_timeout);
     let first_chunk = match tokio::time::timeout(timeout, rx.recv()).await {
         Err(_) => return Err(GitStoreError::DiffTimeout),
         // Empty diff is legitimate (identical trees).
         Ok(None) => bytes::Bytes::new(),
-        Ok(Some(Err(e))) => {
-            return Err(GitStoreError::GitDiffFailed(e.message().to_string()));
-        }
+        Ok(Some(Err(e))) => return Err(e),
         Ok(Some(Ok(chunk))) => chunk,
     };
 
@@ -118,32 +116,48 @@ pub async fn git_diff(
         .map_err(GitStoreError::HttpLibError)
 }
 
-type DiffChunk = std::result::Result<bytes::Bytes, git2::Error>;
+type DiffChunk = Result<bytes::Bytes>;
+
+fn diff_failed(e: git2::Error) -> GitStoreError {
+    GitStoreError::GitDiffFailed(e.message().to_string())
+}
+
+/// Look up the tree of the commit `sha`.
+fn revision_tree<'repo>(
+    repo: &'repo git2::Repository,
+    codebase: &CodebaseName,
+    sha: &str,
+) -> Result<git2::Tree<'repo>> {
+    let oid = git2::Oid::from_str(sha).map_err(diff_failed)?;
+    ensure_revision_present(repo, codebase, oid)?;
+    repo.find_object(oid, None)
+        .and_then(|object| object.peel_to_tree())
+        .map_err(diff_failed)
+}
 
 /// Write a unified diff between the trees of `old` and `new` to `tx`,
 /// in chunks of roughly `DIFF_CHUNK_SIZE` bytes.
 fn write_diff(
     repo_path: &std::path::Path,
+    codebase: &CodebaseName,
     old: &str,
     new: &str,
     path: Option<&str>,
     tx: &tokio::sync::mpsc::Sender<DiffChunk>,
-) -> std::result::Result<(), git2::Error> {
+) -> Result<()> {
     const DIFF_CHUNK_SIZE: usize = 8192;
 
-    let repo = git2::Repository::open(repo_path)?;
-    let old_tree = repo
-        .find_object(git2::Oid::from_str(old)?, None)?
-        .peel_to_tree()?;
-    let new_tree = repo
-        .find_object(git2::Oid::from_str(new)?, None)?
-        .peel_to_tree()?;
+    let repo = git2::Repository::open(repo_path).map_err(diff_failed)?;
+    let old_tree = revision_tree(&repo, codebase, old)?;
+    let new_tree = revision_tree(&repo, codebase, new)?;
     let mut opts = git2::DiffOptions::new();
     if let Some(path) = path {
         opts.pathspec(path);
     }
-    let mut diff = repo.diff_tree_to_tree(Some(&old_tree), Some(&new_tree), Some(&mut opts))?;
-    diff.find_similar(None)?;
+    let mut diff = repo
+        .diff_tree_to_tree(Some(&old_tree), Some(&new_tree), Some(&mut opts))
+        .map_err(diff_failed)?;
+    diff.find_similar(None).map_err(diff_failed)?;
 
     let mut buf = Vec::with_capacity(DIFF_CHUNK_SIZE);
     let mut client_gone = false;
@@ -165,7 +179,7 @@ fn write_diff(
     if client_gone {
         return Ok(());
     }
-    result?;
+    result.map_err(diff_failed)?;
     if !buf.is_empty() {
         let _ = tx.blocking_send(Ok(buf.into()));
     }
