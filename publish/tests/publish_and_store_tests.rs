@@ -3,9 +3,9 @@ use std::sync::Mutex;
 
 use breezyshim::RevisionId;
 use janitor::test_with_database;
-use janitor::vcs::VcsManager;
+use janitor::vcs::{LocalGitVcsManager, VcsManager};
 use janitor_publish::rate_limiter::{NonRateLimiter, RateLimiter};
-use janitor_publish::{publish_and_store, PublishWorker};
+use janitor_publish::{publish_and_store, publish_from_policy, PublishWorker};
 use janitor_types::publish::Mode;
 use janitor_types::{Campaign, CodebaseName, RunId, VcsType};
 use sqlx::PgPool;
@@ -123,5 +123,68 @@ test_with_database! {
         let run = make_run("main", Some("rev-tip"));
         let err = publish_main_role(test_db.pool(), &run).await.unwrap_err();
         assert_eq!(err.to_string(), "no VcsManager registered for vcs_type Some(Git)");
+    }
+}
+
+test_with_database! {
+    schema = Core;
+    async fn publish_from_policy_retries_a_failure_but_not_a_success(test_db: TestDatabase) {
+        let pool = test_db.pool();
+        sqlx::raw_sql(
+            "INSERT INTO codebase (name, branch_url, url, vcs_type) VALUES
+             ('cb-1', 'https://example.invalid/cb-1', 'https://example.invalid/cb-1', 'git');
+             INSERT INTO change_set (id, campaign) VALUES ('cs-1', 'lintian-fixes');
+             INSERT INTO run (id, codebase, campaign, command, result_code, change_set,
+                              logfilenames)
+             VALUES ('run-1', 'cb-1', 'lintian-fixes', 'noop', 'success', 'cs-1', '{}')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let run = make_run("main", Some("rev-tip"));
+        let campaign =
+            protobuf::text_format::parse_from_str(r#"name: "lintian-fixes" command: "noop""#)
+                .unwrap();
+        let differ = "http://differ.invalid".parse().unwrap();
+        let worker = PublishWorker::new(None, None, differ, None, None);
+        // An empty VCS store, so every attempt fails on the missing result branch.
+        let store = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("empty-vcs-store");
+        let vcs_managers: HashMap<VcsType, Box<dyn VcsManager>> =
+            HashMap::from([(VcsType::Git, Box::new(LocalGitVcsManager::new(store)) as _)]);
+        let limiter: Mutex<Box<dyn RateLimiter>> = Mutex::new(Box::new(NonRateLimiter));
+        let target = "https://example.invalid/cb-1".parse().unwrap();
+        let publish_and_count = || async {
+            let mode = publish_from_policy(
+                pool,
+                None,
+                &campaign,
+                &worker,
+                &limiter,
+                &vcs_managers,
+                &run,
+                "main",
+                None,
+                &target,
+                Mode::Push,
+                None,
+                "noop",
+                false,
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(mode, None);
+            let query = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM publish");
+            query.fetch_one(pool).await.unwrap()
+        };
+
+        assert_eq!(publish_and_count().await, 1);
+        assert_eq!(publish_and_count().await, 2, "a failure is retried");
+        sqlx::query("UPDATE publish SET result_code = 'success'")
+            .execute(pool)
+            .await
+            .unwrap();
+        assert_eq!(publish_and_count().await, 2, "a success is not repeated");
     }
 }
