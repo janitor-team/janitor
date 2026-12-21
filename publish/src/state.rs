@@ -175,7 +175,7 @@ pub(crate) async fn check_last_published(
     let row: Option<(Option<chrono::DateTime<chrono::Utc>>,)> =
         sqlx::query_as(sqlx::AssertSqlSafe(
             &*r###"
-SELECT timestamp from publish left join run on run.revision = publish.revision
+SELECT (timestamp AT TIME ZONE 'UTC') from publish left join run on run.revision = publish.revision
 WHERE run.campaign = $1 and run.codebase = $2 AND publish.result_code = 'success'
 order by timestamp desc limit 1
 "###,
