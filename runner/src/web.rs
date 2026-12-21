@@ -4466,9 +4466,20 @@ async fn assign_work_internal(
         // Record the host in Redis so `next_queue_item_with_rate_limiting`
         // skips it until the forge-supplied `retry_after`. Fall back
         // to a conservative 30 minutes if the forge didn't include a
-        // Retry-After header.
-        let wait_secs = retry_after.unwrap_or(1800.0).max(0.0);
-        let until = chrono::Utc::now() + chrono::Duration::seconds(wait_secs as i64);
+        // Retry-After header, or sent one that ends after year 9999.
+        let now = chrono::Utc::now();
+        let default_wait = chrono::Duration::minutes(30);
+        let wait = match retry_after {
+            None => default_wait,
+            Some(secs) => {
+                janitor::vcs::retry_after_duration(now, secs.max(0.0)).unwrap_or_else(|| {
+                    log::error!("Forge {} sent an unusable Retry-After: {}", host, secs);
+                    default_wait
+                })
+            }
+        };
+        let wait_secs = wait.num_seconds();
+        let until = now + wait;
         MetricsCollector::record_rate_limited_host(&host);
         if let Err(e) = state.database.rate_limit_host(&host, until).await {
             log::warn!("Failed to record rate-limit for host {}: {}", host, e);
