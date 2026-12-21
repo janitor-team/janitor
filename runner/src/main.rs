@@ -76,6 +76,18 @@ async fn main() -> Result<(), i32> {
     // subscriber here (LoggingArgs::init installs env_logger, which
     // conflicts with the tracing-subscriber registry later).
 
+    // The forge connectors are breezy plugins. Without them get_forge
+    // answers UnsupportedForge for every branch and no run is resumed
+    // from its merge proposal.
+    tokio::task::spawn_blocking(|| {
+        let _ = breezyshim::plugin::load_plugins();
+    })
+    .await
+    .map_err(|e| {
+        eprintln!("Failed to load breezy plugins: {}", e);
+        1
+    })?;
+
     let unused_flags = [
         ("--pre-check", args.pre_check.is_some()),
         ("--post-check", args.post_check.is_some()),
