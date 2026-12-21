@@ -977,10 +977,7 @@ db_test! {
 }
 
 db_test! {
-    async fn test_admin_diff_missing_commit_500(test_db: TestDatabase) {
-        // There is no precheck for revision presence; the diff itself
-        // fails, which surfaces as 500 "git diff failed: ..." matching
-        // Python.
+    async fn test_admin_diff_missing_commit_404(test_db: TestDatabase) {
         seed_codebase(test_db.pool(), "codebase").await;
 
         let tmp = TempDir::new().unwrap();
@@ -993,12 +990,14 @@ db_test! {
         let missing = "0123456789abcdef0123456789abcdef01234567";
         let resp = get(&app, &format!("/codebase/diff?old={}&new={}", missing, missing
         )).await;
-        assert_eq!(resp.status(), 500);
-        let body = body_text(resp).await;
-        assert!(
-            body.starts_with("git diff failed:"),
-            "expected 'git diff failed:' prefix, got: {}",
-            body
+        assert_eq!(resp.status(), 404);
+        assert_eq!(
+            resp.headers().get("X-Janitor-Error").unwrap(),
+            "revision-not-found"
+        );
+        assert_eq!(
+            body_text(resp).await,
+            format!("Revision not found in codebase: {}", missing)
         );
     }
 }
