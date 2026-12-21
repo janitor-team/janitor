@@ -3079,6 +3079,8 @@ pub struct AppState {
     pub forge_rate_limiter: Arc<RwLock<HashMap<String, chrono::DateTime<Utc>>>>,
     /// Optional limit on the number of pushes.
     pub push_limit: Option<usize>,
+    /// Optional limit on the number of runs published per cycle.
+    pub publish_limit: Option<usize>,
     /// Optional Redis connection manager.
     pub redis: Option<RedisConnectionManager>,
     /// Redis manager for pub/sub operations.

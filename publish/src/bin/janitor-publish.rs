@@ -58,6 +58,10 @@ struct Args {
     #[clap(long)]
     push_limit: Option<usize>,
 
+    /// Limit number of runs published per cycle, in any mode.
+    #[clap(long)]
+    publish_limit: Option<usize>,
+
     /// Require a binary diff when publishing merge requests.
     #[clap(long)]
     require_binary_diff: bool,
@@ -266,6 +270,7 @@ async fn main() -> Result<(), i32> {
         bucket_rate_limiter: Arc::new(bucket_rate_limiter),
         forge_rate_limiter,
         push_limit: args.push_limit,
+        publish_limit: args.publish_limit,
         config,
         redis: redis_async_connection,
         redis_manager,
