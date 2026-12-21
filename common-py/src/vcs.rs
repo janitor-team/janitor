@@ -333,7 +333,8 @@ pub fn open_branch_ext(
             .map(|p| p as &dyn breezyshim::controldir::PyProber)
             .collect::<Vec<_>>()
     });
-    let result = janitor::vcs::open_branch_ext(&vcs_url, transports.as_mut(), probers.as_deref());
+    let result =
+        janitor::vcs::open_branch_ext(&vcs_url, transports.as_mut(), probers.as_deref(), None);
     // Give the caller's list the transports the open added, like breezy does.
     if let (Some(list), Some(transports)) = (possible_transports, transports) {
         list.set_slice(0, list.len(), PyList::new(list.py(), transports)?.as_any())?;
