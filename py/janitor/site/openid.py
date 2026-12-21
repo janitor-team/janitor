@@ -65,6 +65,16 @@ def _require_openid_config(request):
     return config
 
 
+def _oauth2_client_setting(request, name):
+    """Return the OAuth2 client_id or client_secret, or raise if it is not set."""
+    value = getattr(request.app["config"].oauth2_provider, name) or os.environ.get(
+        f"OAUTH2_{name.upper()}"
+    )
+    if not value:
+        raise web.HTTPServiceUnavailable(text=f"no OAuth2 {name} configured")
+    return value
+
+
 @web.middleware
 async def openid_middleware(request, handler):
     session_id = request.cookies.get("session_id")
@@ -114,10 +124,8 @@ async def handle_oauth_callback(request):
     )
     params = {
         "code": code,
-        "client_id": request.app["config"].oauth2_provider.client_id
-        or os.environ["OAUTH2_CLIENT_ID"],
-        "client_secret": request.app["config"].oauth2_provider.client_secret
-        or os.environ["OAUTH2_CLIENT_SECRET"],
+        "client_id": _oauth2_client_setting(request, "client_id"),
+        "client_secret": _oauth2_client_setting(request, "client_secret"),
         "grant_type": "authorization_code",
         "redirect_uri": str(redirect_uri),
     }
@@ -242,8 +250,7 @@ async def handle_login(request):
         _require_openid_config(request)["authorization_endpoint"]
     ).with_query(
         {
-            "client_id": request.app["config"].oauth2_provider.client_id
-            or os.environ["OAUTH2_CLIENT_ID"],
+            "client_id": _oauth2_client_setting(request, "client_id"),
             "redirect_uri": str(
                 (request.app["external_url"] or request.url).join(callback_path)
             ),

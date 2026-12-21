@@ -9,9 +9,12 @@ from collections.abc import Callable
 import aiohttp
 import pytest
 from aiohttp import web
+from yarl import URL
 
+from janitor.config import read_string
 from janitor.site.openid import (
     discover_openid_config,
+    handle_login,
     openid_retry_delays,
     retry_openid_discovery,
 )
@@ -174,3 +177,34 @@ def test_openid_retry_delays():
         300,
         300,
     ]
+
+
+async def _login_client(aiohttp_client, config):
+    app = web.Application()
+    app.router.add_get("/login", handle_login, name="login")
+    app.router.add_get("/oauth/callback", handle_login, name="oauth2-callback")
+    app["openid_config"] = OPENID_CONFIGURATION
+    app["external_url"] = None
+    app["config"] = read_string(config)
+    return await aiohttp_client(app)
+
+
+async def test_login_redirects_to_provider(aiohttp_client):
+    client = await _login_client(
+        aiohttp_client,
+        'oauth2_provider { base_url: "https://provider.example/" client_id: "site" }',
+    )
+    resp = await client.get("/login", allow_redirects=False)
+    assert resp.status == 302
+    location = URL(resp.headers["Location"])
+    assert location.with_query(None) == URL("https://provider.example/authorize")
+    assert location.query["client_id"] == "site"
+
+
+async def test_login_without_client_id(aiohttp_client):
+    client = await _login_client(
+        aiohttp_client, 'oauth2_provider { base_url: "https://provider.example/" }'
+    )
+    resp = await client.get("/login", allow_redirects=False)
+    assert resp.status == 503
+    assert await resp.text() == "no OAuth2 client_id configured"
