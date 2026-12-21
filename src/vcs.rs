@@ -652,7 +652,7 @@ fn unsupported_vcs_code(description: &str) -> Option<&'static str> {
     .map(|(_, code)| code)
 }
 
-fn convert_branch_exception(vcs_url: &Url, e: BranchOpenError) -> BranchOpenFailure {
+pub fn convert_branch_exception(vcs_url: &Url, e: BranchOpenError) -> BranchOpenFailure {
     match e {
         BranchOpenError::RateLimited {
             retry_after,
