@@ -374,4 +374,29 @@ mod tests {
             serde_json::to_value(&failure).unwrap()
         );
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_unshare_tarball() {
+        let args =
+            Args::try_parse_from(["janitor-dist", "--unshare-tarball=/srv/sid.tar.zst"]).unwrap();
+        assert_eq!(
+            Some(PathBuf::from("/srv/sid.tar.zst")),
+            args.unshare_tarball
+        );
+        assert_eq!(None, args.schroot);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_unshare_tarball_conflicts_with_schroot() {
+        let err = Args::try_parse_from([
+            "janitor-dist",
+            "--unshare-tarball=/srv/sid.tar.zst",
+            "--schroot=sid",
+        ])
+        .err()
+        .unwrap();
+        assert_eq!(clap::error::ErrorKind::ArgumentConflict, err.kind());
+    }
 }
