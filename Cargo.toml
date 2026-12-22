@@ -137,3 +137,7 @@ gcs = ["object_store/gcp"]
 testing = ["sqlx/postgres", "sqlx/runtime-tokio", "sqlx/tls-rustls-aws-lc-rs"]
 otlp = ["dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry"]
 utoipa = ["dep:utoipa", "janitor-types/utoipa"]
+
+
+[patch.crates-io]
+silver-platter = { git = "https://github.com/jelmer/silver-platter", tag = "v0.8.10" }
