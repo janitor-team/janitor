@@ -696,6 +696,7 @@ pub fn publish(
             });
         }
     }
+    std::mem::drop(target_lock);
 
     let labels = if forge
         .as_ref()
@@ -812,7 +813,6 @@ pub fn publish(
             description: "No changes to propose; changes made independently upstream?".to_string(),
         }),
         Ok(publish_result) => {
-            std::mem::drop(target_lock);
             std::mem::drop(source_lock);
             Ok((
                 PublishOneResult {
