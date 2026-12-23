@@ -705,6 +705,36 @@ test_with_database! {
     }
 }
 
+test_with_database! {
+    schema = Core;
+    async fn run_variables(test_db: TestDatabase) {
+        seed_codebase_and_run(test_db.pool(), "cb-1", "lintian-fixes").await;
+        sqlx::query("UPDATE run SET result = '{\"applied\": 2}' WHERE id = 'run-1'")
+            .execute(test_db.pool())
+            .await
+            .unwrap();
+        let app = build_app(test_db.pool().clone()).await;
+        let (status, body) = get_json(app.clone(), "/run/run-1/variables?role=upstream").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "log_id": "run-1",
+                "campaign": "lintian-fixes",
+                "role": "upstream",
+                "codebase": "cb-1",
+                "applied": 2,
+                "codemod": {"applied": 2},
+            })
+        );
+        let (status, body) = get_json(app.clone(), "/run/run-1/variables").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["role"], "main");
+        let (status, _) = get_json(app, "/run/run-2/variables").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+}
+
 async fn get_json(app: axum::Router, uri: &str) -> (StatusCode, serde_json::Value) {
     let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
     let resp = app.oneshot(req).await.unwrap();

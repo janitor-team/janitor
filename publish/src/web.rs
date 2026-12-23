@@ -2381,6 +2381,56 @@ struct RunDetails {
     inactive: bool,
 }
 
+/// Query parameters of `GET /run/{id}/variables`.
+#[derive(serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+struct VariablesQuery {
+    /// Role of the branch, `main` if not set.
+    role: Option<Role>,
+}
+
+/// `GET /run/{id}/variables`: the variables the merge proposal
+/// description templates get for a run, without the build diff.
+#[utoipa::path(
+    get,
+    path = "/run/{id}/variables",
+    params(("id" = RunId, Path, description = "Run id"), VariablesQuery),
+    responses(
+        (status = 200, description = "Template variables", body = Object),
+        (status = 404, description = "No such run", body = NotFoundResponse),
+        (status = 500, description = "Database error", body = ErrorResponse),
+    )
+)]
+async fn get_variables(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<RunId>,
+    Query(query): Query<VariablesQuery>,
+) -> Response {
+    let run = match crate::state::get_run(&state.conn, &id).await {
+        Ok(Some(run)) => run,
+        Ok(None) => {
+            return not_found(NotFoundResponse {
+                reason: "No such run".to_string(),
+                run_id: Some(id),
+                ..Default::default()
+            });
+        }
+        Err(e) => {
+            log::error!("Failed to load run {} for variables: {}", id, e);
+            return error_response(StatusCode::INTERNAL_SERVER_ERROR, "Database error");
+        }
+    };
+    Json(crate::publish_one::description_variables(
+        &run.id,
+        &run.campaign,
+        query.role.as_deref().unwrap_or("main"),
+        run.result.as_ref().unwrap_or(&serde_json::Value::Null),
+        Some(&crate::template_extra_context(&run)),
+        None,
+    ))
+    .into_response()
+}
+
 /// `GET /blockers/{run_id}`: diagnose why a run isn't being published.
 ///
 /// Each top-level key in the response is a Blocker with a `result`
@@ -2709,6 +2759,7 @@ fn routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(get_rate_limit))
         .routes(routes!(get_all_rate_limits))
         .routes(routes!(get_blockers))
+        .routes(routes!(get_variables))
         .routes(routes!(metrics_handler))
 }
 

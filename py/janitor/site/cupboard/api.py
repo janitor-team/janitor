@@ -287,6 +287,17 @@ async def handle_run_reprocess_logs(request):
     )
 
 
+@docs(
+    summary="Get the merge proposal template variables of a run",
+    responses={"200": {"description": "publisher response"}},
+)
+@routes.get("/run/{run_id}/variables", name="run-variables")
+async def handle_run_variables(request):
+    run_id = request.match_info["run_id"]
+    url = URL(request.app["publisher_url"]) / "run" / run_id / "variables"
+    return await request_backend(request, "GET", url, "publisher", params=request.query)
+
+
 class ReprocessLogsSchema(ReprocessOptionsSchema):
     run_id = fields.List(fields.Str())
     campaign = fields.Str()
