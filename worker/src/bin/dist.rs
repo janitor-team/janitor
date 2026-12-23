@@ -399,4 +399,22 @@ mod tests {
         .unwrap();
         assert_eq!(clap::error::ErrorKind::ArgumentConflict, err.kind());
     }
+
+    #[test]
+    fn test_run_returns_failure() {
+        let td = tempfile::tempdir().unwrap();
+        let missing = td.path().join("missing");
+        let args = Args::try_parse_from([
+            "janitor-dist",
+            &format!("--directory={}", missing.display()),
+        ])
+        .unwrap();
+        assert_eq!(
+            Err(failure(
+                "io-error",
+                "No such file or directory (os error 2)"
+            )),
+            run(args)
+        );
+    }
 }
