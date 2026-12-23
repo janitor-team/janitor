@@ -624,7 +624,7 @@ dependencies = [
  "byteorder",
  "chrono",
  "crc32fast",
- "fancy-regex 0.17.0",
+ "fancy-regex 0.16.2",
  "flate2",
  "hostname",
  "indexmap 2.14.2",
@@ -964,7 +964,7 @@ dependencies = [
  "debian-control",
  "debversion",
  "env_logger 0.11.11",
- "fancy-regex 0.17.0",
+ "fancy-regex 0.16.2",
  "inventory",
  "lazy-regex",
  "lazy_static",
@@ -1997,17 +1997,6 @@ name = "fancy-regex"
 version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "998b056554fbe42e03ae0e152895cd1a7e1002aec800fdc6635d20270260c46f"
-dependencies = [
- "bit-set 0.8.0",
- "regex-automata",
- "regex-syntax",
-]
-
-[[package]]
-name = "fancy-regex"
-version = "0.17.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72cf461f865c862bb7dc573f643dd6a2b6842f7c30b07882b56bd148cc2761b8"
 dependencies = [
  "bit-set 0.8.0",
  "regex-automata",
@@ -4649,8 +4638,7 @@ dependencies = [
 [[package]]
 name = "ognibuild"
 version = "0.2.24"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72fb9f5cc1717db98195390c323f3e037a0c70fe32188d6fd33b1304d8d50733"
+source = "git+https://github.com/jelmer/ognibuild?rev=b8287e85b37c62ecac4a1077e756c8f6cfabd409#b8287e85b37c62ecac4a1077e756c8f6cfabd409"
 dependencies = [
  "apt-sources",
  "axum",
