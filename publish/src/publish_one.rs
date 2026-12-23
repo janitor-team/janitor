@@ -673,7 +673,7 @@ pub fn publish(
     };
 
     let target_lock = target_branch.lock_read();
-    let source_lock = source_branch.lock_read();
+    let source_lock = source_branch.lock_write();
 
     match merge_conflicts(&target_branch, &source_branch, stop_revision) {
         Ok(true) => {
