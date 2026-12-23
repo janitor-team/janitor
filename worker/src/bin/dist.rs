@@ -18,6 +18,11 @@ struct Args {
     /// Schroot to use
     schroot: Option<String>,
 
+    #[cfg(target_os = "linux")]
+    #[clap(long, env = "UNSHARE_TARBALL", conflicts_with = "schroot")]
+    /// Root filesystem tarball to run in, unpacked into a user namespace
+    unshare_tarball: Option<PathBuf>,
+
     #[clap(short, long, default_value = "..")]
     /// Directory to write to
     target_dir: PathBuf,
@@ -100,6 +105,15 @@ fn main() -> Result<(), i32> {
     let mut session: Box<dyn Session> = if let Some(schroot) = args.schroot {
         match ognibuild::session::schroot::SchrootSession::new(&schroot, None) {
             Ok(session) => Box::new(session),
+            Err(e) => report_session_failure(e),
+        }
+    } else if let Some(tarball) = args.unshare_tarball {
+        match ognibuild::session::unshare::UnshareSession::from_tarball(&tarball) {
+            Ok(session) => {
+                // apt and the upstream build need to download things.
+                session.set_isolate_network(false);
+                Box::new(session)
+            }
             Err(e) => report_session_failure(e),
         }
     } else {
