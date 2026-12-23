@@ -108,12 +108,11 @@ impl RepositoryManager {
                 None => continue,
             };
             let path = entry.path();
-            let repo = match Repository::open_bare(&path) {
-                Ok(r) => r,
-                Err(_) => continue,
-            };
-            let has_ref = match repo.references() {
-                Ok(mut refs) => refs.next().is_some(),
+            if !path.join("HEAD").is_file() {
+                continue;
+            }
+            let has_ref = match has_refs(&path) {
+                Ok(has_ref) => has_ref,
                 Err(e) => {
                     tracing::warn!("failed to enumerate refs for {}: {}", name, e);
                     continue;
@@ -128,6 +127,41 @@ impl RepositoryManager {
         repos.sort();
         Ok(repos)
     }
+}
+
+/// Whether the bare repository at `path` has any refs.
+///
+/// This looks at the files rather than opening the repository, which is
+/// too slow to do for every repository on each listing.
+fn has_refs(path: &Path) -> std::io::Result<bool> {
+    match std::fs::read_to_string(path.join("packed-refs")) {
+        Ok(packed) => {
+            if packed
+                .lines()
+                .any(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with('^'))
+            {
+                return Ok(true);
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    has_loose_refs(&path.join("refs"))
+}
+
+fn has_loose_refs(dir: &Path) -> std::io::Result<bool> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() || has_loose_refs(&entry.path())? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -236,6 +270,37 @@ mod tests {
         assert_eq!(
             manager.list_repositories().unwrap(),
             vec!["real-repo".to_string()]
+        );
+    }
+
+    #[test]
+    fn test_list_repositories_includes_repos_with_packed_refs() {
+        let temp_dir = TempDir::new().unwrap();
+        let manager = RepositoryManager::new(temp_dir.path().to_path_buf());
+
+        for name in ["packed", "packed-header-only"] {
+            manager
+                .open_or_create(&CodebaseName::new(name).unwrap())
+                .unwrap();
+        }
+        let header = "# pack-refs with: peeled fully-peeled sorted \n";
+        std::fs::write(
+            temp_dir.path().join("packed").join("packed-refs"),
+            format!("{header}4b825dc642cb6eb9a060e54bf8d69288fbee4904 refs/heads/main\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            temp_dir
+                .path()
+                .join("packed-header-only")
+                .join("packed-refs"),
+            header,
+        )
+        .unwrap();
+
+        assert_eq!(
+            manager.list_repositories().unwrap(),
+            vec!["packed".to_string()]
         );
     }
 
