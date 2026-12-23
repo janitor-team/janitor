@@ -278,7 +278,12 @@ async fn list_repositories(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
 ) -> Result<Response> {
-    let repos = state.repo_manager.list_repositories()?;
+    // Listing opens every repository to check for refs, so keep it off
+    // the async runtime threads.
+    let repo_manager = state.repo_manager.clone();
+    let repos = tokio::task::spawn_blocking(move || repo_manager.list_repositories())
+        .await
+        .map_err(|e| GitStoreError::Other(e.into()))??;
     let accept_header = headers.get(header::ACCEPT).and_then(|h| h.to_str().ok());
 
     let Some(kind) = negotiate_content_type(accept_header) else {
