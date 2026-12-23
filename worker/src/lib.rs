@@ -1248,6 +1248,11 @@ fn push_error_to_worker_failure(e: BrzError, stage: Vec<String>) -> WorkerFailur
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A codemod that adds a file and says what it did. Changes that are
+    /// left uncommitted without a description can not be committed.
+    const CHANGE_SCRIPT: &str =
+        r#"echo foo > bar; echo "{\"description\": \"Add bar\"}" > $SVP_RESULT"#;
     use crate::WorkerFailure;
     use breezyshim::controldir;
     use janitor_types::api::worker::*;
@@ -1437,7 +1442,7 @@ check:
                 "dep_server_url": serde_json::Value::Null,
             }),
             HashMap::new(),
-            "sh -c 'echo foo > bar'",
+            &format!("sh -c '{}'", CHANGE_SCRIPT),
             &output_dir,
             &mut metadata,
             &Url::from_directory_path(tmp_path.join("target")).unwrap(),
@@ -1515,9 +1520,9 @@ check:
                 command: Some(vec![
                     "sh".to_owned(),
                     "-c".to_owned(),
-                    "echo foo > bar".to_owned()
+                    CHANGE_SCRIPT.to_owned()
                 ]),
-                description: Some("".to_string()),
+                description: Some("Add bar".to_string()),
                 main_branch_revision: Some(old_revid),
                 refreshed: Some(false),
                 remotes: maplit::hashmap! {
@@ -1580,7 +1585,7 @@ check:
                 "dep_server_url": serde_json::Value::Null,
             }),
             HashMap::new(),
-            "sh -c 'echo foo > bar'",
+            &format!("sh -c '{}'", CHANGE_SCRIPT),
             &output_dir,
             &mut metadata,
             &Url::from_directory_path(tmp_path.join("target")).unwrap(),
