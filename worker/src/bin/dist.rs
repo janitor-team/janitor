@@ -122,20 +122,27 @@ fn report_failure(failure: &DistFailure) {
     }
 }
 
-fn main() -> Result<(), i32> {
+fn main() -> std::process::ExitCode {
     let args = Args::parse();
 
     args.logging.init();
 
     // The session is gone by the time run() returns. Exiting from within it
     // would skip that, leaving the schroot session or unpacked root behind.
-    match run(args) {
-        Ok(()) => Ok(()),
-        Err(DistError::Unsupported) => Err(2),
-        Err(DistError::Failure(failure)) => {
-            report_failure(&failure);
-            Err(1)
-        }
+    let result = run(args);
+    if let Err(DistError::Failure(failure)) = &result {
+        report_failure(failure);
+    }
+    std::process::ExitCode::from(exit_status(&result))
+}
+
+/// The exit status for a result. Callers take 2 to mean that they should
+/// fall back to a plain export.
+fn exit_status(result: &Result<(), DistError>) -> u8 {
+    match result {
+        Ok(()) => 0,
+        Err(DistError::Unsupported) => 2,
+        Err(DistError::Failure(_)) => 1,
     }
 }
 
@@ -398,6 +405,13 @@ mod tests {
         .err()
         .unwrap();
         assert_eq!(clap::error::ErrorKind::ArgumentConflict, err.kind());
+    }
+
+    #[test]
+    fn test_exit_status() {
+        assert_eq!(0, exit_status(&Ok(())));
+        assert_eq!(2, exit_status(&Err(DistError::Unsupported)));
+        assert_eq!(1, exit_status(&Err(failure("io-error", "broken"))));
     }
 
     #[test]
