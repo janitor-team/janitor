@@ -677,6 +677,29 @@ fn is_expected_stdin_close(kind: std::io::ErrorKind) -> bool {
     )
 }
 
+/// Wait until `feeder` has handed the request body to git, and return
+/// what git wrote in the meantime, so that it never blocks on a full pipe.
+/// Returns early if git closes its output first.
+async fn read_until_fed(
+    reader: &mut tokio::io::BufReader<tokio::process::ChildStdout>,
+    mut feeder: tokio::task::JoinHandle<()>,
+) -> std::io::Result<bytes::BytesMut> {
+    let mut early = bytes::BytesMut::new();
+    loop {
+        tokio::select! {
+            fed = &mut feeder => {
+                fed.map_err(std::io::Error::other)?;
+                return Ok(early);
+            }
+            n = reader.read_buf(&mut early) => {
+                if n? == 0 {
+                    return Ok(early);
+                }
+            }
+        }
+    }
+}
+
 /// Delegate smart-protocol requests to `git http-backend`.
 pub async fn git_backend(
     State(state): State<crate::web::AppState>,
@@ -819,7 +842,7 @@ pub async fn git_backend(
 
     // Feed the request body to git's stdin, closing it on EOF. A failing
     // read and a failing write are handled separately.
-    if let Some(mut stdin) = process.stdin.take() {
+    let feeder = process.stdin.take().map(|mut stdin| {
         let mut body_stream = body.into_data_stream();
         // A bounded label: is_git_http_subpath only lets a POST through to the two services.
         let service = (method == axum::http::Method::POST).then(|| subpath.clone());
@@ -849,8 +872,8 @@ pub async fn git_backend(
                     }
                 }
             }
-        });
-    }
+        })
+    });
 
     if let Some(stderr) = process.stderr.take() {
         tokio::spawn(async move {
@@ -921,10 +944,21 @@ pub async fn git_backend(
         response = response.header(name, value);
     }
 
+    // git writes its headers before it has read the request, but a proxy
+    // that streams the request stops forwarding it once we answer.
+    let early = match feeder {
+        Some(feeder) => read_until_fed(reader, feeder)
+            .await
+            .map_err(|e| GitStoreError::Other(anyhow::anyhow!("read git body: {}", e)))?,
+        None => bytes::BytesMut::new(),
+    };
+
     let body = if let Some(length) = content_length {
         let mut buf = vec![0u8; length];
+        let have = early.len().min(length);
+        buf[..have].copy_from_slice(&early[..have]);
         reader
-            .read_exact(&mut buf)
+            .read_exact(&mut buf[have..])
             .await
             .map_err(|e| GitStoreError::Other(anyhow::anyhow!("read git body: {}", e)))?;
         Body::from(buf)
@@ -932,7 +966,8 @@ pub async fn git_backend(
         // The stream owns the reaper, so the backend outlives this
         // handler and is only reaped once the body has been sent or
         // the client has gone away.
-        Body::from_stream(reaper.into_stream())
+        let early = (!early.is_empty()).then(|| Ok(early.freeze()));
+        Body::from_stream(futures_util::stream::iter(early).chain(reaper.into_stream()))
     };
 
     Ok(response.body(body)?)

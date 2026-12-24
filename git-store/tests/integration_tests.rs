@@ -774,6 +774,82 @@ db_test! {
     }
 }
 
+// A proxy that streams the request stops forwarding it once the answer
+// starts, so the answer must wait until the whole request has arrived.
+db_test! {
+    async fn test_admin_git_push_answered_after_request_body(test_db: TestDatabase) {
+        seed_codebase(test_db.pool(), "slowpush").await;
+
+        let tmp = TempDir::new().unwrap();
+        let bare = tmp.path().join("slowpush");
+        git2::Repository::init_bare(&bare).unwrap();
+        let state = build_state(&tmp, &test_db, AppRole::Admin).await;
+        let app = web::create_admin_app(state, 0);
+
+        let src = TempDir::new().unwrap();
+        let repo = git2::Repository::init_bare(src.path()).unwrap();
+        let sig = git2::Signature::now("Test", "test@example.com").unwrap();
+        let blob_oid = repo.blob(b"hi\n").unwrap();
+        let mut tb = repo.treebuilder(None).unwrap();
+        tb.insert("hello.txt", blob_oid, 0o100644).unwrap();
+        let tree = repo.find_tree(tb.write().unwrap()).unwrap();
+        let commit = repo.commit(None, &sig, &sig, "init", &tree, &[]).unwrap();
+
+        let command = format!(
+            "{} {} refs/heads/main\0report-status\n",
+            git2::Oid::zero(),
+            commit
+        );
+        let head = format!("{:04x}{}0000", command.len() + 4, command).into_bytes();
+        let mut pack = git2::Buf::new();
+        let mut packbuilder = repo.packbuilder().unwrap();
+        packbuilder.insert_commit(commit).unwrap();
+        packbuilder.write_buf(&mut pack).unwrap();
+        let pack = pack.to_vec();
+
+        // The commands arrive at once, the pack only when released.
+        let (sent, started) = tokio::sync::oneshot::channel();
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let body = futures_util::stream::once(async move {
+            sent.send(()).unwrap();
+            Ok::<_, std::io::Error>(Bytes::from(head))
+        })
+        .chain(futures_util::stream::once(async move {
+            released.await.unwrap();
+            Ok(Bytes::from(pack))
+        }));
+        let req = Request::post("/slowpush/git-receive-pack")
+            .header("Content-Type", "application/x-git-receive-pack-request")
+            .body(Body::from_stream(body))
+            .unwrap();
+        let mut response = Box::pin(app.oneshot(req));
+        tokio::select! {
+            resp = &mut response => panic!("push answered before git read it: {:?}", resp),
+            started = started => started.unwrap(),
+        }
+        if let Ok(resp) = tokio::time::timeout(Duration::from_secs(2), &mut response).await {
+            panic!("push answered before the pack arrived: {:?}", resp);
+        }
+        release.send(()).unwrap();
+
+        let resp = response.await.unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(
+            body_text(resp).await,
+            "000eunpack ok\n0017ok refs/heads/main\n0000"
+        );
+        assert_eq!(
+            git2::Repository::open_bare(&bare)
+                .unwrap()
+                .find_reference("refs/heads/main")
+                .unwrap()
+                .target()
+                .unwrap(),
+            commit
+        );
+    }
+}
+
 db_test! {
     async fn test_public_worker_auth_flows_through(test_db: TestDatabase) {
         // Checks the auth + codebase-exists gate; does not drive a
