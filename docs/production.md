@@ -86,6 +86,31 @@ $ brz gitea-login https://gitea.example.com/
 $ brz launchpad-login janitor-bot
 ```
 
+## Reverse proxy
+
+The site and the cupboard are separate services that share one host name.
+Put a reverse proxy in front of them that sends `/cupboard/` to the public
+port of `janitor-cupboard` (8091 by default) and everything else to the
+public port of `janitor-site` (8090 by default). With nginx:
+
+```
+location /cupboard/ {
+    proxy_pass http://localhost:8091;
+    proxy_set_header Host $http_host;
+}
+
+location / {
+    proxy_pass http://localhost:8090;
+    proxy_set_header Host $http_host;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+}
+```
+
+Pass the same `--external-url` to both. The cupboard relies on the site for
+logging in and for the `/api/` calls its pages make.
+
 ## Web UI login
 
 The web UI supports OAuth2 login, configured via `oauth2_provider` in
@@ -221,7 +246,7 @@ Password: <generated password>
 (Store this password now; it is not recoverable.)
 ```
 
-This calls the admin-only `POST /cupboard/api/workers` API on the site, which
+This calls the admin-only `POST /cupboard/api/workers` API on the cupboard, which
 generates a random password, stores its hash, and returns the plaintext password once
 in the response. It isn't kept anywhere in recoverable form, so copy it down when it's
 printed.

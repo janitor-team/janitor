@@ -23,8 +23,9 @@ The suite holds the newest build of each package from each campaign in its
 `distribution` block whose components the suite uses.
 
 The archiver serves `/dists/` on its `--public-port` (9915 by default). Have
-your web server send `/dists/` there and everything else to the site, which
-serves the packages themselves.
+your web server send `/dists/` there, on top of the
+[other paths](production.md#reverse-proxy). The site serves the packages
+themselves.
 
 ### Signing
 

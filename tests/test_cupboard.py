@@ -14,6 +14,8 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+import asyncio
+import json
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -22,6 +24,7 @@ import pytest
 from aiohttp import ClientSession, web
 from aiohttp.test_utils import make_mocked_request
 from bs4 import BeautifulSoup
+from fakeredis.aioredis import FakeRedis
 from jinja2 import Environment
 from yarl import URL
 
@@ -47,6 +50,7 @@ from janitor.site.cupboard import (
     routes,
 )
 from janitor.site.cupboard.api import create_app as create_api_app
+from janitor.site.cupboard.main import create_public_app, main_async
 from janitor.site.cupboard.queue import write_queue
 from janitor.site.pkg import primary_log_for_failure_stage, read_log
 
@@ -83,7 +87,7 @@ async def create_client(
     app["external_url"] = URL("http://example.com/")
     app["logfile_manager"] = logfile_manager
     # create_app leaves the jinja globals to its caller, and the production
-    # caller is py/janitor/site/simple.py.
+    # caller is py/janitor/site/cupboard/main.py.
     aiohttp_jinja2.get_env(app).globals.update(TEMPLATE_ENV)
     app.middlewares.insert(0, _user_middleware(user))
     return await aiohttp_client(app)
@@ -1160,3 +1164,87 @@ async def test_api_swagger_documents_all_routes(aiohttp_client, db):
         for route in client.app.router.routes()
         if route.method != "HEAD" and not (route.name or "").startswith("swagger.")
     }
+
+
+@pytest.mark.parametrize("setting", ["campaign", "artifact_location", "redis_location"])
+async def test_main_without_setting(tmp_path, setting):
+    lines = {
+        "campaign": 'campaign { name: "lintian-fixes" }',
+        "artifact_location": f'artifact_location: "{tmp_path}"',
+        "redis_location": 'redis_location: "redis://localhost"',
+    }
+    del lines[setting]
+    path = tmp_path / "janitor.conf"
+    path.write_text("\n".join(lines.values()))
+    with pytest.raises(SystemExit) as e:
+        await main_async(["--config", str(path)])
+    assert e.value.code == f"{path} has no {setting}"
+
+
+async def create_service_client(aiohttp_client, postgresql, tmp_path, redis=None):
+    config = read_config_string(f"""\
+campaign {{ name: "lintian-fixes" }}
+artifact_location: "{tmp_path}"
+database_location: "{postgresql.url()}"
+oauth2_provider {{ base_url: "https://login.example/" }}
+""")
+    app = create_public_app(
+        config,
+        publisher_url="http://localhost:9912/",
+        runner_url="http://localhost:9911/",
+        differ_url="http://localhost:9920/",
+        external_url="https://example.com/",
+        redis=redis or FakeRedis(),
+    )
+    return await aiohttp_client(app)
+
+
+async def test_service_shares_site_sessions(
+    aiohttp_client, postgresql_factory, tmp_path
+):
+    with postgresql_factory() as postgresql:
+        client = await create_service_client(aiohttp_client, postgresql, tmp_path)
+        async with client.app["pool"].acquire() as conn:
+            await conn.execute(
+                "INSERT INTO site_session (id, userinfo) VALUES ($1, $2)",
+                "some-session",
+                {"name": "Alice", "groups": []},
+            )
+        got = []
+        for cookies in [{}, {"session_id": "some-session"}]:
+            resp = await client.get("/cupboard/reprocess-logs", cookies=cookies)
+            got.append(resp.status)
+            client.session.cookie_jar.clear()
+        assert got == [401, 200]
+        resp = await client.get(
+            "/cupboard/reprocess-logs",
+            headers={"Sec-Fetch-Mode": "navigate"},
+            allow_redirects=False,
+        )
+        assert (resp.status, resp.headers["Location"]) == (
+            302,
+            "/login?url=https://example.com/cupboard/reprocess-logs",
+        )
+        await client.close()
+
+
+async def test_service_follows_runner_status(
+    aiohttp_client, postgresql_factory, tmp_path
+):
+    redis = FakeRedis()
+    with postgresql_factory() as postgresql:
+        client = await create_service_client(
+            aiohttp_client, postgresql, tmp_path, redis
+        )
+        link = "http://192.168.1.5:8080/"
+        status = {"processing": [{"worker_link": link}]}
+        for _ in range(100):
+            if await redis.publish("queue", json.dumps(status)):
+                break
+            await asyncio.sleep(0.01)
+        for _ in range(100):
+            if client.app["runner_status"]:
+                break
+            await asyncio.sleep(0.01)
+        assert client.app["runner_status"] == {"processing": [{"worker_link": None}]}
+        await client.close()

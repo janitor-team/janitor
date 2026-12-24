@@ -14,6 +14,13 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+import asyncio
+import functools
+import json
+import logging
+
+from . import create_background_task, hide_private_worker_links
+
 
 def setup_redis(app):
     from redis.asyncio import Redis
@@ -26,6 +33,47 @@ def setup_redis(app):
 
     app.on_startup.append(connect_redis)
     app.on_cleanup.append(disconnect_redis)
+
+
+def setup_redis_listener(app, channels, callback):
+    """Call callback with the channel and the data of each message on channels."""
+    from redis.exceptions import ConnectionError as RedisConnectionError
+    from redis.exceptions import TimeoutError as RedisTimeoutError
+
+    listeners: list[asyncio.Task] = []
+
+    def forward(name, msg):
+        data = json.loads(msg["data"])
+        if name == "queue":
+            for entry in data.get("processing", []):
+                hide_private_worker_links(entry)
+        callback(name, data)
+
+    async def listen(app, name):
+        async def reconnect(e: BaseException, pubsub) -> None:
+            # redis-py reconnects and subscribes again on the next read.
+            if not isinstance(e, (RedisConnectionError, RedisTimeoutError)):
+                raise e
+            logging.warning("Redis %s subscription lost: %s", name, e)
+            await asyncio.sleep(5)
+
+        async with app["redis"].pubsub(ignore_subscribe_messages=True) as ch:
+            await ch.subscribe(name, **{name: functools.partial(forward, name)})
+            await ch.run(exception_handler=reconnect)
+
+    async def start_listeners(app):
+        for name in channels:
+            listeners.append(
+                create_background_task(listen(app, name), f"{name} listening")
+            )
+
+    async def stop_listeners(app):
+        for listener in listeners:
+            listener.cancel()
+        await asyncio.gather(*listeners, return_exceptions=True)
+
+    app.on_startup.append(start_listeners)
+    app.on_shutdown.append(stop_listeners)
 
 
 def setup_gpg(app):

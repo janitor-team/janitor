@@ -1,0 +1,67 @@
+# TODO: config
+# TODO: service discovery
+
+# https://hub.docker.com/_/debian
+FROM docker.io/debian:testing-slim AS build
+MAINTAINER Jelmer Vernooij <jelmer@jelmer.uk>
+
+ARG DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update --yes \
+ && apt-get install --yes --no-install-recommends \
+        auto-apt-proxy \
+        iproute2 \
+ && apt-get upgrade --yes \
+ && apt-get satisfy --yes --no-install-recommends \
+       ## Standard packages: ./CONTRIBUTING.md
+        cargo \
+        g++ \
+        gcc \
+        libclang-dev \
+        libpython3-dev \
+        libssl-dev \
+        nettle-dev \
+        pkg-config \
+        protobuf-compiler \
+       ## Extra packages
+        python3-pip \
+        python3-venv \
+ && apt-get clean
+
+RUN python3 -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+COPY . /code
+
+RUN pip3 install --upgrade "/code[gcp,site]" \
+ && rm -rf /code
+
+FROM docker.io/debian:testing-slim
+MAINTAINER Jelmer Vernooij <jelmer@jelmer.uk>
+
+ARG DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update --yes \
+ && apt-get install --yes --no-install-recommends \
+        auto-apt-proxy \
+ && apt-get upgrade --yes \
+ && apt-get satisfy --yes --no-install-recommends \
+        ca-certificates \
+        libjs-chart.js \
+        libjs-jquery-datatables \
+        libjs-jquery-typeahead \
+        libjs-moment \
+        libssl3 \
+        libzstd1 \
+        python3 \
+ && apt-get clean \
+ && rm -rf /var/lib/apt/lists/*
+
+COPY --from=build /opt/venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+EXPOSE 8081
+
+EXPOSE 8091
+
+ENTRYPOINT ["janitor-cupboard", "--port=8081", "--public-port=8091", "--host="]
