@@ -25,6 +25,8 @@ pub mod debian;
 
 pub mod generic;
 
+pub mod kill;
+
 pub mod vcs;
 
 pub mod web;
@@ -36,6 +38,8 @@ pub struct AppState {
     pub output_directory: Option<std::path::PathBuf>,
     pub assignment: Option<janitor_types::api::worker::Assignment>,
     pub metadata: Option<Metadata>,
+    /// Whether the run for the current assignment was killed on request.
+    pub killed: bool,
 }
 
 pub fn is_gce_instance() -> std::io::Result<bool> {
@@ -985,6 +989,14 @@ impl From<client::UploadFailure> for SingleItemError {
     }
 }
 
+/// Result to report for a run whose processes were killed on request,
+/// whatever failure that happened to cause.
+fn killed_metadata(mut metadata: Metadata) -> Metadata {
+    metadata.code = Some("killed".to_string());
+    metadata.description = Some("Run was killed on request".to_string());
+    metadata
+}
+
 pub async fn process_single_item(
     client: &crate::client::Client,
     my_url: Option<&Url>,
@@ -1000,7 +1012,11 @@ pub async fn process_single_item(
         .get_assignment(my_url, node_name, jenkins_build_url, codebase, campaign)
         .await?;
 
-    state.write().unwrap().assignment = Some(assignment.clone());
+    {
+        let mut state = state.write().unwrap();
+        state.assignment = Some(assignment.clone());
+        state.killed = false;
+    }
 
     log::debug!("Got back assignment: {:?}", &assignment);
 
@@ -1149,6 +1165,12 @@ pub async fn process_single_item(
                 ..Metadata::default()
             }
         }
+    };
+
+    let metadata = if state.read().unwrap().killed {
+        killed_metadata(metadata)
+    } else {
+        metadata
     };
 
     let result = client

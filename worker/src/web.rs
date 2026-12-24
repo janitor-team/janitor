@@ -72,27 +72,72 @@ async fn index(State(state): State<Arc<RwLock<AppState>>>) -> Response {
     }
 }
 
+/// How long killed processes get to exit before they are killed outright.
+const KILL_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
+
 #[utoipa::path(
     post,
     path = "/kill",
     responses(
+        (status = 200, description = "The processes of the run were signalled", body = String, content_type = "text/plain"),
         (status = 410, description = "No run in progress", body = String, content_type = "text/plain"),
-        (status = 501, description = "Killing runs is not supported yet", body = String, content_type = "text/plain"),
+        (status = 500, description = "Unable to signal the processes of the run", body = String, content_type = "text/plain"),
     )
 )]
 async fn kill(State(state): State<Arc<RwLock<AppState>>>) -> Response {
-    // There is no cancellation handle threaded through run_worker's actual
-    // command execution yet, so an in-progress build cannot be forcibly
-    // stopped from here. Reporting this honestly (501) rather than 404ing
-    // lets the runner's existing "kill not supported" handling deal with
-    // it cleanly instead of crashing on an unexpected response.
-    if state.read().unwrap().assignment.is_none() {
-        // The run existed but is gone now (e.g. this worker restarted
-        // since the run was assigned) - GONE fits that better than
-        // NOT_FOUND.
-        return (StatusCode::GONE, "no run in progress").into_response();
-    }
-    (StatusCode::NOT_IMPLEMENTED, "kill is not yet supported").into_response()
+    kill_run(state, nix::unistd::Pid::from_raw(std::process::id() as i32))
+}
+
+/// Stop the run in progress by signalling the descendants of `root`.
+///
+/// The run then fails by itself and is reported as killed.
+fn kill_run(state: Arc<RwLock<AppState>>, root: nix::unistd::Pid) -> Response {
+    use nix::sys::signal::Signal;
+
+    let run_id = {
+        let mut state = state.write().unwrap();
+        let Some(assignment) = state.assignment.as_ref() else {
+            // The run existed but is gone now (e.g. this worker restarted
+            // since the run was assigned) - GONE fits that better than
+            // NOT_FOUND.
+            return (StatusCode::GONE, "no run in progress").into_response();
+        };
+        let run_id = assignment.id.clone();
+        state.killed = true;
+        run_id
+    };
+
+    let count = match crate::kill::signal_descendants(root, Signal::SIGTERM) {
+        Ok(count) => count,
+        Err(e) => {
+            log::error!("Failed to kill run {}: {}", run_id, e);
+            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+        }
+    };
+    log::info!("Killing run {}: terminated {} processes", run_id, count);
+
+    tokio::spawn(async move {
+        tokio::time::sleep(KILL_GRACE).await;
+        // Leave the processes of a later run alone.
+        let same_run = {
+            let state = state.read().unwrap();
+            state.killed && state.assignment.as_ref().map(|a| &a.id) == Some(&run_id)
+        };
+        if !same_run {
+            return;
+        }
+        match crate::kill::signal_descendants(root, Signal::SIGKILL) {
+            Ok(0) => {}
+            Ok(count) => log::warn!("Run {}: killed {} lingering processes", run_id, count),
+            Err(e) => log::error!(
+                "Failed to kill lingering processes of run {}: {}",
+                run_id,
+                e
+            ),
+        }
+    });
+
+    (StatusCode::OK, format!("terminated {} processes", count)).into_response()
 }
 
 #[utoipa::path(
@@ -627,17 +672,27 @@ mod tests {
             });
         };
 
-        let app = super::app(state.clone());
-        let request = Request::builder()
-            .method(axum::http::Method::POST)
-            .uri("/kill")
-            .body(Body::empty())
+        let mut shell = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("sleep 600 & echo started; wait $!")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
             .unwrap();
-        let response = app.oneshot(request).await.unwrap();
-        assert_eq!(response.status(), 501);
+        let mut started = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(shell.stdout.take().unwrap()),
+            &mut started,
+        )
+        .unwrap();
+        assert_eq!(started, "started\n");
 
-        let body = get_body(response).await;
-        assert_eq!(body, "kill is not yet supported");
+        // Only signal below the shell: other tests have children too.
+        let response = kill_run(state.clone(), nix::unistd::Pid::from_raw(shell.id() as i32));
+        assert_eq!(response.status(), 200);
+        assert_eq!(get_body(response).await, "terminated 1 processes");
+        assert_eq!(shell.wait().unwrap().code(), Some(143));
+        assert!(state.read().unwrap().killed);
     }
 
     #[tokio::test]

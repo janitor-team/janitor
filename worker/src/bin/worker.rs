@@ -93,11 +93,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         log::debug!("breezy plugins were already loaded");
     }
 
-    let state = Arc::new(RwLock::new(AppState {
-        assignment: None,
-        output_directory: None,
-        metadata: None,
-    }));
+    let state = Arc::new(RwLock::new(AppState::default()));
 
     let global_config = breezyshim::config::global_stack()
         .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?;
