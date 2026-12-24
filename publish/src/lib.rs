@@ -3190,6 +3190,79 @@ fn template_extra_context(run: &janitor::state::Run) -> serde_json::Value {
     serde_json::json!({"codebase": run.codebase})
 }
 
+/// Find the successful run to compare a role of `run` against: the one in
+/// `last_runs` at the role's base revision.
+async fn get_unchanged_run(
+    conn: &sqlx::PgPool,
+    run: &janitor::state::Run,
+    base_revision: Option<&RevisionId>,
+) -> Result<Option<(RunId, String)>, sqlx::Error> {
+    let Some(base_revision) = base_revision else {
+        return Ok(None);
+    };
+    sqlx::query_as::<_, (RunId, String)>(
+        "SELECT id, result_code FROM last_runs \
+         WHERE codebase = $1 AND revision = $2 AND result_code = 'success'",
+    )
+    .bind(&run.codebase)
+    .bind(base_revision.to_string())
+    .fetch_optional(conn)
+    .await
+}
+
+/// The run's target branch URL (or its branch URL as fallback), with the
+/// role's remote branch name as a segment parameter.
+fn run_target_branch_url(
+    run: &janitor::state::Run,
+    remote_branch_name: &str,
+) -> Result<url::Url, String> {
+    let base_target_url: url::Url = run
+        .target_branch_url
+        .as_deref()
+        .or(run.branch_url.as_deref())
+        .ok_or_else(|| format!("run {} has no target branch URL", run.id))?
+        .parse()
+        .map_err(|e| format!("invalid target/branch URL for run {}: {}", run.id, e))?;
+    Ok(role_branch_url(&base_target_url, Some(remote_branch_name)))
+}
+
+/// Gather what is needed to render the merge proposal for a role of `run`.
+///
+/// Returns None if the run has no result branch for the role.
+pub(crate) async fn proposal_preview(
+    conn: &sqlx::PgPool,
+    campaign_config: &Campaign,
+    publish_worker: &PublishWorker,
+    run: &janitor::state::Run,
+    role: &str,
+) -> Result<Option<publish_one::ProposalPreview>, PublishError> {
+    let Some((remote_branch_name, base_revision, _revision)) = run.get_result_branch(role) else {
+        return Ok(None);
+    };
+    let target_branch_url =
+        run_target_branch_url(run, &remote_branch_name).map_err(|description| {
+            PublishError::Failure {
+                code: "invalid-target-branch-url".to_string(),
+                description,
+            }
+        })?;
+    let unchanged_run = get_unchanged_run(conn, run, base_revision.as_ref()).await?;
+
+    Ok(Some(publish_one::ProposalPreview {
+        template_env_path: publish_worker.template_env_path.clone(),
+        external_url: publish_worker.external_url.clone(),
+        differ_url: publish_worker.differ_url.clone(),
+        target_branch_url,
+        campaign: run.campaign.clone(),
+        role: role.to_string(),
+        log_id: run.id.clone(),
+        unchanged_id: unchanged_run.map(|(id, _)| id),
+        codemod_result: run.result.clone().unwrap_or(serde_json::Value::Null),
+        extra_context: template_extra_context(run),
+        title_template: campaign_config.merge_proposal.title.clone(),
+    }))
+}
+
 /// Publish a single (run, role) under a campaign policy. Faithful
 /// port of `py/janitor/publish.py::publish_from_policy`.
 ///
@@ -3378,20 +3451,7 @@ pub async fn publish_from_policy(
         return Ok(None);
     }
 
-    // unchanged_run: most recent successful last_runs row at this
-    // role's base revision. Python uses last_runs, not run.
-    let unchanged_run: Option<(RunId, String)> = if let Some(br) = base_revision.as_ref() {
-        sqlx::query_as::<_, (RunId, String)>(
-            "SELECT id, result_code FROM last_runs \
-             WHERE codebase = $1 AND revision = $2 AND result_code = 'success'",
-        )
-        .bind(&run.codebase)
-        .bind(br.to_string())
-        .fetch_optional(conn)
-        .await?
-    } else {
-        None
-    };
+    let unchanged_run = get_unchanged_run(conn, run, base_revision.as_ref()).await?;
 
     // Scoped hack: skip the binary diff requirement when the control run
     // failed with the metadata-invalid error on the lintian-fixes campaign.
@@ -3637,19 +3697,7 @@ pub async fn publish_and_store(
     let revision =
         revision.ok_or_else(|| format!("run {} role {} has no tip revision", run.id, role))?;
 
-    // target_branch_url is the run's target_branch_url (or branch_url
-    // fallback) with the role's remote branch name appended as a
-    // segment parameter.
-    let base_target_url: url::Url = run
-        .target_branch_url
-        .as_deref()
-        .or(run.branch_url.as_deref())
-        .ok_or_else(|| format!("run {} has no target branch URL", run.id))?
-        .parse()
-        .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {
-            format!("invalid target/branch URL for run {}: {}", run.id, e).into()
-        })?;
-    let target_branch_url = role_branch_url(&base_target_url, Some(&remote_branch_name));
+    let target_branch_url = run_target_branch_url(run, &remote_branch_name)?;
 
     // Python: `if allow_create_proposal is None: allow_create_proposal = run_sufficient_for_proposal(...)`.
     // In practice callers always pass a concrete bool, but preserve

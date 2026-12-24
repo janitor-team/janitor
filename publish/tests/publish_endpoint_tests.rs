@@ -1694,3 +1694,232 @@ test_with_database! {
         );
     }
 }
+
+const FAKE_FORGE_PY: &std::ffi::CStr = cr#"
+from breezy.forge import UnsupportedForge, forges
+
+
+def register(forge_hostname, description_format):
+    class FakeForge:
+        merge_proposal_description_format = description_format
+
+        @classmethod
+        def iter_instances(cls):
+            yield cls()
+
+        @classmethod
+        def probe_from_hostname(cls, hostname, possible_transports=None):
+            if hostname != forge_hostname:
+                raise UnsupportedForge(hostname)
+            return cls()
+
+        def get_proposal_by_url(self, url):
+            raise UnsupportedForge(url)
+
+    forges.register(forge_hostname, FakeForge)
+"#;
+
+/// Register a forge for `hostname`.
+fn register_fake_forge(hostname: &str, description_format: &str) {
+    use pyo3::prelude::*;
+
+    Python::attach(|py| {
+        PyModule::from_code(
+            py,
+            FAKE_FORGE_PY,
+            c"janitor_publish_fake_forge.py",
+            c"janitor_publish_fake_forge",
+        )
+        .unwrap()
+        .getattr("register")
+        .unwrap()
+        .call1((hostname, description_format))
+        .unwrap();
+    });
+}
+
+/// An app with a lintian-fixes campaign that has templates in `templates`.
+async fn build_proposal_app(
+    pool: PgPool,
+    templates: &std::path::Path,
+    merge_proposal: &str,
+) -> axum::Router {
+    std::fs::write(
+        templates.join("lintian-fixes.md"),
+        "Fix `{{ tag }}` in {{ codebase }}. See {{ external_url }}/{{ log_id }}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        templates.join("lintian-fixes.txt"),
+        "Fix {{ tag }} in {{ codebase }}. Role {{ role }}\n",
+    )
+    .unwrap();
+    let config = janitor::config::read_string(&format!(
+        r#"campaign {{ name: "lintian-fixes" merge_proposal {{ {merge_proposal} }} }}"#
+    ))
+    .unwrap();
+    let state = build_state(
+        pool,
+        Box::new(janitor_publish::rate_limiter::NonRateLimiter),
+    )
+    .await;
+    let mut state = Arc::into_inner(state).unwrap();
+    state.config = Box::leak(Box::new(config));
+    state.publish_worker.template_env_path = Some(templates.to_path_buf());
+    state.publish_worker.external_url = Some("https://janitor.invalid/".parse().unwrap());
+    janitor_publish::web::app(Arc::new(state))
+}
+
+/// Seed run-1 with a main result branch that targets a branch at `target`.
+async fn seed_proposal_run(pool: &PgPool, target: &str) {
+    seed_codebase_and_run(pool, "cb-1", "lintian-fixes").await;
+    sqlx::query(
+        "UPDATE run SET target_branch_url = $1, result = '{\"tag\": \"some-tag\"}' WHERE id = 'run-1'",
+    )
+    .bind(target)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO new_result_branch (run_id, role, remote_name, base_revision, revision)
+         VALUES ('run-1', 'main', '', 'rev-base', 'rev-tip')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn get_text(app: &axum::Router, uri: &str) -> (StatusCode, String, String) {
+    let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let content_type = resp.headers()["content-type"].to_str().unwrap().to_string();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (
+        status,
+        content_type,
+        String::from_utf8(bytes.to_vec()).unwrap(),
+    )
+}
+
+test_with_database! {
+    schema = Core;
+    async fn proposal_description_uses_the_format_of_the_forge(test_db: TestDatabase) {
+        breezyshim::init();
+        let templates = tempfile::tempdir().unwrap();
+        let app = build_proposal_app(test_db.pool().clone(), templates.path(), "").await;
+        seed_proposal_run(test_db.pool(), "https://example.invalid/cb-1").await;
+
+        for (format, content_type, description) in [
+            (
+                "markdown",
+                "text/markdown; charset=utf-8",
+                "Fix `some-tag` in cb-1. See https://janitor.invalid/run-1",
+            ),
+            (
+                "plain",
+                "text/plain; charset=utf-8",
+                "Fix some-tag in cb-1. Role main",
+            ),
+        ] {
+            let hostname = format!("{format}.invalid");
+            register_fake_forge(&hostname, format);
+            sqlx::query("UPDATE run SET target_branch_url = $1 WHERE id = 'run-1'")
+                .bind(format!("https://{hostname}/cb-1"))
+                .execute(test_db.pool())
+                .await
+                .unwrap();
+
+            assert_eq!(
+                get_text(&app, "/runs/run-1/proposal-description").await,
+                (StatusCode::OK, content_type.to_string(), description.to_string())
+            );
+        }
+    }
+}
+
+test_with_database! {
+    schema = Core;
+    async fn proposal_description_without_a_supported_forge(test_db: TestDatabase) {
+        breezyshim::init();
+        let templates = tempfile::tempdir().unwrap();
+        let app = build_proposal_app(test_db.pool().clone(), templates.path(), "").await;
+        seed_proposal_run(test_db.pool(), "file:///srv/cb-1").await;
+
+        let (status, body) = get_json(app, "/runs/run-1/proposal-description").await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            serde_json::from_value::<ErrorResponse>(body).unwrap(),
+            ErrorResponse::new("Forge unsupported: unknown.").with_code("hoster-unsupported")
+        );
+    }
+}
+
+test_with_database! {
+    schema = Core;
+    async fn proposal_title_from_template_or_description(test_db: TestDatabase) {
+        seed_proposal_run(test_db.pool(), "https://example.invalid/cb-1").await;
+        let templates = tempfile::tempdir().unwrap();
+
+        for (merge_proposal, title) in [
+            (r#"title: "Fix {{ tag }} & more""#, "Fix some-tag & more"),
+            ("", "Fix some-tag in cb-1"),
+        ] {
+            let app =
+                build_proposal_app(test_db.pool().clone(), templates.path(), merge_proposal).await;
+            assert_eq!(
+                get_text(&app, "/runs/run-1/proposal-title").await,
+                (
+                    StatusCode::OK,
+                    "text/plain; charset=utf-8".to_string(),
+                    title.to_string()
+                )
+            );
+        }
+    }
+}
+
+test_with_database! {
+    schema = Core;
+    async fn proposal_of_unknown_run_campaign_or_role(test_db: TestDatabase) {
+        seed_proposal_run(test_db.pool(), "https://example.invalid/cb-1").await;
+        let templates = tempfile::tempdir().unwrap();
+        let app = build_proposal_app(test_db.pool().clone(), templates.path(), "").await;
+        let app_without_campaigns = build_app(test_db.pool().clone()).await;
+
+        for endpoint in ["proposal-title", "proposal-description"] {
+            for (app, run_id, query, reason, name) in [
+                (&app, "run-2", "", "No such run", None),
+                (
+                    &app,
+                    "run-1",
+                    "?role=other",
+                    "No result branch for role",
+                    Some("other"),
+                ),
+                (
+                    &app_without_campaigns,
+                    "run-1",
+                    "",
+                    "No such campaign",
+                    Some("lintian-fixes"),
+                ),
+            ] {
+                let (status, body) =
+                    get_json(app.clone(), &format!("/runs/{run_id}/{endpoint}{query}")).await;
+                assert_eq!(status, StatusCode::NOT_FOUND);
+                assert_eq!(
+                    serde_json::from_value::<NotFoundResponse>(body).unwrap(),
+                    NotFoundResponse {
+                        reason: reason.to_string(),
+                        name: name.map(str::to_string),
+                        run_id: Some(janitor_types::RunId::new(run_id).unwrap()),
+                        ..Default::default()
+                    }
+                );
+            }
+        }
+    }
+}

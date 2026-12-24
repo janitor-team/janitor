@@ -1,7 +1,9 @@
 use crate::health;
+use crate::publish_one::ProposalPreview;
 use crate::rate_limiter::RateLimitStatus;
-use crate::AppState;
+use crate::{AppState, PublishError};
 use axum::extract::{Path, Query, State};
+use axum::http::header::CONTENT_TYPE;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::get;
@@ -14,6 +16,7 @@ use janitor_types::api::publish::{
 use janitor_types::{Campaign, ChangeSetId, CodebaseName, PublishId, Role, RunId};
 use log::error;
 use sequoia_openpgp::armor;
+use silver_platter::publish::DescriptionFormat;
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -2648,6 +2651,154 @@ WHERE run.id = $1
     .into_response()
 }
 
+#[derive(serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+struct ProposalQuery {
+    /// Role of the result branch; defaults to `main`.
+    role: Option<Role>,
+}
+
+/// Load what is needed to render the merge proposal for a run, or the
+/// response to return if that isn't possible.
+async fn load_proposal_preview(
+    state: &AppState,
+    id: RunId,
+    query: ProposalQuery,
+) -> Result<ProposalPreview, Response> {
+    let run = crate::state::get_run(&state.conn, &id)
+        .await
+        .map_err(|e| proposal_error(&id, e.into()))?
+        .ok_or_else(|| {
+            not_found(NotFoundResponse {
+                reason: "No such run".to_string(),
+                run_id: Some(id.clone()),
+                ..Default::default()
+            })
+        })?;
+    let campaign_config = state
+        .config
+        .campaign
+        .iter()
+        .find(|c| c.name() == run.campaign)
+        .ok_or_else(|| {
+            not_found(NotFoundResponse {
+                reason: "No such campaign".to_string(),
+                name: Some(run.campaign.to_string()),
+                run_id: Some(id.clone()),
+                ..Default::default()
+            })
+        })?;
+    let role = query
+        .role
+        .map_or_else(|| "main".to_string(), Role::into_string);
+    crate::proposal_preview(
+        &state.conn,
+        campaign_config,
+        &state.publish_worker,
+        &run,
+        &role,
+    )
+    .await
+    .map_err(|e| proposal_error(&id, e))?
+    .ok_or_else(|| {
+        not_found(NotFoundResponse {
+            reason: "No result branch for role".to_string(),
+            name: Some(role),
+            run_id: Some(id),
+            ..Default::default()
+        })
+    })
+}
+
+/// Build the response for a proposal that couldn't be rendered.
+fn proposal_error(id: &RunId, error: PublishError) -> Response {
+    log::warn!("Unable to render proposal for run {}: {}", id, error);
+    let status = match error.code() {
+        "database-error" => {
+            return error_response(StatusCode::INTERNAL_SERVER_ERROR, "Database error")
+        }
+        "hoster-unsupported" | "hoster-no-login" => StatusCode::UNPROCESSABLE_ENTITY,
+        _ => StatusCode::BAD_GATEWAY,
+    };
+    (
+        status,
+        Json(ErrorResponse::new(error.description()).with_code(error.code())),
+    )
+        .into_response()
+}
+
+/// Render part of a proposal off the async executor.
+async fn render_proposal<T: Send + 'static>(
+    id: &RunId,
+    preview: ProposalPreview,
+    render: impl FnOnce(&ProposalPreview) -> Result<T, PublishError> + Send + 'static,
+) -> Result<T, Response> {
+    tokio::task::spawn_blocking(move || render(&preview))
+        .await
+        .map_err(|e| {
+            log::error!("Rendering proposal for run {} failed: {}", id, e);
+            error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Rendering proposal failed",
+            )
+        })?
+        .map_err(|e| proposal_error(id, e))
+}
+
+/// `GET /runs/{run_id}/proposal-title`: the title a merge proposal for the
+/// run would get.
+#[utoipa::path(
+    get,
+    path = "/runs/{id}/proposal-title",
+    params(("id" = RunId, Path, description = "Run id"), ProposalQuery),
+    responses(
+        (status = 200, description = "Title of the merge proposal", body = String, content_type = "text/plain"),
+        (status = 404, description = "No such run, campaign or role", body = NotFoundResponse),
+        (status = 422, description = "The target branch is not on a usable forge", body = ErrorResponse),
+        (status = 500, description = "Database or internal error", body = ErrorResponse),
+        (status = 502, description = "Unable to access the differ or forge", body = ErrorResponse),
+    )
+)]
+async fn get_proposal_title(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<RunId>,
+    Query(query): Query<ProposalQuery>,
+) -> Result<String, Response> {
+    let preview = load_proposal_preview(&state, id.clone(), query).await?;
+    render_proposal(&id, preview, ProposalPreview::title).await
+}
+
+/// `GET /runs/{run_id}/proposal-description`: the description a merge
+/// proposal for the run would get, as markdown or plain text depending on
+/// the forge that hosts the target branch.
+#[utoipa::path(
+    get,
+    path = "/runs/{id}/proposal-description",
+    params(("id" = RunId, Path, description = "Run id"), ProposalQuery),
+    responses(
+        (status = 200, description = "Description of the merge proposal",
+         content((String = "text/markdown"), (String = "text/plain"))),
+        (status = 404, description = "No such run, campaign or role", body = NotFoundResponse),
+        (status = 422, description = "The target branch is not on a usable forge", body = ErrorResponse),
+        (status = 500, description = "Database or internal error", body = ErrorResponse),
+        (status = 502, description = "Unable to access the differ or forge", body = ErrorResponse),
+    )
+)]
+async fn get_proposal_description(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<RunId>,
+    Query(query): Query<ProposalQuery>,
+) -> Result<Response, Response> {
+    let preview = load_proposal_preview(&state, id.clone(), query).await?;
+    let (format, description) = render_proposal(&id, preview, ProposalPreview::description).await?;
+    let content_type = match format {
+        DescriptionFormat::Markdown => "text/markdown; charset=utf-8",
+        // Anything but markdown is rendered from the plain text template.
+        DescriptionFormat::Plain | DescriptionFormat::Html => "text/plain; charset=utf-8",
+    };
+    Ok(([(CONTENT_TYPE, content_type)], description).into_response())
+}
+
 #[utoipa::path(
     get,
     path = "/health",
@@ -2709,6 +2860,8 @@ fn routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(get_rate_limit))
         .routes(routes!(get_all_rate_limits))
         .routes(routes!(get_blockers))
+        .routes(routes!(get_proposal_title))
+        .routes(routes!(get_proposal_description))
         .routes(routes!(metrics_handler))
 }
 

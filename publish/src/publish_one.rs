@@ -6,7 +6,7 @@ use crate::Mode;
 use crate::PublishError;
 use breezyshim::branch::{Branch, GenericBranch};
 use breezyshim::error::Error as BrzError;
-use breezyshim::forge::{determine_title, Forge, MergeProposal};
+use breezyshim::forge::{determine_title, get_forge_by_hostname, Forge, MergeProposal};
 use breezyshim::repository::Repository;
 use breezyshim::transport::Transport;
 use breezyshim::RevisionId;
@@ -36,7 +36,7 @@ fn parseaddr(addr: &str) -> Result<Value, minijinja::Error> {
     })
 }
 
-fn load_template_env(path: &Path) -> Environment<'_> {
+fn load_template_env(path: &Path) -> Environment<'static> {
     let mut environment = Environment::new();
     environment.set_loader(minijinja::path_loader(path));
     environment.set_trim_blocks(true);
@@ -48,29 +48,36 @@ fn load_template_env(path: &Path) -> Environment<'_> {
     environment
 }
 
+/// Load the proposal templates, by default those installed next to the binary.
+fn proposal_template_env(
+    template_env_path: Option<&Path>,
+    external_url: Option<&url::Url>,
+) -> Result<Environment<'static>, PublishError> {
+    let templates_dir = match template_env_path {
+        Some(path) => path.to_path_buf(),
+        None => std::env::current_exe()
+            .map_err(|e| PublishError::Failure {
+                code: "publisher-invalid-response".to_string(),
+                description: format!("Failed to locate proposal templates: {e}"),
+            })?
+            .with_file_name("proposal-templates"),
+    };
+    let mut template_env = load_template_env(&templates_dir);
+    template_env.add_global(
+        "external_url",
+        external_url.map(|url| url.as_str().trim_end_matches('/').to_string()),
+    );
+    Ok(template_env)
+}
+
 /// Run the blocking publish operation off the async executor.
 pub(crate) async fn run_publish_task(
     template_env_path: Option<PathBuf>,
     request: crate::PublishOneRequest,
 ) -> Result<crate::PublishOneResult, PublishError> {
     tokio::task::spawn_blocking(move || {
-        let templates_dir = match template_env_path {
-            Some(path) => path,
-            None => std::env::current_exe()
-                .map_err(|e| PublishError::Failure {
-                    code: "publisher-invalid-response".to_string(),
-                    description: format!("Failed to locate proposal templates: {e}"),
-                })?
-                .with_file_name("proposal-templates"),
-        };
-        let mut template_env = load_template_env(&templates_dir);
-        template_env.add_global(
-            "external_url",
-            request
-                .external_url
-                .as_ref()
-                .map(|url| url.as_str().trim_end_matches('/').to_string()),
-        );
+        let template_env =
+            proposal_template_env(template_env_path.as_deref(), request.external_url.as_ref())?;
 
         publish_one(template_env, &request, &mut Some(Vec::new()))
             .map(Into::into)
@@ -100,6 +107,64 @@ fn is_remote_git_branch(branch: &dyn Branch) -> bool {
     let url = branch.get_user_url();
     let vcs_type = branch.repository().vcs_type();
     vcs_type == breezyshim::foreign::VcsType::Git && url.scheme() != "file"
+}
+
+/// Fetch the debdiff for a run from the differ. A missing diff is only an
+/// error if it is required.
+fn fetch_debdiff(
+    differ_url: &url::Url,
+    unchanged_id: Option<&RunId>,
+    log_id: &RunId,
+    required: bool,
+) -> Result<Option<Vec<u8>>, PublishError> {
+    match crate::get_debdiff(differ_url, unchanged_id, log_id) {
+        Ok(debdiff) => Ok(Some(debdiff)),
+        Err(crate::DebdiffError::Unavailable(e)) => Err(PublishError::Failure {
+            description: format!("Unable to contact differ for build diff: {}", e),
+            code: "differ-unreachable".to_string(),
+        }),
+        Err(crate::DebdiffError::MissingRun(missing_run_id)) => {
+            if required {
+                if missing_run_id == *log_id {
+                    return Err(PublishError::Failure {
+                        description: format!(
+                            "Build diff is not available. Run ({}) not yet published?",
+                            log_id
+                        ),
+                        code: "missing-build-diff-self".to_string(),
+                    });
+                } else {
+                    return Err(PublishError::Failure {
+                        description: format!(
+                            "Binary debdiff is not available. Control run ({}) not published?",
+                            missing_run_id
+                        ),
+                        code: "missing-build-diff-control".to_string(),
+                    });
+                }
+            }
+            Ok(None)
+        }
+        Err(crate::DebdiffError::NoUnchangedRun) => {
+            // Expected for a codebase's first run: there's no earlier
+            // build to diff against yet, not a run that failed to
+            // publish. Only actually blocks publishing when a binary
+            // diff is required.
+            if required {
+                return Err(PublishError::Failure {
+                    description: "Binary debdiff is not available: no earlier run exists yet \
+                             to compare against."
+                        .to_string(),
+                    code: "missing-build-diff-control".to_string(),
+                });
+            }
+            Ok(None)
+        }
+        Err(crate::DebdiffError::Http(e)) => Err(PublishError::Failure {
+            description: format!("Error from differ for build diff: HTTP {}", e),
+            code: "differ-http-error".to_string(),
+        }),
+    }
 }
 
 /// Open the source and target branches for `request` and call the
@@ -433,66 +498,12 @@ pub fn publish_one(
         (None, None, None)
     };
 
-    let debdiff = match crate::get_debdiff(
+    let debdiff = fetch_debdiff(
         &request.differ_url,
         request.unchanged_id.as_ref(),
         &request.log_id,
-    ) {
-        Ok(debdiff) => Some(debdiff),
-        Err(crate::DebdiffError::Unavailable(e)) => {
-            return Err(PublishError::Failure {
-                description: format!("Unable to contact differ for build diff: {}", e),
-                code: "differ-unreachable".to_string(),
-            });
-        }
-        Err(crate::DebdiffError::MissingRun(missing_run_id)) => {
-            if [Mode::Propose, Mode::AttemptPush].contains(&request.mode)
-                && request.require_binary_diff
-            {
-                if missing_run_id == request.log_id {
-                    return Err(PublishError::Failure {
-                        description: format!(
-                            "Build diff is not available. Run ({}) not yet published?",
-                            request.log_id
-                        ),
-                        code: "missing-build-diff-self".to_string(),
-                    });
-                } else {
-                    return Err(PublishError::Failure {
-                        description: format!(
-                            "Binary debdiff is not available. Control run ({}) not published?",
-                            missing_run_id
-                        ),
-                        code: "missing-build-diff-control".to_string(),
-                    });
-                }
-            }
-            None
-        }
-        Err(crate::DebdiffError::NoUnchangedRun) => {
-            // Expected for a codebase's first run: there's no earlier
-            // build to diff against yet, not a run that failed to
-            // publish. Only actually blocks publishing when a binary
-            // diff is required.
-            if [Mode::Propose, Mode::AttemptPush].contains(&request.mode)
-                && request.require_binary_diff
-            {
-                return Err(PublishError::Failure {
-                    description: "Binary debdiff is not available: no earlier run exists yet \
-                             to compare against."
-                        .to_string(),
-                    code: "missing-build-diff-control".to_string(),
-                });
-            }
-            None
-        }
-        Err(crate::DebdiffError::Http(e)) => {
-            return Err(PublishError::Failure {
-                description: format!("Error from differ for build diff: HTTP {}", e),
-                code: "differ-http-error".to_string(),
-            });
-        }
-    };
+        [Mode::Propose, Mode::AttemptPush].contains(&request.mode) && request.require_binary_diff,
+    )?;
 
     let result = publish(
         template_env,
@@ -546,6 +557,207 @@ fn template_context(
     context
 }
 
+/// Renders the texts of a merge proposal from the campaign templates.
+struct ProposalRenderer<'a> {
+    template_env: Environment<'a>,
+    campaign: &'a Campaign,
+    role: &'a str,
+    log_id: &'a RunId,
+    codemod_result: &'a serde_json::Value,
+    extra_context: Option<&'a serde_json::Value>,
+    commit_message_template: Option<&'a str>,
+    title_template: Option<&'a str>,
+    debdiff: Option<Vec<u8>>,
+}
+
+impl ProposalRenderer<'_> {
+    fn description(&self, description_format: DescriptionFormat) -> String {
+        let mut vs = serde_json::json!({
+            "log_id": self.log_id,
+            "campaign": self.campaign,
+            "role": self.role,
+        });
+        for (key, value) in template_context(self.codemod_result, self.extra_context) {
+            vs[key] = value;
+        }
+        vs["codemod"] = self.codemod_result.clone();
+        if let Some(debdiff) = self.debdiff.as_ref() {
+            match std::str::from_utf8(debdiff) {
+                Ok(debdiff_str) => {
+                    vs["debdiff"] = debdiff_str.into();
+                }
+                Err(e) => {
+                    log::warn!("Debdiff contains invalid UTF-8: {}", e);
+                    vs["debdiff"] = format!("(Binary diff - {} bytes)", debdiff.len()).into();
+                }
+            }
+        }
+        let template_name = if description_format == DescriptionFormat::Markdown {
+            format!("{}.md", self.campaign)
+        } else {
+            format!("{}.txt", self.campaign)
+        };
+        let template = match self.template_env.get_template(&template_name) {
+            Ok(template) => template,
+            Err(e) => {
+                log::warn!("Template {} not found: {}, using default", template_name, e);
+                // Return a simple default description
+                return format!("Changes for {} ({})", self.campaign, self.log_id);
+            }
+        };
+        match template.render(vs) {
+            Ok(rendered) => rendered,
+            Err(e) => {
+                log::warn!("Template rendering failed: {}, using default", e);
+                format!("Changes for {} ({})", self.campaign, self.log_id)
+            }
+        }
+    }
+
+    fn commit_message(&self) -> Option<String> {
+        self.commit_message_template
+            .and_then(|commit_message_template| {
+                match self.template_env.render_named_str(
+                    "commit_message",
+                    commit_message_template,
+                    template_context(self.codemod_result, self.extra_context),
+                ) {
+                    Ok(rendered) => Some(rendered),
+                    Err(e) => {
+                        log::warn!("Commit message template rendering failed: {}", e);
+                        None
+                    }
+                }
+            })
+    }
+
+    /// The proposal title, or None if it can't be determined from the plain
+    /// text description.
+    fn title(&self) -> Option<String> {
+        if let Some(title_template) = self.title_template {
+            match self.template_env.render_named_str(
+                "title",
+                title_template,
+                template_context(self.codemod_result, self.extra_context),
+            ) {
+                Ok(rendered) => Some(rendered),
+                Err(e) => {
+                    log::warn!("Title template rendering failed: {}", e);
+                    // Fall back to determining title from description
+                    match determine_title(&self.description(DescriptionFormat::Plain)) {
+                        Ok(title) => Some(title),
+                        Err(e) => {
+                            log::warn!("Failed to determine fallback title: {}", e);
+                            Some(format!("Changes for {}", self.campaign))
+                        }
+                    }
+                }
+            }
+        } else {
+            match determine_title(&self.description(DescriptionFormat::Plain)) {
+                Ok(title) => Some(title),
+                Err(e) => {
+                    log::warn!("Failed to determine title: {}", e);
+                    None
+                }
+            }
+        }
+    }
+}
+
+/// What is needed to render the merge proposal for a run without publishing it.
+pub(crate) struct ProposalPreview {
+    pub(crate) template_env_path: Option<PathBuf>,
+    pub(crate) external_url: Option<url::Url>,
+    pub(crate) differ_url: url::Url,
+    pub(crate) target_branch_url: url::Url,
+    pub(crate) campaign: Campaign,
+    pub(crate) role: String,
+    pub(crate) log_id: RunId,
+    pub(crate) unchanged_id: Option<RunId>,
+    pub(crate) codemod_result: serde_json::Value,
+    pub(crate) extra_context: serde_json::Value,
+    pub(crate) title_template: Option<String>,
+}
+
+impl ProposalPreview {
+    fn renderer(&self) -> Result<ProposalRenderer<'_>, PublishError> {
+        Ok(ProposalRenderer {
+            template_env: proposal_template_env(
+                self.template_env_path.as_deref(),
+                self.external_url.as_ref(),
+            )?,
+            campaign: &self.campaign,
+            role: &self.role,
+            log_id: &self.log_id,
+            codemod_result: &self.codemod_result,
+            extra_context: Some(&self.extra_context),
+            commit_message_template: None,
+            title_template: self.title_template.as_deref(),
+            debdiff: fetch_debdiff(
+                &self.differ_url,
+                self.unchanged_id.as_ref(),
+                &self.log_id,
+                false,
+            )?,
+        })
+    }
+
+    /// The description format of the forge hosting the target branch.
+    fn description_format(&self) -> Result<DescriptionFormat, PublishError> {
+        let unsupported = |hostname: &str| PublishError::Failure {
+            code: "hoster-unsupported".to_string(),
+            description: format!("Forge unsupported: {}.", hostname),
+        };
+        let hostname = self
+            .target_branch_url
+            .host_str()
+            .ok_or_else(|| unsupported("unknown"))?;
+        let forge = get_forge_by_hostname(hostname).map_err(|e| match e {
+            BrzError::UnsupportedForge(..) => unsupported(hostname),
+            BrzError::ForgeLoginRequired => PublishError::Failure {
+                code: "hoster-no-login".to_string(),
+                description: format!("Forge {} supported but no login known.", hostname),
+            },
+            e => PublishError::Failure {
+                code: "unexpected-error".to_string(),
+                description: format!("Forge lookup failed: {}", e),
+            },
+        })?;
+        forge
+            .merge_proposal_description_format()
+            .parse()
+            .map_err(|description| PublishError::Failure {
+                code: "unsupported-description-format".to_string(),
+                description,
+            })
+    }
+
+    /// Render the description in the format the target forge wants.
+    ///
+    /// Blocks on forge and differ access.
+    pub(crate) fn description(&self) -> Result<(DescriptionFormat, String), PublishError> {
+        let description_format = self.description_format()?;
+        let description = self.renderer()?.description(description_format.clone());
+        Ok((description_format, description))
+    }
+
+    /// Render the title. Blocks like `description`.
+    pub(crate) fn title(&self) -> Result<String, PublishError> {
+        let renderer = self.renderer()?;
+        if let Some(title) = renderer.title() {
+            return Ok(title);
+        }
+        // silver-platter falls back to the description it proposes.
+        determine_title(&renderer.description(self.description_format()?)).map_err(|e| {
+            PublishError::Failure {
+                code: "no-title".to_string(),
+                description: format!("Failed to determine title from description: {e}"),
+            }
+        })
+    }
+}
+
 /// Publish changes from a source branch to a target branch for the
 /// given mode (propose, push, etc.), generating descriptions and commit
 /// messages from the campaign templates.
@@ -573,103 +785,16 @@ pub fn publish(
     derived_owner: Option<String>,
     auto_merge: Option<bool>,
 ) -> Result<(PublishOneResult, String), PublishError> {
-    let get_proposal_description = |description_format: DescriptionFormat,
-                                    _existing_proposal: Option<&MergeProposal>|
-     -> String {
-        let mut vs = serde_json::json!({
-            "log_id":  log_id,
-            "campaign": campaign,
-            "role": role,
-        });
-        for (key, value) in template_context(codemod_result, extra_context.as_ref()) {
-            vs[key] = value;
-        }
-        vs["codemod"] = codemod_result.clone();
-        if let Some(debdiff) = debdiff.as_ref() {
-            match std::str::from_utf8(debdiff) {
-                Ok(debdiff_str) => {
-                    vs["debdiff"] = debdiff_str.into();
-                }
-                Err(e) => {
-                    log::warn!("Debdiff contains invalid UTF-8: {}", e);
-                    vs["debdiff"] = format!("(Binary diff - {} bytes)", debdiff.len()).into();
-                }
-            }
-        }
-        let template_name = if description_format == DescriptionFormat::Markdown {
-            format!("{}.md", campaign)
-        } else {
-            format!("{}.txt", campaign)
-        };
-        let template = match template_env.get_template(&template_name) {
-            Ok(template) => template,
-            Err(e) => {
-                log::warn!("Template {} not found: {}, using default", template_name, e);
-                // Return a simple default description
-                return format!("Changes for {} ({})", campaign, log_id);
-            }
-        };
-        match template.render(vs) {
-            Ok(rendered) => rendered,
-            Err(e) => {
-                log::warn!("Template rendering failed: {}, using default", e);
-                format!("Changes for {} ({})", campaign, log_id)
-            }
-        }
-    };
-
-    let get_proposal_commit_message =
-        |_existing_proposal: Option<&MergeProposal>| -> Option<String> {
-            commit_message_template.and_then(|commit_message_template| {
-                match template_env.render_named_str(
-                    "commit_message",
-                    commit_message_template,
-                    template_context(codemod_result, extra_context.as_ref()),
-                ) {
-                    Ok(rendered) => Some(rendered),
-                    Err(e) => {
-                        log::warn!("Commit message template rendering failed: {}", e);
-                        None
-                    }
-                }
-            })
-        };
-
-    let get_proposal_title = |existing_proposal: Option<&MergeProposal>| -> Option<String> {
-        if let Some(title_template) = title_template.as_ref() {
-            match template_env.render_named_str(
-                "title",
-                title_template,
-                template_context(codemod_result, extra_context.as_ref()),
-            ) {
-                Ok(rendered) => Some(rendered),
-                Err(e) => {
-                    log::warn!("Title template rendering failed: {}", e);
-                    // Fall back to determining title from description
-                    match determine_title(&get_proposal_description(
-                        DescriptionFormat::Plain,
-                        existing_proposal,
-                    )) {
-                        Ok(title) => Some(title),
-                        Err(e) => {
-                            log::warn!("Failed to determine fallback title: {}", e);
-                            Some(format!("Changes for {}", campaign))
-                        }
-                    }
-                }
-            }
-        } else {
-            match determine_title(&get_proposal_description(
-                DescriptionFormat::Plain,
-                existing_proposal,
-            )) {
-                Ok(title) => Some(title),
-                Err(e) => {
-                    log::warn!("Failed to determine title: {}", e);
-                    None
-                }
-            }
-        }
+    let renderer = ProposalRenderer {
+        template_env,
+        campaign,
+        role,
+        log_id,
+        codemod_result,
+        extra_context: extra_context.as_ref(),
+        commit_message_template,
+        title_template,
+        debdiff,
     };
 
     let target_lock = target_branch.lock_read();
@@ -716,9 +841,9 @@ pub fn publish(
             code: "invalid-mode".to_string(),
         })?,
         derived_branch_name,
-        get_proposal_description,
-        Some(get_proposal_commit_message),
-        Some(get_proposal_title),
+        |description_format, _: Option<&MergeProposal>| renderer.description(description_format),
+        Some(|_: Option<&MergeProposal>| renderer.commit_message()),
+        Some(|_: Option<&MergeProposal>| renderer.title()),
         forge.as_ref(),
         Some(allow_create_proposal),
         labels,
