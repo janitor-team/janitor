@@ -628,15 +628,27 @@ impl std::fmt::Display for BranchOpenFailure {
 
 impl std::error::Error for BranchOpenFailure {}
 
+/// Open a branch, converting failures to a result code.
+///
+/// `purpose` states what the branch will be used for, if known. Breezy
+/// applies e.g. Git `pushInsteadOf` rules unless it is `Read`.
 pub fn open_branch_ext(
     vcs_url: &Url,
     possible_transports: Option<&mut Vec<breezyshim::transport::Transport>>,
     probers: Option<&[&dyn breezyshim::controldir::PyProber]>,
+    purpose: Option<breezyshim::transport::Purpose>,
 ) -> Result<breezyshim::branch::GenericBranch, BranchOpenFailure> {
-    match silver_platter::vcs::open_branch(vcs_url, possible_transports, probers, None) {
-        Ok(branch) => Ok(branch),
-        Err(e) => Err(convert_branch_exception(vcs_url, e)),
-    }
+    let result = match purpose {
+        Some(purpose) => silver_platter::vcs::open_branch_with_purpose(
+            vcs_url,
+            possible_transports,
+            probers,
+            None,
+            purpose,
+        ),
+        None => silver_platter::vcs::open_branch(vcs_url, possible_transports, probers, None),
+    };
+    result.map_err(|e| convert_branch_exception(vcs_url, e))
 }
 
 /// Map breezy's "<VCS> branches are not yet supported" messages to a result code.
