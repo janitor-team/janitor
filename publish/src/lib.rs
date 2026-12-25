@@ -5813,6 +5813,7 @@ pub(crate) enum SkipReason {
     MissingBranchUrl,
     RejectedLastMp,
     InvalidBranchUrl,
+    NoForgeAccess,
 }
 
 impl std::fmt::Display for SkipReason {
@@ -5825,9 +5826,14 @@ impl std::fmt::Display for SkipReason {
             SkipReason::MissingBranchUrl => "missing_branch_url",
             SkipReason::RejectedLastMp => "rejected_last_mp",
             SkipReason::InvalidBranchUrl => "invalid_branch_url",
+            SkipReason::NoForgeAccess => "no_forge_access",
         })
     }
 }
+
+/// Result codes of publish attempts that failed because we have no access to
+/// the forge; such attempts are not retried.
+pub const NO_FORGE_ACCESS_RESULT_CODES: &[&str] = &["hoster-unsupported", "hoster-no-login"];
 
 /// What [`consider_publish_run`] did with a run.
 #[derive(Debug, PartialEq, Eq)]
@@ -5885,6 +5891,21 @@ async fn consider_publish_run(
             return Ok(PublishRunOutcome::Skipped(SkipReason::NoCampaignConfig));
         }
     };
+
+    // Retrying does not help when the forge is one we can not publish to.
+    if let Some(rev) = run.revision.as_ref() {
+        if crate::state::has_publish_attempt_with_result(conn, rev, NO_FORGE_ACCESS_RESULT_CODES)
+            .await?
+        {
+            log::debug!(
+                "Not retrying {} / {} ({}): no access to its forge",
+                run.codebase,
+                run.campaign,
+                run.id
+            );
+            return Ok(PublishRunOutcome::Skipped(SkipReason::NoForgeAccess));
+        }
+    }
 
     // Exponential backoff: skip the run if the previous attempt was
     // too recent. Matches py/janitor/publish.py::consider_publish_run.

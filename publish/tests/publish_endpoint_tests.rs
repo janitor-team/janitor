@@ -324,6 +324,52 @@ test_with_database! {
 
 test_with_database! {
     schema = Core;
+    async fn publish_attempt_without_forge_access_is_found(test_db: TestDatabase) {
+        use janitor_publish::state::has_publish_attempt_with_result;
+        use janitor_publish::NO_FORGE_ACCESS_RESULT_CODES;
+
+        seed_codebase_and_run(test_db.pool(), "cb-1", "lintian-fixes").await;
+        let revision = breezyshim::RevisionId::from(b"rev-tip".to_vec());
+        sqlx::raw_sql(
+            "INSERT INTO publish (id, change_set, target_branch_url, revision, mode, result_code)
+                 VALUES ('p1', 'cs-1', 'https://example.invalid/cb-1', 'rev-tip', 'propose',
+                         'publish-failed')",
+        )
+        .execute(test_db.pool())
+        .await
+        .unwrap();
+        assert!(
+            !has_publish_attempt_with_result(
+                test_db.pool(),
+                &revision,
+                NO_FORGE_ACCESS_RESULT_CODES
+            )
+            .await
+            .unwrap()
+        );
+
+        sqlx::raw_sql(
+            "INSERT INTO publish (id, change_set, target_branch_url, revision, mode, result_code)
+                 VALUES ('p2', 'cs-1', 'https://example.invalid/cb-1', 'rev-tip', 'propose',
+                         'hoster-unsupported')",
+        )
+        .execute(test_db.pool())
+        .await
+        .unwrap();
+        assert!(
+            has_publish_attempt_with_result(
+                test_db.pool(),
+                &revision,
+                NO_FORGE_ACCESS_RESULT_CODES
+            )
+            .await
+            .unwrap()
+        );
+    }
+}
+
+test_with_database! {
+    schema = Core;
     async fn blockers_after_failed_publish_without_rate_limit_bucket(test_db: TestDatabase) {
         seed_codebase_and_run(test_db.pool(), "cb-1", "lintian-fixes").await;
         sqlx::raw_sql(
