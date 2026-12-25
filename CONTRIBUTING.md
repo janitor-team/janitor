@@ -127,7 +127,7 @@ or report it there rather than working around it in the Janitor. Likewise,
 prefer functionality that a dependency already provides over writing your
 own version of it.
 
-The site (except for the cupboard, which will be split out in the future)
+The site (but not the cupboard, which is a service of its own)
 shipped with the janitor itself is meant to be an example
 of how to build a frontend for the Janitor, and is not meant to be a
 full-fledged site. Each deployment will probably want their own version of

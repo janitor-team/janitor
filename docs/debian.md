@@ -22,9 +22,9 @@ The suite holds the newest build of each package from each campaign in its
 `select` blocks. Runs rejected in review are left out. `base` names the
 `distribution` block whose components the suite uses.
 
-The archiver serves `/dists/` on its `--public-port` (9915 by default). Have
-your web server send `/dists/` there and everything else to the site, which
-serves the packages themselves.
+The archiver serves `/dists/` on its `--public-port` (9915 by default);
+see [Reverse proxy](production.md#reverse-proxy) for routing it alongside
+the other services. The site serves the packages themselves.
 
 ### Signing
 

@@ -92,6 +92,7 @@ Containers
 Several [container images](docs/containers.md) are provided
 
  * [ghcr.io/jelmer/janitor/archive](https://github.com/users/jelmer/packages/container/package/janitor%2Farchive) - APT archive generator
+ * [ghcr.io/jelmer/janitor/cupboard](https://github.com/users/jelmer/packages/container/package/janitor%2Fcupboard) - Internal status and administrative pages
  * [ghcr.io/jelmer/janitor/differ](https://github.com/users/jelmer/packages/container/package/janitor%2Fdiffer) - diffoscope/debdiff generator
  * [ghcr.io/jelmer/janitor/publish](https://github.com/users/jelmer/packages/container/package/janitor%2Fpublish) - VCS publisher
  * [ghcr.io/jelmer/janitor/runner](https://github.com/users/jelmer/packages/container/package/janitor%2Frunner) - Queue management & Run handling
