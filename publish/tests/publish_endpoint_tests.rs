@@ -1717,10 +1717,36 @@ def register(forge_hostname, description_format):
             raise UnsupportedForge(url)
 
     forges.register(forge_hostname, FakeForge)
+
+
+def unregister(forge_hostname):
+    forges.remove(forge_hostname)
 "#;
 
-/// Register a forge for `hostname`.
-fn register_fake_forge(hostname: &str, description_format: &str) {
+struct FakeForgeGuard(String);
+
+impl Drop for FakeForgeGuard {
+    fn drop(&mut self) {
+        use pyo3::prelude::*;
+
+        Python::attach(|py| {
+            PyModule::from_code(
+                py,
+                FAKE_FORGE_PY,
+                c"janitor_publish_fake_forge.py",
+                c"janitor_publish_fake_forge",
+            )
+            .unwrap()
+            .getattr("unregister")
+            .unwrap()
+            .call1((&self.0,))
+            .unwrap();
+        });
+    }
+}
+
+/// Register a forge for `hostname` until the returned guard is dropped.
+fn register_fake_forge(hostname: &str, description_format: &str) -> FakeForgeGuard {
     use pyo3::prelude::*;
 
     Python::attach(|py| {
@@ -1736,6 +1762,7 @@ fn register_fake_forge(hostname: &str, description_format: &str) {
         .call1((hostname, description_format))
         .unwrap();
     });
+    FakeForgeGuard(hostname.to_string())
 }
 
 /// An app with a lintian-fixes campaign that has templates in `templates`.
@@ -1825,7 +1852,7 @@ test_with_database! {
             ),
         ] {
             let hostname = format!("{format}.invalid");
-            register_fake_forge(&hostname, format);
+            let _forge = register_fake_forge(&hostname, format);
             sqlx::query("UPDATE run SET target_branch_url = $1 WHERE id = 'run-1'")
                 .bind(format!("https://{hostname}/cb-1"))
                 .execute(test_db.pool())
@@ -1863,21 +1890,52 @@ test_with_database! {
         seed_proposal_run(test_db.pool(), "https://example.invalid/cb-1").await;
         let templates = tempfile::tempdir().unwrap();
 
-        for (merge_proposal, title) in [
-            (r#"title: "Fix {{ tag }} & more""#, "Fix some-tag & more"),
-            ("", "Fix some-tag in cb-1"),
-        ] {
-            let app =
-                build_proposal_app(test_db.pool().clone(), templates.path(), merge_proposal).await;
-            assert_eq!(
-                get_text(&app, "/runs/run-1/proposal-title").await,
-                (
-                    StatusCode::OK,
-                    "text/plain; charset=utf-8".to_string(),
-                    title.to_string()
-                )
-            );
-        }
+        let app = build_proposal_app(test_db.pool().clone(), templates.path(), "").await;
+        assert_eq!(
+            get_text(&app, "/runs/run-1/proposal-title").await,
+            (
+                StatusCode::OK,
+                "text/plain; charset=utf-8".to_string(),
+                "Fix some-tag in cb-1".to_string()
+            )
+        );
+
+        // With an unchanged run present and an unreachable differ, rendering a
+        // configured title template must still succeed without contacting the
+        // differ.
+        sqlx::query("INSERT INTO change_set (id, campaign) VALUES ('cs-unchanged', 'unchanged')")
+            .execute(test_db.pool())
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO run (
+                id, codebase, campaign, command, start_time, finish_time, description,
+                result_code, branch_url, main_branch_revision, revision, value,
+                change_set, logfilenames, vcs_type
+             ) VALUES (
+                'run-unchanged', 'cb-1', 'unchanged', 'noop', NOW(), NOW(), 'ok', 'success',
+                'https://example.invalid/cb-1', 'rev-base', 'rev-base', 0, 'cs-unchanged',
+                ARRAY[]::text[], 'git'
+             )",
+        )
+        .execute(test_db.pool())
+        .await
+        .unwrap();
+
+        let app = build_proposal_app(
+            test_db.pool().clone(),
+            templates.path(),
+            r#"title: "Fix {{ tag }} & more""#,
+        )
+        .await;
+        assert_eq!(
+            get_text(&app, "/runs/run-1/proposal-title").await,
+            (
+                StatusCode::OK,
+                "text/plain; charset=utf-8".to_string(),
+                "Fix some-tag & more".to_string()
+            )
+        );
     }
 }
 

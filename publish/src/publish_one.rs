@@ -594,10 +594,9 @@ impl ProposalRenderer<'_> {
             })
     }
 
-    /// The proposal title, or None if it can't be determined from the plain
-    /// text description.
-    pub(crate) fn title(&self) -> Option<String> {
-        if let Some(title_template) = self.title_template {
+    /// Render the configured title template, if any.
+    pub(crate) fn render_title_template(&self) -> Option<String> {
+        self.title_template.and_then(|title_template| {
             match self.template_env.render_named_str(
                 "title",
                 title_template,
@@ -606,25 +605,34 @@ impl ProposalRenderer<'_> {
                 Ok(rendered) => Some(rendered),
                 Err(e) => {
                     log::warn!("Title template rendering failed: {}", e);
-                    // Fall back to determining title from description
-                    match determine_title(&self.description(DescriptionFormat::Plain)) {
-                        Ok(title) => Some(title),
-                        Err(e) => {
-                            log::warn!("Failed to determine fallback title: {}", e);
-                            Some(format!("Changes for {}", self.campaign))
-                        }
-                    }
+                    None
                 }
             }
-        } else {
-            match determine_title(&self.description(DescriptionFormat::Plain)) {
-                Ok(title) => Some(title),
-                Err(e) => {
+        })
+    }
+
+    /// Determine the title from the plain text description, falling back to a
+    /// generic title if a title template was configured but failed to render.
+    pub(crate) fn title_from_description(&self) -> Option<String> {
+        match determine_title(&self.description(DescriptionFormat::Plain)) {
+            Ok(title) => Some(title),
+            Err(e) => {
+                if self.title_template.is_some() {
+                    log::warn!("Failed to determine fallback title: {}", e);
+                    Some(format!("Changes for {}", self.campaign))
+                } else {
                     log::warn!("Failed to determine title: {}", e);
                     None
                 }
             }
         }
+    }
+
+    /// The proposal title, or None if it can't be determined from the plain
+    /// text description.
+    pub(crate) fn title(&self) -> Option<String> {
+        self.render_title_template()
+            .or_else(|| self.title_from_description())
     }
 }
 

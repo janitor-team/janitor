@@ -2665,8 +2665,14 @@ fn proposal_error(id: &RunId, error: PublishError) -> Response {
         "database-error" => {
             return error_response(StatusCode::INTERNAL_SERVER_ERROR, "Database error")
         }
-        "hoster-unsupported" | "hoster-no-login" => StatusCode::UNPROCESSABLE_ENTITY,
-        _ => StatusCode::BAD_GATEWAY,
+        "hoster-unsupported" | "hoster-no-login" | "invalid-target-branch-url" | "no-title" => {
+            StatusCode::UNPROCESSABLE_ENTITY
+        }
+        "differ-unreachable"
+        | "differ-http-error"
+        | "unexpected-error"
+        | "unsupported-description-format" => StatusCode::BAD_GATEWAY,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
     (
         status,
@@ -2680,7 +2686,13 @@ async fn render_proposal<T: Send + 'static>(
     state: Arc<AppState>,
     id: RunId,
     query: ProposalQuery,
-    render: impl FnOnce(&ProposalRenderer<'_>, &url::Url) -> Result<T, PublishError> + Send + 'static,
+    render: impl FnOnce(
+            &mut ProposalRenderer<'_>,
+            &url::Url,
+            &dyn Fn() -> Result<Option<Vec<u8>>, PublishError>,
+        ) -> Result<T, PublishError>
+        + Send
+        + 'static,
 ) -> Result<T, Response> {
     let run = crate::state::get_run(&state.conn, &id)
         .await
@@ -2737,18 +2749,20 @@ async fn render_proposal<T: Send + 'static>(
             state.publish_worker.template_env_path.as_deref(),
             state.publish_worker.external_url.as_ref(),
         )?;
-        let debdiff = match crate::get_debdiff(
+        let fetch_debdiff = || match crate::get_debdiff(
             &state.publish_worker.differ_url,
             unchanged_id.as_ref(),
             &run.id,
         ) {
-            Ok(debdiff) => Some(debdiff),
-            Err(crate::DebdiffError::MissingRun(_) | crate::DebdiffError::NoUnchangedRun) => None,
-            Err(e) => return Err(e.into_publish_error(&run.id)),
+            Ok(debdiff) => Ok(Some(debdiff)),
+            Err(crate::DebdiffError::MissingRun(_) | crate::DebdiffError::NoUnchangedRun) => {
+                Ok(None)
+            }
+            Err(e) => Err(e.into_publish_error(&run.id)),
         };
         let codemod_result = run.result.as_ref().unwrap_or(&serde_json::Value::Null);
         let extra_context = crate::template_extra_context(&run);
-        let renderer = ProposalRenderer {
+        let mut renderer = ProposalRenderer {
             template_env,
             campaign: &run.campaign,
             role: &role,
@@ -2757,9 +2771,9 @@ async fn render_proposal<T: Send + 'static>(
             extra_context: Some(&extra_context),
             commit_message_template: campaign_config.merge_proposal.commit_message.as_deref(),
             title_template: campaign_config.merge_proposal.title.as_deref(),
-            debdiff,
+            debdiff: None,
         };
-        render(&renderer, &target_branch_url)
+        render(&mut renderer, &target_branch_url, &fetch_debdiff)
     })
     .await
     .map_err(|e| {
@@ -2791,19 +2805,28 @@ async fn get_proposal_title(
     Path(id): Path<RunId>,
     Query(query): Query<ProposalQuery>,
 ) -> Result<String, Response> {
-    render_proposal(state, id, query, |renderer, target_branch_url| {
-        if let Some(title) = renderer.title() {
-            return Ok(title);
-        }
-        // silver-platter falls back to the description it proposes.
-        let format = forge_description_format(target_branch_url)?;
-        breezyshim::forge::determine_title(&renderer.description(format)).map_err(|e| {
-            PublishError::Failure {
-                code: "no-title".to_string(),
-                description: format!("Failed to determine title from description: {e}"),
+    render_proposal(
+        state,
+        id,
+        query,
+        |renderer, target_branch_url, fetch_debdiff| {
+            if let Some(title) = renderer.render_title_template() {
+                return Ok(title);
             }
-        })
-    })
+            renderer.debdiff = fetch_debdiff()?;
+            if let Some(title) = renderer.title_from_description() {
+                return Ok(title);
+            }
+            // silver-platter falls back to the description it proposes.
+            let format = forge_description_format(target_branch_url)?;
+            breezyshim::forge::determine_title(&renderer.description(format)).map_err(|e| {
+                PublishError::Failure {
+                    code: "no-title".to_string(),
+                    description: format!("Failed to determine title from description: {e}"),
+                }
+            })
+        },
+    )
     .await
 }
 
@@ -2828,11 +2851,17 @@ async fn get_proposal_description(
     Path(id): Path<RunId>,
     Query(query): Query<ProposalQuery>,
 ) -> Result<Response, Response> {
-    let (format, description) = render_proposal(state, id, query, |renderer, target_branch_url| {
-        let format = forge_description_format(target_branch_url)?;
-        let description = renderer.description(format.clone());
-        Ok((format, description))
-    })
+    let (format, description) = render_proposal(
+        state,
+        id,
+        query,
+        |renderer, target_branch_url, fetch_debdiff| {
+            let format = forge_description_format(target_branch_url)?;
+            renderer.debdiff = fetch_debdiff()?;
+            let description = renderer.description(format.clone());
+            Ok((format, description))
+        },
+    )
     .await?;
     let content_type = match format {
         DescriptionFormat::Markdown => "text/markdown; charset=utf-8",
@@ -3235,5 +3264,50 @@ acIBANPYup0ov/aq2XHOEpmkaaw9B6gSHz4uf1urZs/js/sE
         .unwrap();
         assert_eq!(binary.len(), 228);
         assert_eq!(super::armor_public_key(&binary).unwrap(), expected);
+    }
+
+    #[test]
+    fn test_proposal_error_status_codes() {
+        let id = janitor_types::RunId::new("run-1").unwrap();
+        for (code, expected) in [
+            (
+                "hoster-unsupported",
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                "hoster-no-login",
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                "invalid-target-branch-url",
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            ("no-title", axum::http::StatusCode::UNPROCESSABLE_ENTITY),
+            ("differ-unreachable", axum::http::StatusCode::BAD_GATEWAY),
+            ("differ-http-error", axum::http::StatusCode::BAD_GATEWAY),
+            ("unexpected-error", axum::http::StatusCode::BAD_GATEWAY),
+            (
+                "unsupported-description-format",
+                axum::http::StatusCode::BAD_GATEWAY,
+            ),
+            (
+                "publisher-invalid-response",
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+        ] {
+            let err = crate::PublishError::Failure {
+                code: code.to_string(),
+                description: "boom".to_string(),
+            };
+            assert_eq!(super::proposal_error(&id, err).status(), expected, "{code}");
+        }
+        assert_eq!(
+            super::proposal_error(
+                &id,
+                crate::PublishError::DatabaseError(sqlx::Error::RowNotFound)
+            )
+            .status(),
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR
+        );
     }
 }
