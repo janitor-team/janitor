@@ -12,9 +12,11 @@ use breezyshim::transport::Transport;
 use breezyshim::RevisionId;
 use janitor_types::{Campaign, RunId};
 use minijinja::{Environment, Value};
+use serde::Serialize;
 use silver_platter::publish::{publish_changes, DescriptionFormat, Error as SvpPublishError};
 use silver_platter::utils::merge_conflicts;
 use silver_platter::vcs::{full_branch_url, open_branch, BranchOpenError};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -570,28 +572,38 @@ struct ProposalRenderer<'a> {
     debdiff: Option<Vec<u8>>,
 }
 
+#[derive(Serialize)]
+struct DescriptionContext<'a> {
+    log_id: &'a RunId,
+    campaign: &'a Campaign,
+    role: &'a str,
+    #[serde(flatten)]
+    context: serde_json::Map<String, serde_json::Value>,
+    codemod: &'a serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    debdiff: Option<Cow<'a, str>>,
+}
+
 impl ProposalRenderer<'_> {
     fn description(&self, description_format: DescriptionFormat) -> String {
-        let mut vs = serde_json::json!({
-            "log_id": self.log_id,
-            "campaign": self.campaign,
-            "role": self.role,
-        });
-        for (key, value) in template_context(self.codemod_result, self.extra_context) {
-            vs[key] = value;
-        }
-        vs["codemod"] = self.codemod_result.clone();
-        if let Some(debdiff) = self.debdiff.as_ref() {
-            match std::str::from_utf8(debdiff) {
-                Ok(debdiff_str) => {
-                    vs["debdiff"] = debdiff_str.into();
-                }
+        let debdiff = self
+            .debdiff
+            .as_deref()
+            .map(|debdiff| match std::str::from_utf8(debdiff) {
+                Ok(debdiff_str) => Cow::Borrowed(debdiff_str),
                 Err(e) => {
                     log::warn!("Debdiff contains invalid UTF-8: {}", e);
-                    vs["debdiff"] = format!("(Binary diff - {} bytes)", debdiff.len()).into();
+                    Cow::Owned(format!("(Binary diff - {} bytes)", debdiff.len()))
                 }
-            }
-        }
+            });
+        let vs = DescriptionContext {
+            log_id: self.log_id,
+            campaign: self.campaign,
+            role: self.role,
+            context: template_context(self.codemod_result, self.extra_context),
+            codemod: self.codemod_result,
+            debdiff,
+        };
         let template_name = if description_format == DescriptionFormat::Markdown {
             format!("{}.md", self.campaign)
         } else {
@@ -1073,5 +1085,48 @@ mod tests {
             serde_json::json!({"codebase": "hello"})
         );
         assert!(template_context(&serde_json::Value::Null, None).is_empty());
+    }
+
+    #[test]
+    fn test_proposal_renderer_description() {
+        let campaign = Campaign::new("lintian-fixes").unwrap();
+        let log_id = RunId::new("run-1").unwrap();
+        let codemod_result = serde_json::json!({"tag": "some-tag", "codemod": "ignored"});
+        let extra_context = serde_json::json!({"codebase": "hello", "tag": "extra"});
+
+        let render = |debdiff: Option<Vec<u8>>| {
+            let mut template_env = load_template_env(Path::new("."));
+            template_env
+                .add_template(
+                    "lintian-fixes.md",
+                    "{{ campaign }}/{{ log_id }}/{{ role }}/{{ codebase }}/{{ tag }}/{{ codemod.tag }}/{% if debdiff is defined %}{{ debdiff }}{% else %}none{% endif %}",
+                )
+                .unwrap();
+            let renderer = ProposalRenderer {
+                template_env,
+                campaign: &campaign,
+                role: "main",
+                log_id: &log_id,
+                codemod_result: &codemod_result,
+                extra_context: Some(&extra_context),
+                commit_message_template: None,
+                title_template: None,
+                debdiff,
+            };
+            renderer.description(DescriptionFormat::Markdown)
+        };
+
+        assert_eq!(
+            render(None),
+            "lintian-fixes/run-1/main/hello/some-tag/some-tag/none"
+        );
+        assert_eq!(
+            render(Some(b"diff output".to_vec())),
+            "lintian-fixes/run-1/main/hello/some-tag/some-tag/diff output"
+        );
+        assert_eq!(
+            render(Some(vec![0xff, 0xfe])),
+            "lintian-fixes/run-1/main/hello/some-tag/some-tag/(Binary diff - 2 bytes)"
+        );
     }
 }
