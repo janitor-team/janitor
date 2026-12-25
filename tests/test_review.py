@@ -20,7 +20,8 @@ from janitor.site.cupboard.review import VERDICT_LABELS, needs_review_url, revie
 
 from .test_cupboard import _insert_codebase, _insert_run, _user_middleware
 
-REVIEWER = {"email": "reviewer@example.com", "name": "Reviewer", "groups": []}
+REVIEWER_EMAIL = "reviewer@example.com"
+REVIEWER = {"email": REVIEWER_EMAIL, "name": "Reviewer", "groups": []}
 
 
 async def create_publishable_client(aiohttp_client, db):
@@ -172,7 +173,7 @@ async def test_review_refill_url(aiohttp_client, db):
 
 
 async def test_review_progress(db):
-    me = REVIEWER["email"]
+    me = REVIEWER_EMAIL
     async with db.acquire() as conn:
         assert await get_review_progress(conn, required_only=True, reviewer=me) == (
             0,
@@ -195,12 +196,12 @@ async def test_review_progress(db):
                 mode=mode,
                 publish_status=publish_status,
             )
-            for reviewer in reviewers:
+            for reviewer_email in reviewers:
                 await conn.execute(
                     "INSERT INTO review (run_id, reviewer, verdict) "
                     "VALUES ($1, $2, 'abstained')",
                     run_id,
-                    reviewer,
+                    reviewer_email,
                 )
 
         for campaigns, publishable_only, required_only, reviewer, expected in [
@@ -212,15 +213,26 @@ async def test_review_progress(db):
             (None, True, True, None, (2, 5)),
             (None, False, False, None, (0, 7)),
         ]:
-            filters = {
-                "campaigns": campaigns,
-                "publishable_only": publishable_only,
-                "required_only": required_only,
-                "reviewer": reviewer,
-            }
-            reviewed, total = await get_review_progress(conn, **filters)
+            reviewed, total = await get_review_progress(
+                conn,
+                campaigns=campaigns,
+                publishable_only=publishable_only,
+                required_only=required_only,
+                reviewer=reviewer,
+            )
             assert (reviewed, total) == expected
-            assert len(await iter_needs_review(conn, **filters)) == total - reviewed
+            assert (
+                len(
+                    await iter_needs_review(
+                        conn,
+                        campaigns=campaigns,
+                        publishable_only=publishable_only,
+                        required_only=required_only,
+                        reviewer=reviewer,
+                    )
+                )
+                == total - reviewed
+            )
 
 
 def shown_run(text):
