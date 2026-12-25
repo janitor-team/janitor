@@ -1,0 +1,9 @@
+# Managed by Ansible (roles/janitor_quadlet): one extra sbuild apt source.
+Types: deb
+URIs: {{ [source.uris] | flatten | join(' ') }}
+Suites: {{ [source.suites] | flatten | join(' ') }}
+Components: {{ [source.components] | flatten | join(' ') }}
+Signed-By:
+{% for line in lookup('ansible.builtin.file', source.key).splitlines() %}
+ {{ line | trim or '.' }}
+{% endfor %}

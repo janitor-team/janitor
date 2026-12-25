@@ -1,0 +1,76 @@
+---
+# One play per inventory group. A single host in every group gets all of
+# them. See inventory.ini.
+- name: Check the variables
+  hosts: janitor
+  gather_facts: false
+  tasks:
+    - name: Check a site login has an OpenID Connect provider
+      ansible.builtin.assert:
+        that:
+          - oauth_base_url | default('') | length > 0
+        fail_msg: >-
+          oauth_client_id needs oauth_base_url, an OpenID Connect provider
+          that serves /.well-known/openid-configuration (GitHub does not).
+        quiet: true
+      when: (oauth_client_id | default('') | string | length) > 0
+
+    - name: Check every worker has a password of its own
+      ansible.builtin.assert:
+        that:
+          - passwords | select('equalto', '') | list | length == 0
+          - passwords | unique | length == passwords | length
+        fail_msg: Every janitor_workers entry needs a password of its own.
+        quiet: true
+      vars:
+        passwords: "{{ janitor_workers | map(attribute='password') | map('string') | list }}"
+
+    - name: Check janitor_distribution_components
+      ansible.builtin.assert:
+        that:
+          - janitor_distribution_components is string
+          - janitor_distribution_components is match('^[a-z0-9][a-z0-9/._-]*( +[a-z0-9][a-z0-9/._-]*)*$')
+        fail_msg: janitor_distribution_components must be archive components separated by spaces.
+        quiet: true
+
+    - name: Check each extra sbuild apt source
+      ansible.builtin.assert:
+        that:
+          - item.name | default('') | string is match('^[a-z0-9][a-z0-9-]*$')
+          - item.uris | default('') | length > 0
+          - item.suites | default('') | length > 0
+          - item.components | default('') | length > 0
+          - item.key | default('') | string is match('.+[.]asc$')
+          - lookup('ansible.builtin.file', item.key) is match('-----BEGIN PGP PUBLIC KEY BLOCK-----')
+          - janitor_sbuild_extra_sources | map(attribute='name', default='') | select('equalto', item.name) | list | length == 1
+        fail_msg: >-
+          Each entry of janitor_sbuild_extra_sources needs a name of its own
+          (a-z, 0-9 and -), uris, suites, components and an ASCII-armored
+          key file ending in .asc.
+        quiet: true
+      loop: "{{ janitor_sbuild_extra_sources }}"
+      loop_control:
+        label: "{{ item.name | default('') }}"
+
+- name: Deploy the Janitor control services
+  hosts: control
+  become: true
+  roles:
+    - base
+    # Clones the source. roles/postgres loads schema/*.sql from it.
+    - janitor_source
+    - postgres
+    - redis
+    - caddy
+    - archive_signing_key
+    - janitor_config
+    - janitor_quadlet
+
+- name: Deploy the Janitor workers (the control play already covers a host in both groups)
+  hosts: worker:!control
+  become: true
+  roles:
+    - base
+    - janitor_source
+    - janitor_config
+    - janitor_quadlet
