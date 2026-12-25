@@ -51,7 +51,7 @@ fn load_template_env(path: &Path) -> Environment<'static> {
 }
 
 /// Load the proposal templates, by default those installed next to the binary.
-fn proposal_template_env(
+pub(crate) fn proposal_template_env(
     template_env_path: Option<&Path>,
     external_url: Option<&url::Url>,
 ) -> Result<Environment<'static>, PublishError> {
@@ -109,64 +109,6 @@ fn is_remote_git_branch(branch: &dyn Branch) -> bool {
     let url = branch.get_user_url();
     let vcs_type = branch.repository().vcs_type();
     vcs_type == breezyshim::foreign::VcsType::Git && url.scheme() != "file"
-}
-
-/// Fetch the debdiff for a run from the differ. A missing diff is only an
-/// error if it is required.
-fn fetch_debdiff(
-    differ_url: &url::Url,
-    unchanged_id: Option<&RunId>,
-    log_id: &RunId,
-    required: bool,
-) -> Result<Option<Vec<u8>>, PublishError> {
-    match crate::get_debdiff(differ_url, unchanged_id, log_id) {
-        Ok(debdiff) => Ok(Some(debdiff)),
-        Err(crate::DebdiffError::Unavailable(e)) => Err(PublishError::Failure {
-            description: format!("Unable to contact differ for build diff: {}", e),
-            code: "differ-unreachable".to_string(),
-        }),
-        Err(crate::DebdiffError::MissingRun(missing_run_id)) => {
-            if required {
-                if missing_run_id == *log_id {
-                    return Err(PublishError::Failure {
-                        description: format!(
-                            "Build diff is not available. Run ({}) not yet published?",
-                            log_id
-                        ),
-                        code: "missing-build-diff-self".to_string(),
-                    });
-                } else {
-                    return Err(PublishError::Failure {
-                        description: format!(
-                            "Binary debdiff is not available. Control run ({}) not published?",
-                            missing_run_id
-                        ),
-                        code: "missing-build-diff-control".to_string(),
-                    });
-                }
-            }
-            Ok(None)
-        }
-        Err(crate::DebdiffError::NoUnchangedRun) => {
-            // Expected for a codebase's first run: there's no earlier
-            // build to diff against yet, not a run that failed to
-            // publish. Only actually blocks publishing when a binary
-            // diff is required.
-            if required {
-                return Err(PublishError::Failure {
-                    description: "Binary debdiff is not available: no earlier run exists yet \
-                             to compare against."
-                        .to_string(),
-                    code: "missing-build-diff-control".to_string(),
-                });
-            }
-            Ok(None)
-        }
-        Err(crate::DebdiffError::Http(e)) => Err(PublishError::Failure {
-            description: format!("Error from differ for build diff: HTTP {}", e),
-            code: "differ-http-error".to_string(),
-        }),
-    }
 }
 
 /// Open the source and target branches for `request` and call the
@@ -500,12 +442,21 @@ pub fn publish_one(
         (None, None, None)
     };
 
-    let debdiff = fetch_debdiff(
+    let require_binary_diff =
+        [Mode::Propose, Mode::AttemptPush].contains(&request.mode) && request.require_binary_diff;
+    let debdiff = match crate::get_debdiff(
         &request.differ_url,
         request.unchanged_id.as_ref(),
         &request.log_id,
-        [Mode::Propose, Mode::AttemptPush].contains(&request.mode) && request.require_binary_diff,
-    )?;
+    ) {
+        Ok(debdiff) => Some(debdiff),
+        Err(crate::DebdiffError::MissingRun(_) | crate::DebdiffError::NoUnchangedRun)
+            if !require_binary_diff =>
+        {
+            None
+        }
+        Err(e) => return Err(e.into_publish_error(&request.log_id)),
+    };
 
     let result = publish(
         template_env,
@@ -560,16 +511,16 @@ fn template_context(
 }
 
 /// Renders the texts of a merge proposal from the campaign templates.
-struct ProposalRenderer<'a> {
-    template_env: Environment<'a>,
-    campaign: &'a Campaign,
-    role: &'a str,
-    log_id: &'a RunId,
-    codemod_result: &'a serde_json::Value,
-    extra_context: Option<&'a serde_json::Value>,
-    commit_message_template: Option<&'a str>,
-    title_template: Option<&'a str>,
-    debdiff: Option<Vec<u8>>,
+pub(crate) struct ProposalRenderer<'a> {
+    pub(crate) template_env: Environment<'a>,
+    pub(crate) campaign: &'a Campaign,
+    pub(crate) role: &'a str,
+    pub(crate) log_id: &'a RunId,
+    pub(crate) codemod_result: &'a serde_json::Value,
+    pub(crate) extra_context: Option<&'a serde_json::Value>,
+    pub(crate) commit_message_template: Option<&'a str>,
+    pub(crate) title_template: Option<&'a str>,
+    pub(crate) debdiff: Option<Vec<u8>>,
 }
 
 #[derive(Serialize)]
@@ -585,7 +536,7 @@ struct DescriptionContext<'a> {
 }
 
 impl ProposalRenderer<'_> {
-    fn description(&self, description_format: DescriptionFormat) -> String {
+    pub(crate) fn description(&self, description_format: DescriptionFormat) -> String {
         let debdiff = self
             .debdiff
             .as_deref()
@@ -645,7 +596,7 @@ impl ProposalRenderer<'_> {
 
     /// The proposal title, or None if it can't be determined from the plain
     /// text description.
-    fn title(&self) -> Option<String> {
+    pub(crate) fn title(&self) -> Option<String> {
         if let Some(title_template) = self.title_template {
             match self.template_env.render_named_str(
                 "title",
@@ -677,97 +628,35 @@ impl ProposalRenderer<'_> {
     }
 }
 
-/// What is needed to render the merge proposal for a run without publishing it.
-pub(crate) struct ProposalPreview {
-    pub(crate) template_env_path: Option<PathBuf>,
-    pub(crate) external_url: Option<url::Url>,
-    pub(crate) differ_url: url::Url,
-    pub(crate) target_branch_url: url::Url,
-    pub(crate) campaign: Campaign,
-    pub(crate) role: String,
-    pub(crate) log_id: RunId,
-    pub(crate) unchanged_id: Option<RunId>,
-    pub(crate) codemod_result: serde_json::Value,
-    pub(crate) extra_context: serde_json::Value,
-    pub(crate) title_template: Option<String>,
-}
-
-impl ProposalPreview {
-    fn renderer(&self) -> Result<ProposalRenderer<'_>, PublishError> {
-        Ok(ProposalRenderer {
-            template_env: proposal_template_env(
-                self.template_env_path.as_deref(),
-                self.external_url.as_ref(),
-            )?,
-            campaign: &self.campaign,
-            role: &self.role,
-            log_id: &self.log_id,
-            codemod_result: &self.codemod_result,
-            extra_context: Some(&self.extra_context),
-            commit_message_template: None,
-            title_template: self.title_template.as_deref(),
-            debdiff: fetch_debdiff(
-                &self.differ_url,
-                self.unchanged_id.as_ref(),
-                &self.log_id,
-                false,
-            )?,
+/// The description format of the forge hosting `target_branch_url`.
+pub(crate) fn forge_description_format(
+    target_branch_url: &url::Url,
+) -> Result<DescriptionFormat, PublishError> {
+    let unsupported = |hostname: &str| PublishError::Failure {
+        code: "hoster-unsupported".to_string(),
+        description: format!("Forge unsupported: {}.", hostname),
+    };
+    let hostname = target_branch_url
+        .host_str()
+        .ok_or_else(|| unsupported("unknown"))?;
+    let forge = get_forge_by_hostname(hostname).map_err(|e| match e {
+        BrzError::UnsupportedForge(..) => unsupported(hostname),
+        BrzError::ForgeLoginRequired => PublishError::Failure {
+            code: "hoster-no-login".to_string(),
+            description: format!("Forge {} supported but no login known.", hostname),
+        },
+        e => PublishError::Failure {
+            code: "unexpected-error".to_string(),
+            description: format!("Forge lookup failed: {}", e),
+        },
+    })?;
+    forge
+        .merge_proposal_description_format()
+        .parse()
+        .map_err(|description| PublishError::Failure {
+            code: "unsupported-description-format".to_string(),
+            description,
         })
-    }
-
-    /// The description format of the forge hosting the target branch.
-    fn description_format(&self) -> Result<DescriptionFormat, PublishError> {
-        let unsupported = |hostname: &str| PublishError::Failure {
-            code: "hoster-unsupported".to_string(),
-            description: format!("Forge unsupported: {}.", hostname),
-        };
-        let hostname = self
-            .target_branch_url
-            .host_str()
-            .ok_or_else(|| unsupported("unknown"))?;
-        let forge = get_forge_by_hostname(hostname).map_err(|e| match e {
-            BrzError::UnsupportedForge(..) => unsupported(hostname),
-            BrzError::ForgeLoginRequired => PublishError::Failure {
-                code: "hoster-no-login".to_string(),
-                description: format!("Forge {} supported but no login known.", hostname),
-            },
-            e => PublishError::Failure {
-                code: "unexpected-error".to_string(),
-                description: format!("Forge lookup failed: {}", e),
-            },
-        })?;
-        forge
-            .merge_proposal_description_format()
-            .parse()
-            .map_err(|description| PublishError::Failure {
-                code: "unsupported-description-format".to_string(),
-                description,
-            })
-    }
-
-    /// Render the description in the format the target forge wants.
-    ///
-    /// Blocks on forge and differ access.
-    pub(crate) fn description(&self) -> Result<(DescriptionFormat, String), PublishError> {
-        let description_format = self.description_format()?;
-        let description = self.renderer()?.description(description_format.clone());
-        Ok((description_format, description))
-    }
-
-    /// Render the title. Blocks like `description`.
-    pub(crate) fn title(&self) -> Result<String, PublishError> {
-        let renderer = self.renderer()?;
-        if let Some(title) = renderer.title() {
-            return Ok(title);
-        }
-        // silver-platter falls back to the description it proposes.
-        determine_title(&renderer.description(self.description_format()?)).map_err(|e| {
-            PublishError::Failure {
-                code: "no-title".to_string(),
-                description: format!("Failed to determine title from description: {e}"),
-            }
-        })
-    }
 }
 
 /// Publish changes from a source branch to a target branch for the

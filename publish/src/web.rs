@@ -1,5 +1,5 @@
 use crate::health;
-use crate::publish_one::ProposalPreview;
+use crate::publish_one::{forge_description_format, proposal_template_env, ProposalRenderer};
 use crate::rate_limiter::RateLimitStatus;
 use crate::{AppState, PublishError};
 use axum::extract::{Path, Query, State};
@@ -2658,13 +2658,30 @@ struct ProposalQuery {
     role: Option<Role>,
 }
 
-/// Load what is needed to render the merge proposal for a run, or the
-/// response to return if that isn't possible.
-async fn load_proposal_preview(
-    state: &AppState,
+/// Build the response for a proposal that couldn't be rendered.
+fn proposal_error(id: &RunId, error: PublishError) -> Response {
+    log::warn!("Unable to render proposal for run {}: {}", id, error);
+    let status = match error.code() {
+        "database-error" => {
+            return error_response(StatusCode::INTERNAL_SERVER_ERROR, "Database error")
+        }
+        "hoster-unsupported" | "hoster-no-login" => StatusCode::UNPROCESSABLE_ENTITY,
+        _ => StatusCode::BAD_GATEWAY,
+    };
+    (
+        status,
+        Json(ErrorResponse::new(error.description()).with_code(error.code())),
+    )
+        .into_response()
+}
+
+/// Load a run and render part of its merge proposal off the async executor.
+async fn render_proposal<T: Send + 'static>(
+    state: Arc<AppState>,
     id: RunId,
     query: ProposalQuery,
-) -> Result<ProposalPreview, Response> {
+    render: impl FnOnce(&ProposalRenderer<'_>, &url::Url) -> Result<T, PublishError> + Send + 'static,
+) -> Result<T, Response> {
     let run = crate::state::get_run(&state.conn, &id)
         .await
         .map_err(|e| proposal_error(&id, e.into()))?
@@ -2691,58 +2708,68 @@ async fn load_proposal_preview(
     let role = query
         .role
         .map_or_else(|| "main".to_string(), Role::into_string);
-    crate::proposal_preview(
-        &state.conn,
-        campaign_config,
-        &state.publish_worker,
-        &run,
-        &role,
-    )
-    .await
-    .map_err(|e| proposal_error(&id, e))?
-    .ok_or_else(|| {
-        not_found(NotFoundResponse {
+    let Some((remote_branch_name, base_revision, _revision)) = run.get_result_branch(&role) else {
+        return Err(not_found(NotFoundResponse {
             reason: "No result branch for role".to_string(),
             name: Some(role),
             run_id: Some(id),
             ..Default::default()
-        })
-    })
-}
-
-/// Build the response for a proposal that couldn't be rendered.
-fn proposal_error(id: &RunId, error: PublishError) -> Response {
-    log::warn!("Unable to render proposal for run {}: {}", id, error);
-    let status = match error.code() {
-        "database-error" => {
-            return error_response(StatusCode::INTERNAL_SERVER_ERROR, "Database error")
-        }
-        "hoster-unsupported" | "hoster-no-login" => StatusCode::UNPROCESSABLE_ENTITY,
-        _ => StatusCode::BAD_GATEWAY,
+        }));
     };
-    (
-        status,
-        Json(ErrorResponse::new(error.description()).with_code(error.code())),
-    )
-        .into_response()
-}
-
-/// Render part of a proposal off the async executor.
-async fn render_proposal<T: Send + 'static>(
-    id: &RunId,
-    preview: ProposalPreview,
-    render: impl FnOnce(&ProposalPreview) -> Result<T, PublishError> + Send + 'static,
-) -> Result<T, Response> {
-    tokio::task::spawn_blocking(move || render(&preview))
-        .await
-        .map_err(|e| {
-            log::error!("Rendering proposal for run {} failed: {}", id, e);
-            error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Rendering proposal failed",
+    let target_branch_url =
+        crate::run_target_branch_url(&run, &remote_branch_name).map_err(|description| {
+            proposal_error(
+                &id,
+                PublishError::Failure {
+                    code: "invalid-target-branch-url".to_string(),
+                    description,
+                },
             )
-        })?
-        .map_err(|e| proposal_error(id, e))
+        })?;
+    let unchanged_id = crate::get_unchanged_run(&state.conn, &run, base_revision.as_ref())
+        .await
+        .map_err(|e| proposal_error(&id, e.into()))?
+        .map(|(unchanged_id, _)| unchanged_id);
+
+    let run_id = id.clone();
+    tokio::task::spawn_blocking(move || {
+        let template_env = proposal_template_env(
+            state.publish_worker.template_env_path.as_deref(),
+            state.publish_worker.external_url.as_ref(),
+        )?;
+        let debdiff = match crate::get_debdiff(
+            &state.publish_worker.differ_url,
+            unchanged_id.as_ref(),
+            &run.id,
+        ) {
+            Ok(debdiff) => Some(debdiff),
+            Err(crate::DebdiffError::MissingRun(_) | crate::DebdiffError::NoUnchangedRun) => None,
+            Err(e) => return Err(e.into_publish_error(&run.id)),
+        };
+        let codemod_result = run.result.as_ref().unwrap_or(&serde_json::Value::Null);
+        let extra_context = crate::template_extra_context(&run);
+        let renderer = ProposalRenderer {
+            template_env,
+            campaign: &run.campaign,
+            role: &role,
+            log_id: &run.id,
+            codemod_result,
+            extra_context: Some(&extra_context),
+            commit_message_template: campaign_config.merge_proposal.commit_message.as_deref(),
+            title_template: campaign_config.merge_proposal.title.as_deref(),
+            debdiff,
+        };
+        render(&renderer, &target_branch_url)
+    })
+    .await
+    .map_err(|e| {
+        log::error!("Rendering proposal for run {} failed: {}", run_id, e);
+        error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Rendering proposal failed",
+        )
+    })?
+    .map_err(|e| proposal_error(&run_id, e))
 }
 
 /// `GET /runs/{run_id}/proposal-title`: the title a merge proposal for the
@@ -2764,8 +2791,20 @@ async fn get_proposal_title(
     Path(id): Path<RunId>,
     Query(query): Query<ProposalQuery>,
 ) -> Result<String, Response> {
-    let preview = load_proposal_preview(&state, id.clone(), query).await?;
-    render_proposal(&id, preview, ProposalPreview::title).await
+    render_proposal(state, id, query, |renderer, target_branch_url| {
+        if let Some(title) = renderer.title() {
+            return Ok(title);
+        }
+        // silver-platter falls back to the description it proposes.
+        let format = forge_description_format(target_branch_url)?;
+        breezyshim::forge::determine_title(&renderer.description(format)).map_err(|e| {
+            PublishError::Failure {
+                code: "no-title".to_string(),
+                description: format!("Failed to determine title from description: {e}"),
+            }
+        })
+    })
+    .await
 }
 
 /// `GET /runs/{run_id}/proposal-description`: the description a merge
@@ -2789,8 +2828,12 @@ async fn get_proposal_description(
     Path(id): Path<RunId>,
     Query(query): Query<ProposalQuery>,
 ) -> Result<Response, Response> {
-    let preview = load_proposal_preview(&state, id.clone(), query).await?;
-    let (format, description) = render_proposal(&id, preview, ProposalPreview::description).await?;
+    let (format, description) = render_proposal(state, id, query, |renderer, target_branch_url| {
+        let format = forge_description_format(target_branch_url)?;
+        let description = renderer.description(format.clone());
+        Ok((format, description))
+    })
+    .await?;
     let content_type = match format {
         DescriptionFormat::Markdown => "text/markdown; charset=utf-8",
         // Anything but markdown is rendered from the plain text template.
