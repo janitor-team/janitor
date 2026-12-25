@@ -1,0 +1,19 @@
+---
+# create-sbuild-chroot-unshare.py's mmdebstrap call, written to a .partial name and moved into place.
+# Each extra apt source file is one more mirror, which mmdebstrap also
+# writes into the chroot's sources.list.d.
+janitor_quadlet_sbuild_chroot_build: >-
+  mmdebstrap --variant=buildd {{ janitor_distribution }}
+  /root/.cache/sbuild/{{ janitor_sbuild_chroot }}.partial.tar.xz
+  {{ janitor_archive_mirror }}
+  {% for source in janitor_sbuild_extra_sources %}/etc/janitor/sbuild-apt/janitor-{{ source.name }}.sources {% endfor %}
+  --mode=unshare --arch=amd64
+  --components={{ janitor_distribution_components.split() | join(',') }} &&
+  mv /root/.cache/sbuild/{{ janitor_sbuild_chroot }}.partial.tar.xz
+  /root/.cache/sbuild/{{ janitor_sbuild_chroot }}.tar.xz
+# janitor_sbuild_extra_sources on the worker host, one janitor-<name>.sources
+# each, which the worker sees at /etc/janitor/sbuild-apt.
+janitor_quadlet_sbuild_apt_dir: "{{ janitor_home }}/sbuild-apt"
+janitor_quadlet_sbuild_apt_files: >-
+  {{ janitor_sbuild_extra_sources | map(attribute='name') | map('regex_replace', '^', 'janitor-')
+     | map('regex_replace', '$', '.sources') | list }}

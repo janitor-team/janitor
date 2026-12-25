@@ -1,0 +1,15 @@
+# Managed by Ansible (roles/monitoring).
+global:
+  scrape_interval: 30s
+scrape_configs:
+{% for job in prometheus_jobs %}
+  - job_name: {{ job }}
+    static_configs:
+      - targets: ["{{ janitor_health_urls[job] | urlsplit('netloc') }}"]
+{% endfor %}
+  - job_name: worker
+    static_configs:
+{% for host in groups['worker'] %}
+      - targets: ["{{ hostvars[host].janitor_worker_address }}:9821"]
+        labels: {host: "{{ host }}"}
+{% endfor %}
