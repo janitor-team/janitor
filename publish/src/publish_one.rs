@@ -707,7 +707,7 @@ pub fn publish(
     };
 
     let target_lock = target_branch.lock_read();
-    let source_lock = source_branch.lock_read();
+    let source_lock = source_branch.lock_write();
 
     match merge_conflicts(&target_branch, &source_branch, stop_revision) {
         Ok(true) => {
@@ -730,6 +730,7 @@ pub fn publish(
             });
         }
     }
+    std::mem::drop(target_lock);
 
     let labels = if forge
         .as_ref()
@@ -846,7 +847,6 @@ pub fn publish(
             description: "No changes to propose; changes made independently upstream?".to_string(),
         }),
         Ok(publish_result) => {
-            std::mem::drop(target_lock);
             std::mem::drop(source_lock);
             Ok((
                 PublishOneResult {
