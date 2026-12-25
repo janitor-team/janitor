@@ -42,6 +42,7 @@ fn build_failure(e: IterateBuildError) -> WorkerFailure {
         IterateBuildError::Other(o) => {
             WorkerFailure::new("other", format!("Other error: {}", o), Vec::<String>::new())
         }
+        IterateBuildError::Changelog(e) => changelog_failure(e),
         IterateBuildError::Unidentified {
             retcode: _,
             lines,
@@ -53,6 +54,10 @@ fn build_failure(e: IterateBuildError) -> WorkerFailure {
             phase.map(phase_stage).unwrap_or_default(),
         ),
     }
+}
+
+fn changelog_failure(description: String) -> WorkerFailure {
+    WorkerFailure::new("changelog-parse-error", description, Vec::<String>::new())
 }
 
 /// Failures of `build_once`, which runs no fixers.
@@ -68,6 +73,10 @@ fn build_once_failure(e: BuildOnceError) -> WorkerFailure {
             description,
             phase.map(phase_stage).unwrap_or_default(),
         ),
+        BuildOnceError::Changelog(e) => changelog_failure(e),
+        BuildOnceError::Other(e) => {
+            WorkerFailure::new("io-error", e.to_string(), Vec::<String>::new())
+        }
     }
 }
 
@@ -169,7 +178,7 @@ pub(crate) fn build(
                     .extra_repositories
                     .as_ref()
                     .map(|m| m.iter().map(|r| r.as_str()).collect::<Vec<_>>()),
-                update_changelog == crate::debian::DebUpdateChangelog::Leave,
+                Some(update_changelog == crate::debian::DebUpdateChangelog::Leave),
             )
             .map_err(build_failure)
         } else {
@@ -277,6 +286,42 @@ mod tests {
                 WorkerFailure::new("unidentified", "Build failed with exit code 2", stage)
             );
         }
+    }
+
+    #[test]
+    fn test_build_once_failure_changelog() {
+        assert_eq!(
+            build_once_failure(BuildOnceError::Changelog(
+                "debian/changelog has no entries".to_string()
+            )),
+            WorkerFailure::new(
+                "changelog-parse-error",
+                "debian/changelog has no entries",
+                Vec::<String>::new(),
+            )
+        );
+    }
+
+    #[test]
+    fn test_build_once_failure_io() {
+        assert_eq!(
+            build_once_failure(BuildOnceError::Other(std::io::Error::other("disk on fire"))),
+            WorkerFailure::new("io-error", "disk on fire", Vec::<String>::new())
+        );
+    }
+
+    #[test]
+    fn test_build_failure_changelog() {
+        assert_eq!(
+            failure(IterateBuildError::Changelog(
+                "debian/changelog has no entries".to_string()
+            )),
+            (
+                "changelog-parse-error".to_string(),
+                "debian/changelog has no entries".to_string(),
+                vec![],
+            )
+        );
     }
 
     #[test]

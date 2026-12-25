@@ -95,7 +95,8 @@ tokio-stream = "0.1"
 axum = "0.8"
 maplit = "1"
 silver-platter = { version = "0.8.7" }
-ognibuild = { version = "0.2.24", default-features = false, features = ["debian", "breezy", "dep-server"] }
+# TODO: switch back to a crates.io version once ognibuild > 0.2.24 is released
+ognibuild = { git = "https://github.com/jelmer/ognibuild", rev = "b8287e85b37c62ecac4a1077e756c8f6cfabd409", default-features = false, features = ["debian", "breezy", "dep-server"] }
 shlex = ">=1,<3"
 buildlog-consultant = "0.2.0"
 deb822-lossless = "0.5.6"
