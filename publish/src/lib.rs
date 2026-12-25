@@ -3371,6 +3371,7 @@ pub async fn publish_from_policy(
         }
     };
     let target_branch_url = role_branch_url(target_branch_url, Some(&remote_branch_name));
+    let derived_name = derived_branch_name(conn, campaign_config, run, role).await?;
 
     // Bail if this run has already been published for this
     // (target_url, branch_name, revision) tuple.
@@ -3380,11 +3381,10 @@ pub async fn publish_from_policy(
         } else {
             vec![mode]
         };
-        let branch_name_for_lookup = campaign_config.branch_name.as_deref().unwrap_or("");
         if crate::state::already_published(
             conn,
             &target_branch_url,
-            branch_name_for_lookup,
+            &derived_name,
             &revision,
             &modes_to_check,
         )
@@ -3461,8 +3461,6 @@ pub async fn publish_from_policy(
             require_binary_diff = false;
         }
     }
-
-    let derived_name = derived_branch_name(conn, campaign_config, run, role).await?;
 
     let vcs_manager = match run.vcs_type.and_then(|v| vcs_managers.get(&v)) {
         Some(m) => m.as_ref(),
@@ -3584,8 +3582,9 @@ pub async fn publish_from_policy(
         conn,
         &run.change_set,
         &run.codebase,
-        branch_name_for_store.as_deref(),
-        Some(&target_url_for_store),
+        // already_published() looks up this key, not the URL Breezy opened.
+        Some(derived_name.as_str()),
+        Some(&target_branch_url),
         target_web_url_for_store.as_ref().map(|u| u.as_str()),
         base_revision.as_ref(),
         Some(&revision),
