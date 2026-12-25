@@ -561,6 +561,20 @@ mod tests {
             ),
             vec!["Only on main.", "Initial packaging."]
         );
+        assert_eq!(mgr.get_diff(&codebase, &old_revid, &new_revid).await, b"");
+
+        // A revision id is never read as a git option.
+        let out = td.path().join("out");
+        let option = RevisionId::from(format!("git-v1:--output={}", out.display()).into_bytes());
+        let (m, c, o) = (mgr.clone(), codebase.clone(), option.clone());
+        let diff = tokio::spawn(async move { m.get_diff(&c, &o, &new_revid).await });
+        assert!(diff.await.is_err());
+        let info = tokio::spawn(async move {
+            mgr.get_revision_info(&codebase, &RevisionId::null(), &option)
+                .await
+        });
+        assert!(info.await.is_err());
+        assert!(!out.exists());
     }
 
     #[test]
@@ -894,6 +908,7 @@ impl VcsManager for LocalGitVcsManager {
         drop(repo); // Drop repo before await
         let output = tokio::process::Command::new("git")
             .arg("diff")
+            .arg("--end-of-options")
             .arg(std::str::from_utf8(&old_sha).unwrap())
             .arg(std::str::from_utf8(&new_sha).unwrap())
             .current_dir(current_dir)
@@ -931,6 +946,7 @@ impl VcsManager for LocalGitVcsManager {
         let output = tokio::process::Command::new("git")
             .arg("log")
             .arg("--format=%H%x00%s")
+            .arg("--end-of-options")
             .arg(&range)
             .current_dir(&repo_path)
             .output()
