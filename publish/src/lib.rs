@@ -327,6 +327,43 @@ pub enum DebdiffError {
     Unavailable(String),
 }
 
+impl DebdiffError {
+    pub(crate) fn into_publish_error(self, log_id: &RunId) -> PublishError {
+        match self {
+            DebdiffError::Unavailable(e) => PublishError::Failure {
+                description: format!("Unable to contact differ for build diff: {}", e),
+                code: "differ-unreachable".to_string(),
+            },
+            DebdiffError::MissingRun(missing_run_id) if missing_run_id == *log_id => {
+                PublishError::Failure {
+                    description: format!(
+                        "Build diff is not available. Run ({}) not yet published?",
+                        log_id
+                    ),
+                    code: "missing-build-diff-self".to_string(),
+                }
+            }
+            DebdiffError::MissingRun(missing_run_id) => PublishError::Failure {
+                description: format!(
+                    "Binary debdiff is not available. Control run ({}) not published?",
+                    missing_run_id
+                ),
+                code: "missing-build-diff-control".to_string(),
+            },
+            DebdiffError::NoUnchangedRun => PublishError::Failure {
+                description: "Binary debdiff is not available: no earlier run exists yet \
+                         to compare against."
+                    .to_string(),
+                code: "missing-build-diff-control".to_string(),
+            },
+            DebdiffError::Http(e) => PublishError::Failure {
+                description: format!("Error from differ for build diff: HTTP {}", e),
+                code: "differ-http-error".to_string(),
+            },
+        }
+    }
+}
+
 impl From<reqwest::Error> for DebdiffError {
     fn from(e: reqwest::Error) -> Self {
         DebdiffError::Http(e)
@@ -3186,8 +3223,44 @@ impl std::error::Error for CheckMpError {}
 const EXISTING_RUN_RETRY_INTERVAL_DAYS: i64 = 30;
 
 /// Template variables a run's publish templates get on top of its codemod result.
-fn template_extra_context(run: &janitor::state::Run) -> serde_json::Value {
+pub(crate) fn template_extra_context(run: &janitor::state::Run) -> serde_json::Value {
     serde_json::json!({"codebase": run.codebase})
+}
+
+/// Find the successful run to compare a role of `run` against: the one in
+/// `last_runs` at the role's base revision.
+pub(crate) async fn get_unchanged_run(
+    conn: &sqlx::PgPool,
+    run: &janitor::state::Run,
+    base_revision: Option<&RevisionId>,
+) -> Result<Option<(RunId, String)>, sqlx::Error> {
+    let Some(base_revision) = base_revision else {
+        return Ok(None);
+    };
+    sqlx::query_as::<_, (RunId, String)>(
+        "SELECT id, result_code FROM last_runs \
+         WHERE codebase = $1 AND revision = $2 AND result_code = 'success'",
+    )
+    .bind(&run.codebase)
+    .bind(base_revision.to_string())
+    .fetch_optional(conn)
+    .await
+}
+
+/// The run's target branch URL (or its branch URL as fallback), with the
+/// role's remote branch name as a segment parameter.
+pub(crate) fn run_target_branch_url(
+    run: &janitor::state::Run,
+    remote_branch_name: &str,
+) -> Result<url::Url, String> {
+    let base_target_url: url::Url = run
+        .target_branch_url
+        .as_deref()
+        .or(run.branch_url.as_deref())
+        .ok_or_else(|| format!("run {} has no target branch URL", run.id))?
+        .parse()
+        .map_err(|e| format!("invalid target/branch URL for run {}: {}", run.id, e))?;
+    Ok(role_branch_url(&base_target_url, Some(remote_branch_name)))
 }
 
 /// Publish a single (run, role) under a campaign policy. Faithful
@@ -3378,20 +3451,7 @@ pub async fn publish_from_policy(
         return Ok(None);
     }
 
-    // unchanged_run: most recent successful last_runs row at this
-    // role's base revision. Python uses last_runs, not run.
-    let unchanged_run: Option<(RunId, String)> = if let Some(br) = base_revision.as_ref() {
-        sqlx::query_as::<_, (RunId, String)>(
-            "SELECT id, result_code FROM last_runs \
-             WHERE codebase = $1 AND revision = $2 AND result_code = 'success'",
-        )
-        .bind(&run.codebase)
-        .bind(br.to_string())
-        .fetch_optional(conn)
-        .await?
-    } else {
-        None
-    };
+    let unchanged_run = get_unchanged_run(conn, run, base_revision.as_ref()).await?;
 
     // Scoped hack: skip the binary diff requirement when the control run
     // failed with the metadata-invalid error on the lintian-fixes campaign.
@@ -3637,19 +3697,7 @@ pub async fn publish_and_store(
     let revision =
         revision.ok_or_else(|| format!("run {} role {} has no tip revision", run.id, role))?;
 
-    // target_branch_url is the run's target_branch_url (or branch_url
-    // fallback) with the role's remote branch name appended as a
-    // segment parameter.
-    let base_target_url: url::Url = run
-        .target_branch_url
-        .as_deref()
-        .or(run.branch_url.as_deref())
-        .ok_or_else(|| format!("run {} has no target branch URL", run.id))?
-        .parse()
-        .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {
-            format!("invalid target/branch URL for run {}: {}", run.id, e).into()
-        })?;
-    let target_branch_url = role_branch_url(&base_target_url, Some(&remote_branch_name));
+    let target_branch_url = run_target_branch_url(run, &remote_branch_name)?;
 
     // Python: `if allow_create_proposal is None: allow_create_proposal = run_sufficient_for_proposal(...)`.
     // In practice callers always pass a concrete bool, but preserve

@@ -1,7 +1,9 @@
 use crate::health;
+use crate::publish_one::{forge_description_format, proposal_template_env, ProposalRenderer};
 use crate::rate_limiter::RateLimitStatus;
-use crate::AppState;
+use crate::{AppState, PublishError};
 use axum::extract::{Path, Query, State};
+use axum::http::header::CONTENT_TYPE;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::get;
@@ -14,6 +16,7 @@ use janitor_types::api::publish::{
 use janitor_types::{Campaign, ChangeSetId, CodebaseName, PublishId, Role, RunId};
 use log::error;
 use sequoia_openpgp::armor;
+use silver_platter::publish::DescriptionFormat;
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -2648,6 +2651,226 @@ WHERE run.id = $1
     .into_response()
 }
 
+#[derive(serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+struct ProposalQuery {
+    /// Role of the result branch; defaults to `main`.
+    role: Option<Role>,
+}
+
+/// Build the response for a proposal that couldn't be rendered.
+fn proposal_error(id: &RunId, error: PublishError) -> Response {
+    log::warn!("Unable to render proposal for run {}: {}", id, error);
+    let status = match error.code() {
+        "database-error" => {
+            return error_response(StatusCode::INTERNAL_SERVER_ERROR, "Database error")
+        }
+        "hoster-unsupported" | "hoster-no-login" | "invalid-target-branch-url" | "no-title" => {
+            StatusCode::UNPROCESSABLE_ENTITY
+        }
+        "differ-unreachable"
+        | "differ-http-error"
+        | "unexpected-error"
+        | "unsupported-description-format" => StatusCode::BAD_GATEWAY,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    (
+        status,
+        Json(ErrorResponse::new(error.description()).with_code(error.code())),
+    )
+        .into_response()
+}
+
+/// Load a run and render part of its merge proposal off the async executor.
+async fn render_proposal<T: Send + 'static>(
+    state: Arc<AppState>,
+    id: RunId,
+    query: ProposalQuery,
+    render: impl FnOnce(
+            &mut ProposalRenderer<'_>,
+            &url::Url,
+            &dyn Fn() -> Result<Option<Vec<u8>>, PublishError>,
+        ) -> Result<T, PublishError>
+        + Send
+        + 'static,
+) -> Result<T, Response> {
+    let run = crate::state::get_run(&state.conn, &id)
+        .await
+        .map_err(|e| proposal_error(&id, e.into()))?
+        .ok_or_else(|| {
+            not_found(NotFoundResponse {
+                reason: "No such run".to_string(),
+                run_id: Some(id.clone()),
+                ..Default::default()
+            })
+        })?;
+    let campaign_config = state
+        .config
+        .campaign
+        .iter()
+        .find(|c| c.name() == run.campaign)
+        .ok_or_else(|| {
+            not_found(NotFoundResponse {
+                reason: "No such campaign".to_string(),
+                name: Some(run.campaign.to_string()),
+                run_id: Some(id.clone()),
+                ..Default::default()
+            })
+        })?;
+    let role = query
+        .role
+        .map_or_else(|| "main".to_string(), Role::into_string);
+    let Some((remote_branch_name, base_revision, _revision)) = run.get_result_branch(&role) else {
+        return Err(not_found(NotFoundResponse {
+            reason: "No result branch for role".to_string(),
+            name: Some(role),
+            run_id: Some(id),
+            ..Default::default()
+        }));
+    };
+    let target_branch_url =
+        crate::run_target_branch_url(&run, &remote_branch_name).map_err(|description| {
+            proposal_error(
+                &id,
+                PublishError::Failure {
+                    code: "invalid-target-branch-url".to_string(),
+                    description,
+                },
+            )
+        })?;
+    let unchanged_id = crate::get_unchanged_run(&state.conn, &run, base_revision.as_ref())
+        .await
+        .map_err(|e| proposal_error(&id, e.into()))?
+        .map(|(unchanged_id, _)| unchanged_id);
+
+    let run_id = id.clone();
+    tokio::task::spawn_blocking(move || {
+        let template_env = proposal_template_env(
+            state.publish_worker.template_env_path.as_deref(),
+            state.publish_worker.external_url.as_ref(),
+        )?;
+        let fetch_debdiff = || match crate::get_debdiff(
+            &state.publish_worker.differ_url,
+            unchanged_id.as_ref(),
+            &run.id,
+        ) {
+            Ok(debdiff) => Ok(Some(debdiff)),
+            Err(crate::DebdiffError::MissingRun(_) | crate::DebdiffError::NoUnchangedRun) => {
+                Ok(None)
+            }
+            Err(e) => Err(e.into_publish_error(&run.id)),
+        };
+        let codemod_result = run.result.as_ref().unwrap_or(&serde_json::Value::Null);
+        let extra_context = crate::template_extra_context(&run);
+        let mut renderer = ProposalRenderer {
+            template_env,
+            campaign: &run.campaign,
+            role: &role,
+            log_id: &run.id,
+            codemod_result,
+            extra_context: Some(&extra_context),
+            commit_message_template: campaign_config.merge_proposal.commit_message.as_deref(),
+            title_template: campaign_config.merge_proposal.title.as_deref(),
+            debdiff: None,
+        };
+        render(&mut renderer, &target_branch_url, &fetch_debdiff)
+    })
+    .await
+    .map_err(|e| {
+        log::error!("Rendering proposal for run {} failed: {}", run_id, e);
+        error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Rendering proposal failed",
+        )
+    })?
+    .map_err(|e| proposal_error(&run_id, e))
+}
+
+/// `GET /runs/{run_id}/proposal-title`: the title a merge proposal for the
+/// run would get.
+#[utoipa::path(
+    get,
+    path = "/runs/{id}/proposal-title",
+    params(("id" = RunId, Path, description = "Run id"), ProposalQuery),
+    responses(
+        (status = 200, description = "Title of the merge proposal", body = String, content_type = "text/plain"),
+        (status = 404, description = "No such run, campaign or role", body = NotFoundResponse),
+        (status = 422, description = "The target branch is not on a usable forge", body = ErrorResponse),
+        (status = 500, description = "Database or internal error", body = ErrorResponse),
+        (status = 502, description = "Unable to access the differ or forge", body = ErrorResponse),
+    )
+)]
+async fn get_proposal_title(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<RunId>,
+    Query(query): Query<ProposalQuery>,
+) -> Result<String, Response> {
+    render_proposal(
+        state,
+        id,
+        query,
+        |renderer, target_branch_url, fetch_debdiff| {
+            if let Some(title) = renderer.render_title_template() {
+                return Ok(title);
+            }
+            renderer.debdiff = fetch_debdiff()?;
+            if let Some(title) = renderer.title_from_description() {
+                return Ok(title);
+            }
+            // silver-platter falls back to the description it proposes.
+            let format = forge_description_format(target_branch_url)?;
+            breezyshim::forge::determine_title(&renderer.description(format)).map_err(|e| {
+                PublishError::Failure {
+                    code: "no-title".to_string(),
+                    description: format!("Failed to determine title from description: {e}"),
+                }
+            })
+        },
+    )
+    .await
+}
+
+/// `GET /runs/{run_id}/proposal-description`: the description a merge
+/// proposal for the run would get, as markdown or plain text depending on
+/// the forge that hosts the target branch.
+#[utoipa::path(
+    get,
+    path = "/runs/{id}/proposal-description",
+    params(("id" = RunId, Path, description = "Run id"), ProposalQuery),
+    responses(
+        (status = 200, description = "Description of the merge proposal",
+         content((String = "text/markdown"), (String = "text/plain"))),
+        (status = 404, description = "No such run, campaign or role", body = NotFoundResponse),
+        (status = 422, description = "The target branch is not on a usable forge", body = ErrorResponse),
+        (status = 500, description = "Database or internal error", body = ErrorResponse),
+        (status = 502, description = "Unable to access the differ or forge", body = ErrorResponse),
+    )
+)]
+async fn get_proposal_description(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<RunId>,
+    Query(query): Query<ProposalQuery>,
+) -> Result<Response, Response> {
+    let (format, description) = render_proposal(
+        state,
+        id,
+        query,
+        |renderer, target_branch_url, fetch_debdiff| {
+            let format = forge_description_format(target_branch_url)?;
+            renderer.debdiff = fetch_debdiff()?;
+            let description = renderer.description(format.clone());
+            Ok((format, description))
+        },
+    )
+    .await?;
+    let content_type = match format {
+        DescriptionFormat::Markdown => "text/markdown; charset=utf-8",
+        // Anything but markdown is rendered from the plain text template.
+        DescriptionFormat::Plain | DescriptionFormat::Html => "text/plain; charset=utf-8",
+    };
+    Ok(([(CONTENT_TYPE, content_type)], description).into_response())
+}
+
 #[utoipa::path(
     get,
     path = "/health",
@@ -2709,6 +2932,8 @@ fn routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(get_rate_limit))
         .routes(routes!(get_all_rate_limits))
         .routes(routes!(get_blockers))
+        .routes(routes!(get_proposal_title))
+        .routes(routes!(get_proposal_description))
         .routes(routes!(metrics_handler))
 }
 
@@ -3039,5 +3264,50 @@ acIBANPYup0ov/aq2XHOEpmkaaw9B6gSHz4uf1urZs/js/sE
         .unwrap();
         assert_eq!(binary.len(), 228);
         assert_eq!(super::armor_public_key(&binary).unwrap(), expected);
+    }
+
+    #[test]
+    fn test_proposal_error_status_codes() {
+        let id = janitor_types::RunId::new("run-1").unwrap();
+        for (code, expected) in [
+            (
+                "hoster-unsupported",
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                "hoster-no-login",
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                "invalid-target-branch-url",
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            ("no-title", axum::http::StatusCode::UNPROCESSABLE_ENTITY),
+            ("differ-unreachable", axum::http::StatusCode::BAD_GATEWAY),
+            ("differ-http-error", axum::http::StatusCode::BAD_GATEWAY),
+            ("unexpected-error", axum::http::StatusCode::BAD_GATEWAY),
+            (
+                "unsupported-description-format",
+                axum::http::StatusCode::BAD_GATEWAY,
+            ),
+            (
+                "publisher-invalid-response",
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+        ] {
+            let err = crate::PublishError::Failure {
+                code: code.to_string(),
+                description: "boom".to_string(),
+            };
+            assert_eq!(super::proposal_error(&id, err).status(), expected, "{code}");
+        }
+        assert_eq!(
+            super::proposal_error(
+                &id,
+                crate::PublishError::DatabaseError(sqlx::Error::RowNotFound)
+            )
+            .status(),
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR
+        );
     }
 }
