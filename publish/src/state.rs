@@ -615,6 +615,21 @@ pub async fn get_publish_attempt_count(
     .await? as usize)
 }
 
+/// Whether publishing a revision was attempted with one of the given result codes.
+pub async fn has_publish_attempt_with_result(
+    conn: &PgPool,
+    revision: &RevisionId,
+    result_codes: &[&str],
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar::<_, bool>(
+        "select exists (select 1 from publish where revision = $1 and result_code = ANY($2::text[]))",
+    )
+    .bind(revision)
+    .bind(result_codes)
+    .fetch_one(conn)
+    .await
+}
+
 /// Get the status of previous merge proposals for a codebase and campaign.
 pub async fn get_previous_mp_status(
     conn: &PgPool,
