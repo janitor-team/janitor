@@ -88,14 +88,36 @@ $ brz launchpad-login janitor-bot
 
 ## Reverse proxy
 
-The site and the cupboard are separate services that share one host name.
-Put a reverse proxy in front of them that sends `/cupboard/` to the public
-port of `janitor-cupboard` (8091 by default) and everything else to the
-public port of `janitor-site` (8090 by default). With nginx:
+Several services share one host name behind a reverse proxy, each listening
+on its own `--public-port`:
+
+- `/cupboard/`: `janitor-cupboard` (8091 by default)
+- `/git/`: `janitor-git-store` (9924 by default), if using Git
+- `/bzr/`: `janitor-bzr-store` (9930 by default), if using Bazaar
+- `/dists/`: `janitor-archive` (9915 by default), if serving the Debian apt
+  archive
+- `/`: `janitor-site` (8090 by default), for everything else
+
+With nginx:
 
 ```
 location /cupboard/ {
     proxy_pass http://localhost:8091;
+    proxy_set_header Host $http_host;
+}
+
+location /git/ {
+    proxy_pass http://localhost:9924;
+    proxy_set_header Host $http_host;
+}
+
+location /bzr/ {
+    proxy_pass http://localhost:9930;
+    proxy_set_header Host $http_host;
+}
+
+location /dists/ {
+    proxy_pass http://localhost:9915;
     proxy_set_header Host $http_host;
 }
 
@@ -108,8 +130,10 @@ location / {
 }
 ```
 
-Pass the same `--external-url` to both. The cupboard relies on the site for
-logging in and for the `/api/` calls its pages make.
+Drop the `/git/`, `/bzr/` or `/dists/` blocks for any of those services you
+are not running. Pass the same `--external-url` to `janitor-site` and
+`janitor-cupboard`: the cupboard relies on the site for logging in and for
+the `/api/` calls its pages make.
 
 ## Web UI login
 
