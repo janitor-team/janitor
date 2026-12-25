@@ -258,6 +258,34 @@ mod tests {
         let failure = convert_branch_exception(&Url::parse("https://example.com").unwrap(), err);
         assert_eq!(failure.code, "too-many-requests");
         assert_eq!(failure.retry_after, Some(chrono::Duration::seconds(60)));
+
+        let err = BranchOpenError::RateLimited {
+            url: Url::parse("https://example.com").unwrap(),
+            description: "Too many requests".to_string(),
+            retry_after: Some(1e17),
+        };
+        let failure = convert_branch_exception(&Url::parse("https://example.com").unwrap(), err);
+        assert_eq!(failure.retry_after, None);
+    }
+
+    #[test]
+    fn test_retry_after_duration() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-18T00:00:00Z")
+            .unwrap()
+            .to_utc();
+        let last = chrono::DateTime::parse_from_rfc3339("9999-12-31T23:59:59Z")
+            .unwrap()
+            .to_utc();
+        let to_last = (last - now).num_seconds() as f64;
+        assert_eq!(
+            retry_after_duration(now, 60.0),
+            Some(chrono::Duration::seconds(60))
+        );
+        assert_eq!(retry_after_duration(now, to_last), Some(last - now));
+        // Past year 9999, past the last date chrono holds, past the longest chrono::Duration.
+        for secs in [to_last + 1.0, 1e13, 1e17] {
+            assert_eq!(retry_after_duration(now, secs), None);
+        }
     }
 
     #[test]
@@ -652,6 +680,19 @@ fn unsupported_vcs_code(description: &str) -> Option<&'static str> {
     .map(|(_, code)| code)
 }
 
+/// Turn a forge's Retry-After of `secs` seconds into a wait from `now`, or
+/// `None` if the wait would end after year 9999, which RFC 3339 cannot write.
+pub fn retry_after_duration(
+    now: chrono::DateTime<chrono::Utc>,
+    secs: f64,
+) -> Option<chrono::Duration> {
+    use chrono::Datelike;
+    let wait = chrono::Duration::try_seconds(secs as i64)?;
+    now.checked_add_signed(wait)
+        .filter(|until| until.year() <= 9999)
+        .map(|_| wait)
+}
+
 fn convert_branch_exception(vcs_url: &Url, e: BranchOpenError) -> BranchOpenFailure {
     match e {
         BranchOpenError::RateLimited {
@@ -661,7 +702,17 @@ fn convert_branch_exception(vcs_url: &Url, e: BranchOpenError) -> BranchOpenFail
         } => BranchOpenFailure {
             code: "too-many-requests".to_string(),
             description,
-            retry_after: retry_after.map(|x| chrono::Duration::seconds(x as i64)),
+            retry_after: retry_after.and_then(|secs| {
+                let wait = retry_after_duration(chrono::Utc::now(), secs);
+                if wait.is_none() {
+                    log::error!(
+                        "Unusable Retry-After {} from {}",
+                        secs,
+                        sanitise_for_log(vcs_url)
+                    );
+                }
+                wait
+            }),
         },
         BranchOpenError::Unavailable {
             ref description, ..
