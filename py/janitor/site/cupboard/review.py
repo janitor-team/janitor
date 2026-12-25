@@ -12,7 +12,7 @@ from yarl import URL
 from janitor import state, tracing
 
 from ..common import render_template_for_request
-from . import iter_needs_review
+from . import get_review_progress, iter_needs_review
 
 
 async def generate_rejected(conn, config, campaign=None):
@@ -102,6 +102,14 @@ async def generate_review(
             required_only=required_only,
             reviewer=reviewer,
         )
+    with span.new_child("sql:review-progress"):
+        reviewed_count, total_count = await get_review_progress(
+            conn,
+            campaigns=campaigns,
+            publishable_only=publishable_only,
+            required_only=required_only,
+            reviewer=reviewer,
+        )
     if not entries:
         return await render_template_for_request(
             "cupboard/review-done.html",
@@ -109,6 +117,8 @@ async def generate_review(
             {
                 "publishable_only": publishable_only,
                 "reviewed": reviewed,
+                "reviewed_count": reviewed_count,
+                "total_count": total_count,
                 "verdict_labels": VERDICT_LABELS,
             },
         )
@@ -145,6 +155,8 @@ async def generate_review(
             campaigns, publishable_only=publishable_only, required_only=required_only
         ),
         "reviewed": reviewed,
+        "reviewed_count": reviewed_count,
+        "total_count": total_count,
         "verdict_labels": VERDICT_LABELS,
         "todo": [
             {

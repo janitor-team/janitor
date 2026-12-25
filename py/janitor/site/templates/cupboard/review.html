@@ -1,5 +1,5 @@
 {% extends "layout.html" %}
-{% from "review_util.html" import review_status with context %}
+{% from "review_util.html" import review_progress, review_status with context %}
 {% block sidebar %}
     {% include "cupboard/sidebar.html" %}
 {% endblock sidebar %}
@@ -9,6 +9,7 @@
 {% block body %}
     <div class="section" id="review">
         <h1>Review</h1>
+        {{ review_progress(reviewed_count, total_count) }}
         {{ review_status(reviewed) }}
         <p>
             <a href="{{ url_for('cupboard-run', codebase=codebase, run_id=run_id) }}" id="full-run-link">Full run</a>
@@ -62,6 +63,8 @@
             var preloaded = {};
             var verdict_labels = {{ verdict_labels | tojson }};
             var todo = {{ todo | tojson }};
+            var reviewed_count = {{ reviewed_count | tojson }};
+            var total_count = {{ total_count | tojson }};
             var queued = new Set([{{ run_id | tojson }}]);
             todo.forEach(function(entry) {
                 queued.add(entry.id);
@@ -72,6 +75,12 @@
             $(function() {
                 $('.review-button').attr('type', 'button');
             });
+
+            function showProgress() {
+                $('#review-progress-bar').attr({value: reviewed_count, max: total_count});
+                $('#reviewed-count').text(reviewed_count);
+                $('#total-count').text(total_count);
+            }
 
             function loadNewJob() {
                 if ((newJob = todo.shift()) !== undefined) {
@@ -100,6 +109,9 @@
                                 queued.add(entry.id);
                             }
                         });
+                        // Runs may have finished since the page was loaded.
+                        total_count = Math.max(total_count, reviewed_count + todo.length);
+                        showProgress();
                         cb();
                     }
                 });
@@ -131,6 +143,8 @@
                        {% endif %}
                        },
                        200: function() {
+                           reviewed_count++;
+                           showProgress();
                            $('#review-comment').val('');
                            var run_link = $('<a>').attr('href', run_url).text(campaign + ' for ' + codebase);
                            $('#review-status').empty().append(document.createTextNode(verdict_labels[verdict] + ' '), run_link, document.createTextNode('.'));
