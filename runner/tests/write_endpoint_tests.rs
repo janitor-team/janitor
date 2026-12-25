@@ -2633,8 +2633,8 @@ async fn assign_sends_campaign_skip_setup_validation() {
 
 /// The `debian` build config sent to the worker comes from the campaign's
 /// `debian_build`, falling back to its base distribution for the build
-/// command and chroot, and to the campaign name for the distribution.
-/// Settings neither of them has are left out.
+/// command and the session or chroot, and to the campaign name for the
+/// distribution. Settings neither of them has are left out.
 #[tokio::test]
 async fn assign_sends_debian_build_config() {
     let config = janitor::config::read_string(
@@ -2643,6 +2643,11 @@ distribution {
   name: "unstable"
   build_command: "sbuild -A"
   chroot: "unstable-amd64-sbuild"
+}
+distribution {
+  name: "trixie"
+  chroot: "trixie-amd64-sbuild"
+  session: "unshare:trixie"
 }
 campaign {
   name: "test-campaign"
@@ -2670,10 +2675,32 @@ campaign {
     base_distribution: "experimental"
   }
 }
+campaign {
+  name: "test-campaign"
+  command: "true"
+  debian_build {
+    base_distribution: "trixie"
+  }
+}
+campaign {
+  name: "test-campaign"
+  command: "true"
+  debian_build {
+    base_distribution: "unstable"
+    session: "unshare:sid"
+  }
+}
+campaign {
+  name: "test-campaign"
+  command: "true"
+  debian_build {
+    base_distribution: "trixie"
+    chroot: "trixie-custom-sbuild"
+  }
+}
 "#,
     )
     .expect("test config parses");
-    let distribution = config.distribution[0].clone();
     let expected = [
         DebianBuildAssignment {
             lintian: Default::default(),
@@ -2684,6 +2711,7 @@ campaign {
             build_suffix: Some("jan+lint".to_string()),
             build_command: Some("sbuild -A -v".to_string()),
             chroot: Some("lintian-fixes-amd64-sbuild".to_string()),
+            session: None,
             extra_repositories: vec![
                 "deb [trusted=yes] https://apt.example.org unstable-extra main".to_string(),
             ],
@@ -2698,6 +2726,7 @@ campaign {
             build_suffix: None,
             build_command: Some("sbuild -A".to_string()),
             chroot: Some("unstable-amd64-sbuild".to_string()),
+            session: None,
             extra_repositories: vec![],
             dep_server_url: None,
         },
@@ -2710,6 +2739,46 @@ campaign {
             build_suffix: None,
             build_command: None,
             chroot: None,
+            session: None,
+            extra_repositories: vec![],
+            dep_server_url: None,
+        },
+        DebianBuildAssignment {
+            lintian: Default::default(),
+            last_build_version: None,
+            base_apt_repository: None,
+            base_apt_repository_signed_by: None,
+            build_distribution: "test-campaign".to_string(),
+            build_suffix: None,
+            build_command: None,
+            chroot: None,
+            session: Some("unshare:trixie".to_string()),
+            extra_repositories: vec![],
+            dep_server_url: None,
+        },
+        DebianBuildAssignment {
+            lintian: Default::default(),
+            last_build_version: None,
+            base_apt_repository: None,
+            base_apt_repository_signed_by: None,
+            build_distribution: "test-campaign".to_string(),
+            build_suffix: None,
+            build_command: Some("sbuild -A".to_string()),
+            chroot: None,
+            session: Some("unshare:sid".to_string()),
+            extra_repositories: vec![],
+            dep_server_url: None,
+        },
+        DebianBuildAssignment {
+            lintian: Default::default(),
+            last_build_version: None,
+            base_apt_repository: None,
+            base_apt_repository_signed_by: None,
+            build_distribution: "test-campaign".to_string(),
+            build_suffix: None,
+            build_command: None,
+            chroot: Some("trixie-custom-sbuild".to_string()),
+            session: None,
             extra_repositories: vec![],
             dep_server_url: None,
         },
@@ -2718,7 +2787,8 @@ campaign {
     for (campaign, expected) in config.campaign.into_iter().zip(expected) {
         let builder = test_utils::TestConfigBuilder::new()
             .with_campaign_config(campaign)
-            .with_distribution(distribution.clone())
+            .with_distribution(config.distribution[0].clone())
+            .with_distribution(config.distribution[1].clone())
             .with_public_apt_archive_location("https://apt.example.org/");
         let Some((app, state)) =
             test_utils::create_test_app_with_state_with_config_if_available(builder)
@@ -2733,6 +2803,14 @@ campaign {
             serde_json::from_value(assign_one(app, &state, "assign-debian-build-cb").await)
                 .expect("assignment parses");
         assert_eq!(assignment.build.target, "debian");
+        assert_eq!(
+            assignment.build.environment.get("CHROOT"),
+            expected.chroot.as_ref()
+        );
+        assert_eq!(
+            assignment.build.environment.get("SESSION"),
+            expected.session.as_ref()
+        );
         let BuildAssignmentConfig::Debian(debian) = assignment.build.config else {
             panic!("expected a Debian build config");
         };

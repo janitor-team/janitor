@@ -245,6 +245,12 @@ impl ConfigGeneratorResult for DebianResult {
     }
 }
 
+/// The `session` and `chroot` handed to the worker.
+struct WorkerSession<'a> {
+    session: Option<&'a str>,
+    chroot: Option<&'a str>,
+}
+
 /// Configuration generator for Debian builds.
 pub struct DebianConfigGenerator {
     distro_config: Distribution,
@@ -281,9 +287,25 @@ impl DebianConfigGenerator {
         ))
     }
 
-    fn chroot<'a>(&'a self, campaign_config: &'a Campaign) -> Option<&'a str> {
-        non_empty(&campaign_config.debian_build().chroot)
-            .or_else(|| non_empty(&self.distro_config.chroot))
+    /// The worker's `session` and `chroot`: the campaign's if it sets
+    /// either, else the distribution's `session` or else its `chroot`.
+    fn worker_session<'a>(&'a self, campaign_config: &'a Campaign) -> WorkerSession<'a> {
+        let debian_build = campaign_config.debian_build();
+        let session = non_empty(&debian_build.session);
+        let chroot = non_empty(&debian_build.chroot);
+        if session.is_some() || chroot.is_some() {
+            return WorkerSession { session, chroot };
+        }
+        match non_empty(&self.distro_config.session) {
+            Some(session) => WorkerSession {
+                session: Some(session),
+                chroot: None,
+            },
+            None => WorkerSession {
+                session: None,
+                chroot: non_empty(&self.distro_config.chroot),
+            },
+        }
     }
 }
 
@@ -343,6 +365,7 @@ impl ConfigGenerator for DebianConfigGenerator {
             Err(err) => return Err(err.into()),
         };
 
+        let worker_session = self.worker_session(campaign_config);
         let base_apt_repository = self.base_apt_repository();
         let base_apt_repository_signed_by = base_apt_repository
             .as_ref()
@@ -361,7 +384,8 @@ impl ConfigGenerator for DebianConfigGenerator {
                     .or_else(|| non_empty(&self.distro_config.build_command))
                     .map(str::to_string),
                 last_build_version,
-                chroot: self.chroot(campaign_config).map(str::to_string),
+                chroot: worker_session.chroot.map(str::to_string),
+                session: worker_session.session.map(str::to_string),
                 base_apt_repository,
                 base_apt_repository_signed_by,
                 dep_server_url: self.dep_server_url.clone(),
@@ -387,8 +411,12 @@ impl ConfigGenerator for DebianConfigGenerator {
         };
         env.insert("DEB_VENDOR".to_owned(), vendor);
 
-        if let Some(chroot) = self.chroot(campaign_config) {
+        let worker_session = self.worker_session(campaign_config);
+        if let Some(chroot) = worker_session.chroot {
             env.insert("CHROOT".to_owned(), chroot.to_string());
+        }
+        if let Some(session) = worker_session.session {
+            env.insert("SESSION".to_owned(), session.to_string());
         }
 
         if let Some(base_apt_repository) = self.base_apt_repository() {
