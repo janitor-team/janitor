@@ -9,6 +9,7 @@ use reqwest::header::{HeaderMap, HeaderValue};
 use std::collections::HashMap;
 
 use dns_lookup::{getaddrinfo, LookupErrorKind};
+use tokio_util::sync::CancellationToken;
 
 use janitor_types::api::worker::{Metadata, TargetDetails, WorkerFailure};
 use janitor_types::VcsType;
@@ -36,6 +37,7 @@ pub struct AppState {
     pub output_directory: Option<std::path::PathBuf>,
     pub assignment: Option<janitor_types::api::worker::Assignment>,
     pub metadata: Option<Metadata>,
+    pub kill: Option<tokio::sync::mpsc::UnboundedSender<()>>,
 }
 
 pub fn is_gce_instance() -> std::io::Result<bool> {
@@ -171,6 +173,29 @@ pub(crate) fn detailed_codemod_failure(
     failure
 }
 
+fn killed_failure(stage: Vec<String>) -> WorkerFailure {
+    WorkerFailure::new("killed", "Run was terminated", stage).with_transient(false)
+}
+
+/// Fail the run as `killed` in `stage` once `/kill` was requested.
+pub(crate) fn check_killed(kill: &CancellationToken, stage: &str) -> Result<(), WorkerFailure> {
+    if kill.is_cancelled() {
+        return Err(killed_failure(vec![stage.to_owned()]));
+    }
+    Ok(())
+}
+
+/// Send SIGTERM to the worker's process group, which holds the codemod or build.
+fn terminate_process_group() -> nix::Result<()> {
+    use nix::sys::signal::{killpg, sigaction, SaFlags, SigAction, SigHandler, SigSet, Signal};
+    let ignore = SigAction::new(SigHandler::SigIgn, SaFlags::empty(), SigSet::empty());
+    // SAFETY: SIG_IGN installs no handler, and the old action is put back unchanged.
+    let previous = unsafe { sigaction(Signal::SIGTERM, &ignore) }?;
+    let result = killpg(nix::unistd::Pid::from_raw(0), Signal::SIGTERM);
+    unsafe { sigaction(Signal::SIGTERM, &previous) }?;
+    result
+}
+
 pub fn convert_codemod_script_failed(i: i32, command: &str) -> WorkerFailure {
     match i {
         127 => WorkerFailure::new(
@@ -210,6 +235,7 @@ pub trait Target {
         subpath: &std::path::Path,
         output_directory: &std::path::Path,
         config: &BuildConfig,
+        kill: &CancellationToken,
     ) -> Result<serde_json::Value, WorkerFailure>;
 
     fn validate(
@@ -254,6 +280,7 @@ pub fn run_worker(
     additional_colocated_branches: Option<HashMap<String, String>>,
     skip_setup_validation: Option<bool>,
     default_empty: Option<bool>,
+    kill: &CancellationToken,
 ) -> Result<(), WorkerFailure> {
     let force_build = force_build.unwrap_or(false);
     let tee = tee.unwrap_or(false);
@@ -728,6 +755,8 @@ pub fn run_worker(
         metadata.add_remote("origin".to_string(), main_branch.get_user_url());
     }
 
+    check_killed(kill, "codemod")?;
+
     let r = build_target.make_changes(
         ws.local_tree(),
         subpath,
@@ -736,6 +765,7 @@ pub fn run_worker(
         resume_codemod_result,
     );
     metadata.revision = Some(ws.local_tree().branch().last_revision());
+    check_killed(kill, "codemod")?;
 
     let changer_result = match r {
         Ok(r) => {
@@ -875,10 +905,18 @@ pub fn run_worker(
     };
 
     let target_details = if should_build {
-        build_target.build(ws.local_tree(), subpath, output_directory, build_config)?
+        check_killed(kill, "build")?;
+        build_target.build(
+            ws.local_tree(),
+            subpath,
+            output_directory,
+            build_config,
+            kill,
+        )?
     } else {
         serde_json::Value::Null
     };
+    check_killed(kill, "result-sym")?;
 
     metadata.target = Some(TargetDetails {
         name: build_target.name(),
@@ -992,7 +1030,14 @@ pub async fn process_single_item(
         .get_assignment(my_url, node_name, jenkins_build_url, codebase, campaign)
         .await?;
 
-    state.write().unwrap().assignment = Some(assignment.clone());
+    let (kill_tx, mut kill_rx) = tokio::sync::mpsc::unbounded_channel();
+    {
+        let mut state = state.write().unwrap();
+        state.assignment = Some(assignment.clone());
+        // Only a worker that leads its process group can signal it without hitting its parent.
+        state.kill = (nix::unistd::getpgrp() == nix::unistd::getpid()).then_some(kill_tx);
+    }
+    let _forget_run = ForgetRun(state);
 
     log::debug!("Got back assignment: {:?}", &assignment);
 
@@ -1043,7 +1088,9 @@ pub async fn process_single_item(
 
     let output_directory_ = output_directory.path().to_path_buf();
 
-    let metadata = match tokio::task::spawn_blocking(move || {
+    let kill = CancellationToken::new();
+    let kill_ = kill.clone();
+    let mut job = tokio::task::spawn_blocking(move || {
         let mut metadata = Metadata {
             queue_id: Some(assignment.queue_id),
             start_time: Some(start_time),
@@ -1054,7 +1101,7 @@ pub async fn process_single_item(
 
         // TODO: Update metadata in appstate while working
 
-        let result = run_worker(
+        let result = match run_worker(
             &assignment_.codebase,
             &assignment_.campaign,
             assignment_.branch.url.as_ref(),
@@ -1090,7 +1137,12 @@ pub async fn process_single_item(
             }),
             Some(assignment_.skip_setup_validation),
             Some(assignment_.branch.default_empty),
-        );
+            &kill_,
+        ) {
+            Ok(()) if kill_.is_cancelled() => Err(killed_failure(vec!["result-sym".to_owned()])),
+            Err(e) if kill_.is_cancelled() => Err(killed_failure(e.stage)),
+            result => result,
+        };
 
         match result {
             Ok(_) => {
@@ -1120,9 +1172,24 @@ pub async fn process_single_item(
         log::info!("Elapsed time: {}", finish_time - start_time);
 
         metadata
-    })
-    .await
-    {
+    });
+
+    let result = loop {
+        tokio::select! {
+            result = &mut job => break result,
+            Some(()) = kill_rx.recv() => {
+                kill.cancel();
+                log::info!("Kill requested, sending SIGTERM to the run's processes");
+                if let Err(e) = terminate_process_group() {
+                    log::error!("Unable to signal the run's processes: {}", e);
+                }
+            }
+        }
+    };
+    // From here on `/kill` answers 410.
+    drop(kill_rx);
+
+    let metadata = match result {
         Ok(metadata) => metadata,
         Err(e) => {
             // The build task panicked. Report the run as a worker failure;
@@ -1152,6 +1219,17 @@ pub async fn process_single_item(
     log::debug!("Result: {:?}", result);
 
     Ok(())
+}
+
+/// Clears the run from the worker's state when `process_single_item` returns.
+struct ForgetRun(std::sync::Arc<std::sync::RwLock<AppState>>);
+
+impl Drop for ForgetRun {
+    fn drop(&mut self) {
+        let mut state = self.0.write().unwrap_or_else(|e| e.into_inner());
+        state.assignment = None;
+        state.kill = None;
+    }
 }
 
 /// Sorts the error of a cache push, if any, into transient and permanent.
@@ -1460,6 +1538,7 @@ check:
             None,
             None,
             None,
+            &CancellationToken::new(),
         )
         .unwrap();
         let found_logfiles = std::fs::read_dir(&output_dir)
@@ -1603,6 +1682,7 @@ check:
             None,
             None,
             None,
+            &CancellationToken::new(),
         )
         .unwrap_err();
         assert_eq!(failure.code, "unexpected-error");
