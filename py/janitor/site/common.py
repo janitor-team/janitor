@@ -22,6 +22,7 @@ from janitor.site import (
     get_archive_diff,
     update_vars_from_request,
 )
+from janitor.vcs import VcsRequestFailed
 
 PAGE_SIZE = 100
 
@@ -409,10 +410,8 @@ WHERE codebase.name = $1""",
                     revid.encode("utf-8"),
                 )
                 return diff.decode("utf-8", "replace")
-        except ClientResponseError as e:
-            return f"Unable to retrieve diff; error {e.status}"
-        except ClientConnectorError as e:
-            return f"Unable to retrieve diff; error {e}"
+        except VcsRequestFailed as e:
+            return f"Unable to retrieve diff; error {e.status or e}"
 
     async def show_debdiff():
         if not run["build_version"]:

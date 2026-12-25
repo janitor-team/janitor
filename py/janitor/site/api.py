@@ -24,7 +24,6 @@ import mimeparse
 from aiohttp import (
     ClientConnectorError,
     ClientOSError,
-    ClientResponseError,
     ClientSession,
     ContentTypeError,
     ServerDisconnectedError,
@@ -47,7 +46,7 @@ from janitor import version_string
 from janitor.config import Config
 
 from .. import tracing
-from ..vcs import VcsManager
+from ..vcs import VcsManager, VcsRequestFailed
 from . import (
     BuildDiffUnavailable,
     DebdiffRetrievalError,
@@ -506,8 +505,9 @@ async def serve_run_diff(request, run_id):
                     else NULL_REVISION,
                     branch["revision"].encode("utf-8"),
                 )
-        except ClientResponseError as e:
-            return web.Response(status=e.status, text="Unable to retrieve diff")
+        except VcsRequestFailed as e:
+            logging.warning("Unable to retrieve diff for run %s: %s", run_id, e)
+            return web.Response(status=e.status or 502, text="Unable to retrieve diff")
         except NotImplementedError as e:
             raise web.HTTPBadRequest(
                 text="unsupported vcs {}".format(run["vcs_type"])
