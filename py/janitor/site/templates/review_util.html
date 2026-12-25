@@ -102,3 +102,13 @@
         {%- endif -%}
     </p>
 {% endmacro %}
+{# How many of the unpublished runs the review page covers are reviewed. #}
+{% macro review_progress(reviewed_count, total_count) %}
+    <p id="review-progress">
+        <progress id="review-progress-bar"
+                  value="{{ reviewed_count }}"
+                  max="{{ total_count }}"
+                  aria-labelledby="review-progress-text"></progress>
+        <span id="review-progress-text"><span id="reviewed-count">{{ reviewed_count }}</span> out of <span id="total-count">{{ total_count }}</span> unpublished runs reviewed</span>
+    </p>
+{% endmacro %}

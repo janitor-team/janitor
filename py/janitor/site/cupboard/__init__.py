@@ -788,6 +788,67 @@ def register_cupboard_endpoints(
     app["runner_status"] = None
 
 
+def _review_scope_conditions(
+    args: list[Any], campaigns: Optional[list[str]], publishable_only: bool
+) -> list[str]:
+    """Return the conditions for the unpublished runs a review page covers."""
+    conditions = []
+    if campaigns is not None:
+        args.append(campaigns)
+        conditions.append(f"campaign = ANY(${len(args)}::text[])")
+    if publishable_only:
+        conditions.append(
+            "exists (select from unnest(unpublished_branches) where "
+            "mode in ('propose', 'attempt-push', 'push-derived', 'push'))"
+        )
+    return conditions
+
+
+def _awaiting_review_conditions(
+    args: list[Any], required_only: Optional[bool], reviewer: Optional[str]
+) -> list[str]:
+    """Return the conditions for the runs the reviewer still has to review."""
+    conditions = []
+    if required_only:
+        conditions.append("publish_status = 'needs-manual-review'")
+    if reviewer is not None:
+        args.append(reviewer)
+        conditions.append(
+            f"not exists (select from review where reviewer = ${len(args)} and run_id = id)"
+        )
+    return conditions
+
+
+async def get_review_progress(
+    conn: asyncpg.Connection,
+    campaigns: Optional[list[str]] = None,
+    publishable_only: bool = False,
+    required_only: Optional[bool] = None,
+    reviewer: Optional[str] = None,
+) -> tuple[int, int]:
+    """Return how many unpublished runs are reviewed, and how many there are.
+
+    The runs that are not reviewed are those iter_needs_review() returns for the
+    same arguments. With required_only, runs that never needed a review are not
+    counted at all.
+    """
+    args: list[Any] = []
+    scope = _review_scope_conditions(args, campaigns, publishable_only)
+    if required_only:
+        scope.append(
+            "(publish_status = 'needs-manual-review' OR "
+            "exists (select from review where run_id = id))"
+        )
+    awaiting = _awaiting_review_conditions(args, required_only, reviewer)
+    row = await conn.fetchrow(
+        "SELECT count(*) AS total, "
+        f"count(*) FILTER (WHERE {' AND '.join(awaiting) or 'true'}) AS awaiting "
+        f"FROM publish_ready WHERE {' AND '.join(scope) or 'true'}",
+        *args,
+    )
+    return row["total"] - row["awaiting"], row["total"]
+
+
 async def iter_needs_review(
     conn: asyncpg.Connection,
     campaigns: Optional[list[str]] = None,
@@ -798,35 +859,14 @@ async def iter_needs_review(
 ):
     args: list[Any] = []
     query = "SELECT id, codebase, campaign FROM publish_ready"
-    conditions = []
-    if campaigns is not None:
-        args.append(campaigns)
-        conditions.append(f"campaign = ANY(${len(args)}::text[])")
+    conditions = _review_scope_conditions(args, campaigns, publishable_only)
+    conditions.extend(_awaiting_review_conditions(args, required_only, reviewer))
 
-    publishable_condition = (
+    order_by = [
+        "(SELECT COUNT(*) FROM review WHERE run_id = id) ASC",
         "exists (select from unnest(unpublished_branches) where "
-        "mode in ('propose', 'attempt-push', 'push-derived', 'push'))"
-    )
-
-    order_by = []
-
-    order_by.append("(SELECT COUNT(*) FROM review WHERE run_id = id) ASC")
-
-    if publishable_only:
-        conditions.append(publishable_condition)
-    order_by.append(
-        "exists (select from unnest(unpublished_branches) where "
-        "mode in ('propose', 'attempt-push', 'push')) DESC"
-    )
-
-    if required_only:
-        conditions.append("publish_status = 'needs-manual-review'")
-
-    if reviewer is not None:
-        args.append(reviewer)
-        conditions.append(
-            f"not exists (select from review where reviewer = ${len(args)} and run_id = id)"
-        )
+        "mode in ('propose', 'attempt-push', 'push')) DESC",
+    ]
 
     if conditions:
         query += " WHERE " + " AND ".join(conditions)
