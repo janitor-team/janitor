@@ -600,19 +600,32 @@ WHERE id = $1
     .await
 }
 
-/// Count the number of publish attempts for a specific revision, excluding those with transient result codes.
-pub async fn get_publish_attempt_count(
+/// Earlier attempts at publishing a revision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PublishAttempts {
+    /// Number of attempts.
+    pub count: usize,
+    /// When the most recent one was made.
+    pub last: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// Look up the publish attempts for a specific revision, excluding those with transient result codes.
+pub async fn get_publish_attempts(
     conn: &PgPool,
     revision: &RevisionId,
     transient_result_codes: &[&str],
-) -> Result<usize, sqlx::Error> {
-    Ok(sqlx::query_scalar::<_, i64>(
-        "select count(*) from publish where revision = $1 and result_code != ALL($2::text[])",
+) -> Result<PublishAttempts, sqlx::Error> {
+    let (count, last): (i64, Option<chrono::NaiveDateTime>) = sqlx::query_as(
+        "select count(*), max(timestamp) from publish where revision = $1 and result_code != ALL($2::text[])",
     )
     .bind(revision)
     .bind(transient_result_codes)
     .fetch_one(conn)
-    .await? as usize)
+    .await?;
+    Ok(PublishAttempts {
+        count: count as usize,
+        last: last.map(|t| t.and_utc()),
+    })
 }
 
 /// Whether publishing a revision was attempted with one of the given result codes.

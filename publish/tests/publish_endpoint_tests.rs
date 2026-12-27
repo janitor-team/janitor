@@ -378,9 +378,10 @@ test_with_database! {
              INSERT INTO candidate (campaign, value, command, publish_policy, codebase)
                  VALUES ('lintian-fixes', 100, 'noop', 'policy', 'cb-1');
              UPDATE run SET start_time = '2026-01-02 02:04:05', finish_time = '2026-01-02 03:04:05';
-             INSERT INTO publish (id, change_set, target_branch_url, revision, mode, result_code)
+             INSERT INTO publish (id, change_set, target_branch_url, revision, mode, result_code,
+                                  timestamp)
                  VALUES ('p1', 'cs-1', 'https://example.invalid/cb-1', 'rev-tip', 'propose',
-                         'publish-failed')",
+                         'publish-failed', '2026-01-02 03:04:05')",
         )
         .execute(test_db.pool())
         .await
@@ -586,11 +587,11 @@ test_with_database! {
              INSERT INTO merge_proposal (url, status, revision)
                  VALUES ('https://forge.invalid/cb-1/pulls/1', 'rejected', 'rev-old');
              INSERT INTO publish (id, change_set, target_branch_url, revision, mode,
-                                  result_code) VALUES
+                                  result_code, timestamp) VALUES
                  ('p1', 'cs-1', 'https://example.invalid/cb-1', 'rev-tip', 'propose',
-                  'publish-failed'),
+                  'publish-failed', '2100-01-01 03:04:05'),
                  ('p2', 'cs-1', 'https://example.invalid/cb-1', 'rev-tip', 'propose',
-                  'publish-failed');
+                  'publish-failed', '2100-01-01 03:04:05');
              INSERT INTO review (run_id, comment, reviewer, verdict, reviewed_at) VALUES
                  ('run-1', 'broken', 'carol', 'rejected', '2100-01-01 04:00:00')",
         )

@@ -2489,8 +2489,8 @@ struct RunDetails {
 ///   * command: candidate.command matches run.command
 ///   * publish_status: publish_status == 'approved' (with the set
 ///     of reviewer entries that produced that status)
-///   * backoff: now() >= calculate_next_try_time(finish_time,
-///     attempt_count)
+///   * backoff: now() >= next_publish_try_time(finish_time,
+///     attempts)
 ///   * propose_rate_limit: the bucket isn't currently rate-limited
 ///     (`details: {bucket}` on success, `details: {open, max_open}`
 ///     when the limiter says no)
@@ -2577,23 +2577,20 @@ WHERE run.id = $1
         }
     };
 
-    let attempt_count = if let Some(revision) = run.revision.as_ref() {
-        match crate::state::get_publish_attempt_count(
-            &state.conn,
-            revision,
-            &["differ-unreachable"],
-        )
-        .await
+    let attempts = if let Some(revision) = run.revision.as_ref() {
+        match crate::state::get_publish_attempts(&state.conn, revision, &["differ-unreachable"])
+            .await
         {
-            Ok(c) => c,
+            Ok(attempts) => attempts,
             Err(e) => {
-                log::error!("Failed to load publish attempt count for run {}: {}", id, e);
+                log::error!("Failed to load publish attempts for run {}: {}", id, e);
                 return error_response(StatusCode::INTERNAL_SERVER_ERROR, "Database error");
             }
         }
     } else {
-        0
+        crate::state::PublishAttempts::default()
     };
+    let attempt_count = attempts.count;
 
     let last_mps =
         match crate::state::get_previous_mp_status(&state.conn, &run.codebase, &run.campaign).await
@@ -2652,7 +2649,7 @@ WHERE run.id = $1
         },
     };
 
-    let next_try_time = crate::calculate_next_try_time(run.finish_time, attempt_count);
+    let next_try_time = crate::next_publish_try_time(run.finish_time, &attempts);
 
     let backoff = Blocker {
         result: chrono::Utc::now() >= next_try_time,

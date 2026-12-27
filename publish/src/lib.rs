@@ -84,6 +84,18 @@ pub fn calculate_next_try_time(finish_time: DateTime<Utc>, attempt_count: usize)
     }
 }
 
+/// When a run that finished at `finish_time` may next be published.
+///
+/// The delay counts from the most recent attempt; counting from the finish
+/// time would let a run that is over a week old be retried without any delay.
+#[must_use]
+pub fn next_publish_try_time(
+    finish_time: DateTime<Utc>,
+    attempts: &crate::state::PublishAttempts,
+) -> DateTime<Utc> {
+    calculate_next_try_time(attempts.last.unwrap_or(finish_time), attempts.count)
+}
+
 /// Pure classification of a publish-failure code into the action
 /// the caller should take. The original `handle_publish_failure`
 /// branches on `code` and possibly on `unchanged_run`/`run.result_code`,
@@ -1282,7 +1294,28 @@ pub async fn close_mp(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
+    use chrono::{TimeZone, Utc};
+
+    #[test]
+    fn test_next_publish_try_time() {
+        let finish_time = Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap();
+        assert_eq!(
+            next_publish_try_time(finish_time, &crate::state::PublishAttempts::default()),
+            finish_time
+        );
+        // Long after the run finished, the delay still applies.
+        let last = Utc.with_ymd_and_hms(2024, 3, 1, 12, 0, 0).unwrap();
+        assert_eq!(
+            next_publish_try_time(
+                finish_time,
+                &crate::state::PublishAttempts {
+                    count: 2,
+                    last: Some(last),
+                }
+            ),
+            Utc.with_ymd_and_hms(2024, 3, 1, 16, 0, 0).unwrap()
+        );
+    }
 
     #[test]
     fn test_calculate_next_try_time_zero_attempts() {
@@ -5909,13 +5942,11 @@ async fn consider_publish_run(
 
     // Exponential backoff: skip the run if the previous attempt was
     // too recent. Matches py/janitor/publish.py::consider_publish_run.
-    let attempt_count = match run.revision.as_ref() {
-        Some(rev) => {
-            crate::state::get_publish_attempt_count(conn, rev, &["differ-unreachable"]).await?
-        }
-        None => 0,
+    let attempts = match run.revision.as_ref() {
+        Some(rev) => crate::state::get_publish_attempts(conn, rev, &["differ-unreachable"]).await?,
+        None => crate::state::PublishAttempts::default(),
     };
-    let next_try_time = calculate_next_try_time(run.finish_time, attempt_count);
+    let next_try_time = next_publish_try_time(run.finish_time, &attempts);
     if chrono::Utc::now() < next_try_time {
         log::info!(
             "Not attempting to push {} / {} ({}) due to exponential backoff. Next try at {}.",
