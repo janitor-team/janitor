@@ -1,4 +1,4 @@
-//! Cross-service integration test: Runner → Publisher data flow.
+//! Cross-service integration test: Runner -> Publisher data flow.
 //!
 //! Proves that a run persisted by `janitor_runner::database::RunnerDatabase::finish_run`
 //! is immediately visible to `janitor_publish::state::iter_publish_ready`
@@ -93,7 +93,7 @@ fn make_result(log_id: &str, codebase: &str, suite: &str, change_set: &str) -> J
         transient: None,
         codebase: CodebaseName::new(codebase).unwrap(),
         campaign: Campaign::new(suite).unwrap(),
-        description: Some("runner → publisher".to_string()),
+        description: Some("runner -> publisher".to_string()),
         codemod: None,
         value: Some(1),
         logfilenames: vec!["build.log".to_string()],
