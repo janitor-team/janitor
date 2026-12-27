@@ -821,9 +821,9 @@ checksum = "36f64beae40a84da1b4b26ff2761a5b895c12adc41dc25aaee1c4f2bbfe97a6e"
 
 [[package]]
 name = "breezyshim"
-version = "0.8.3"
+version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "856317ec4e6dcb29e2f71f458a17eac8c12389cd9a593aad70cee1bf03a04e55"
+checksum = "aee058ea57b23155489b7d9a1b4984c5e82a378ba6c865b4bcb7888aff1d4a7d"
 dependencies = [
  "chrono",
  "ctor",
@@ -9016,8 +9016,3 @@ dependencies = [
  "cc",
  "pkg-config",
 ]
-
-[[patch.unused]]
-name = "silver-platter"
-version = "0.8.10"
-source = "git+https://github.com/jelmer/silver-platter?branch=master#02e4b1673b1184af05b69bb62c84ad64ad68d67b"
