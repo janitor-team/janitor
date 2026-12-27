@@ -564,6 +564,48 @@ pub struct RunListResponse {
     pub runs: Vec<RunSummary>,
 }
 
+/// Number of runs that finished with a result code.
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+pub struct ResultCodeCount {
+    /// The result code.
+    pub result_code: String,
+    /// Number of runs with this result code.
+    pub count: i64,
+    /// How many of those runs were marked as transient failures.
+    pub transient: i64,
+    /// When the most recent of those runs finished.
+    pub last_finish_time: Option<DateTime<Utc>>,
+}
+
+/// Response for `GET /runs/result-codes`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+pub struct ResultCodeStatsResponse {
+    /// Result codes, most frequent first.
+    pub result_codes: Vec<ResultCodeCount>,
+}
+
+/// Number of queued items for a campaign in a queue bucket.
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+pub struct QueueBucketCount {
+    /// The queue bucket.
+    pub bucket: String,
+    /// The campaign.
+    pub campaign: Campaign,
+    /// Number of queued items.
+    pub count: i64,
+}
+
+/// Response for `GET /queue/buckets`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+pub struct QueueBucketsResponse {
+    /// Counts per bucket and campaign, in the order buckets are served.
+    pub buckets: Vec<QueueBucketCount>,
+}
+
 /// One follow-up candidate of a run, keyed by (codebase, campaign).
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]

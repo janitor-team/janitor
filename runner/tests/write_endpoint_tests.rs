@@ -1173,6 +1173,153 @@ async fn list_runs_paginates_with_offset() {
     assert_eq!(runs[0]["id"], "r-2");
 }
 
+/// `GET /runs/result-codes` counts runs per result code and honours the
+/// `campaign` and `since` filters.
+#[tokio::test]
+async fn result_codes_counts_runs() {
+    use chrono::{TimeZone, Utc};
+    let Some((app, state)) = setup().await else {
+        eprintln!("skipping: no test resources");
+        return;
+    };
+    let pool = state.database.pool().clone();
+
+    insert_codebase(&pool, "cb").await;
+    sqlx::query(
+        "INSERT INTO change_set (id, campaign) VALUES \
+         ('cs-a', 'test-campaign'), ('cs-b', 'other-campaign')",
+    )
+    .execute(&pool)
+    .await
+    .expect("insert change_set");
+    let day = |d| Utc.with_ymd_and_hms(2026, 1, d, 12, 0, 0).unwrap();
+    insert_run(
+        &pool,
+        "r-1",
+        "cb",
+        "test-campaign",
+        "cs-a",
+        "success",
+        day(1),
+        None,
+    )
+    .await;
+    insert_run(
+        &pool,
+        "r-2",
+        "cb",
+        "test-campaign",
+        "cs-a",
+        "build-failed",
+        day(2),
+        None,
+    )
+    .await;
+    insert_run(
+        &pool,
+        "r-3",
+        "cb",
+        "test-campaign",
+        "cs-a",
+        "build-failed",
+        day(4),
+        None,
+    )
+    .await;
+    insert_run(
+        &pool,
+        "r-4",
+        "cb",
+        "other-campaign",
+        "cs-b",
+        "success",
+        day(5),
+        None,
+    )
+    .await;
+    sqlx::query("UPDATE run SET failure_transient = true WHERE id = 'r-3'")
+        .execute(&pool)
+        .await
+        .expect("mark transient");
+
+    let get = |uri: &'static str| {
+        let app = app.clone();
+        async move {
+            let req = Request::builder()
+                .method(Method::GET)
+                .uri(uri)
+                .body(Body::empty())
+                .unwrap();
+            let response = app.oneshot(req).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            get_body(response).await
+        }
+    };
+
+    assert_eq!(
+        get("/runs/result-codes").await,
+        serde_json::json!({"result_codes": [
+            {"result_code": "build-failed", "count": 2, "transient": 1,
+             "last_finish_time": "2026-01-04T12:00:00Z"},
+            {"result_code": "success", "count": 2, "transient": 0,
+             "last_finish_time": "2026-01-05T12:00:00Z"},
+        ]})
+    );
+    assert_eq!(
+        get("/runs/result-codes?campaign=test-campaign&since=2026-01-03T00:00:00Z").await,
+        serde_json::json!({"result_codes": [
+            {"result_code": "build-failed", "count": 1, "transient": 1,
+             "last_finish_time": "2026-01-04T12:00:00Z"},
+        ]})
+    );
+}
+
+/// `GET /queue/buckets` counts queued items per bucket and campaign, in the
+/// order the buckets are served.
+#[tokio::test]
+async fn queue_buckets_counts_items() {
+    let Some((app, state)) = setup().await else {
+        eprintln!("skipping: no test resources");
+        return;
+    };
+    let pool = state.database.pool().clone();
+
+    for (codebase, campaign, bucket) in [
+        ("cb-1", "test-campaign", "default"),
+        ("cb-2", "test-campaign", "default"),
+        ("cb-3", "other-campaign", "default"),
+        ("cb-1", "control", "control"),
+    ] {
+        insert_codebase(&pool, codebase).await;
+        sqlx::query(
+            "INSERT INTO queue (codebase, campaign, command, bucket) \
+             VALUES ($1, $2::campaign_name, 'true', $3::queue_bucket)",
+        )
+        .bind(codebase)
+        .bind(campaign)
+        .bind(bucket)
+        .execute(&pool)
+        .await
+        .expect("insert queue row");
+    }
+
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri("/queue/buckets")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(req).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        get_body(response).await,
+        serde_json::json!({"buckets": [
+            {"bucket": "control", "campaign": "control", "count": 1},
+            {"bucket": "default", "campaign": "test-campaign", "count": 2},
+            {"bucket": "default", "campaign": "other-campaign", "count": 1},
+        ]})
+    );
+}
+
 /// Seed one candidate row for (codebase, campaign).
 async fn insert_candidate(pool: &sqlx::PgPool, codebase: &str, campaign: &str) {
     sqlx::query(
