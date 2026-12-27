@@ -223,6 +223,26 @@ def test_page_links():
         "previous_url": "/cupboard/history?campaign=foo",
         "next_url": None,
     }
+    # When the last page is known, the first and last pages are always listed.
+    url = URL("/cupboard/history?page=7")
+    links = page_links(url, 7, has_next=True, last_page=20)
+    assert [p["number"] for p in links["pages"]] == [
+        1,
+        None,
+        *range(3, 12),
+        None,
+        20,
+    ]
+    assert links["pages"][-1] == {"number": 20, "url": "/cupboard/history?page=20"}
+    assert links["pages"][1] == {"number": None, "url": None}
+    assert [
+        p["number"]
+        for p in page_links(URL("/cupboard/history"), 1, False, last_page=1)["pages"]
+    ] == [1]
+    assert [
+        p["number"]
+        for p in page_links(URL("/cupboard/history"), 2, True, last_page=6)["pages"]
+    ] == [1, 2, 3, 4, 5, 6]
 
 
 async def test_history_pages(db):
@@ -252,7 +272,7 @@ async def test_history_pages(db):
 
     assert await page(1) == {
         "codebases": ["cb0", "cb1"],
-        "pages": [1, 2],
+        "pages": [1, 2, 3],
         "previous_url": None,
         "next_url": "/cupboard/history?page=2",
     }
@@ -268,9 +288,10 @@ async def test_history_pages(db):
         "previous_url": "/cupboard/history?page=2",
         "next_url": None,
     }
+    # A page past the end lists the pages that exist.
     assert await page(4) == {
         "codebases": [],
-        "pages": [1, 2, 3, 4],
+        "pages": [1, 2, 3],
         "previous_url": "/cupboard/history?page=3",
         "next_url": None,
     }
