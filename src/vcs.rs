@@ -35,6 +35,63 @@ impl std::fmt::Display for VcsConfigError {
 
 impl std::error::Error for VcsConfigError {}
 
+/// Error retrieving a diff or revision information from a remote VCS store.
+#[derive(Debug)]
+pub enum VcsRequestError {
+    /// The store answered with a non-success status.
+    Status {
+        url: Url,
+        status: reqwest::StatusCode,
+    },
+    /// The request failed, or its response could not be read or decoded.
+    Request(reqwest_middleware::Error),
+}
+
+impl VcsRequestError {
+    /// HTTP status returned by the store, if it answered at all.
+    pub fn status(&self) -> Option<reqwest::StatusCode> {
+        match self {
+            VcsRequestError::Status { status, .. } => Some(*status),
+            VcsRequestError::Request(e) => e.status(),
+        }
+    }
+}
+
+impl std::fmt::Display for VcsRequestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            VcsRequestError::Status { url, status } => {
+                write!(f, "{} returned {}", sanitise_for_log(url), status)
+            }
+            VcsRequestError::Request(e) => write!(f, "VCS store request failed: {}", e),
+        }
+    }
+}
+
+impl std::error::Error for VcsRequestError {}
+
+impl From<reqwest_middleware::Error> for VcsRequestError {
+    fn from(err: reqwest_middleware::Error) -> Self {
+        VcsRequestError::Request(err)
+    }
+}
+
+impl From<reqwest::Error> for VcsRequestError {
+    fn from(err: reqwest::Error) -> Self {
+        VcsRequestError::Request(reqwest_middleware::Error::Reqwest(err))
+    }
+}
+
+/// GET `url` from a VCS store, failing on a non-success status.
+async fn fetch_from_store(url: Url) -> Result<reqwest::Response, VcsRequestError> {
+    let resp = crate::http::client().get(url.clone()).send().await?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(VcsRequestError::Status { url, status });
+    }
+    Ok(resp)
+}
+
 impl From<url::ParseError> for VcsConfigError {
     fn from(err: url::ParseError) -> Self {
         VcsConfigError::InvalidUrl(err)
@@ -537,6 +594,7 @@ mod tests {
             messages(
                 mgr.get_revision_info(&codebase, &RevisionId::null(), &new_revid)
                     .await
+                    .unwrap()
             ),
             vec!["Set Rules-Requires-Root: no.", "Initial packaging."]
         );
@@ -544,6 +602,7 @@ mod tests {
             messages(
                 mgr.get_revision_info(&codebase, &old_revid, &new_revid)
                     .await
+                    .unwrap()
             ),
             vec!["Set Rules-Requires-Root: no."]
         );
@@ -551,6 +610,7 @@ mod tests {
             messages(
                 mgr.get_revision_info(&codebase, &new_revid, &new_revid)
                     .await
+                    .unwrap()
             ),
             Vec::<String>::new()
         );
@@ -558,9 +618,73 @@ mod tests {
             messages(
                 mgr.get_revision_info(&codebase, &RevisionId::null(), &head_revid)
                     .await
+                    .unwrap()
             ),
             vec!["Only on main.", "Initial packaging."]
         );
+    }
+
+    /// Serve a single HTTP response with `status` and `body`, returning the base URL.
+    async fn serve_once(status: &'static str, body: &'static str) -> Url {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await.unwrap();
+            let resp = format!(
+                "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                status,
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        });
+        Url::parse(&format!("http://{}/", addr)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn test_remote_git_revision_info_not_found() {
+        let mgr = RemoteGitVcsManager::new(serve_once("404 Not Found", "{}").await);
+        let err = mgr
+            .get_revision_info(
+                &CodebaseName::new("mycodebase").unwrap(),
+                &RevisionId::null(),
+                &RevisionId::from(b"git-v1:0123456789012345678901234567890123456789".to_vec()),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.status(), Some(reqwest::StatusCode::NOT_FOUND));
+    }
+
+    #[tokio::test]
+    async fn test_remote_git_diff_not_found() {
+        let mgr = RemoteGitVcsManager::new(serve_once("404 Not Found", "{}").await);
+        let err = mgr
+            .get_diff(
+                &CodebaseName::new("mycodebase").unwrap(),
+                &RevisionId::null(),
+                &RevisionId::from(b"git-v1:0123456789012345678901234567890123456789".to_vec()),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.status(), Some(reqwest::StatusCode::NOT_FOUND));
+    }
+
+    #[tokio::test]
+    async fn test_remote_bzr_revision_info_invalid_json() {
+        let mgr = RemoteBzrVcsManager::new(serve_once("200 OK", "<html></html>").await);
+        let err = mgr
+            .get_revision_info(
+                &CodebaseName::new("mycodebase").unwrap(),
+                &RevisionId::null(),
+                &RevisionId::from(b"jelmer@example.com-1".to_vec()),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, VcsRequestError::Request(_)), "{:?}", err);
+        assert_eq!(err.status(), None);
     }
 
     #[test]
@@ -786,14 +910,14 @@ pub trait VcsManager: Send + Sync {
         codebase: &CodebaseName,
         old_revid: &RevisionId,
         new_revid: &RevisionId,
-    ) -> Vec<u8>;
+    ) -> Result<Vec<u8>, VcsRequestError>;
 
     async fn get_revision_info(
         &self,
         codebase: &CodebaseName,
         old_revid: &RevisionId,
         new_revid: &RevisionId,
-    ) -> Vec<RevisionInfo>;
+    ) -> Result<Vec<RevisionInfo>, VcsRequestError>;
 }
 
 fn local_repository_url(base_path: &Path, codebase: &CodebaseName) -> Url {
@@ -875,9 +999,9 @@ impl VcsManager for LocalGitVcsManager {
         codebase: &CodebaseName,
         old_revid: &RevisionId,
         new_revid: &RevisionId,
-    ) -> Vec<u8> {
+    ) -> Result<Vec<u8>, VcsRequestError> {
         if old_revid == new_revid {
-            return vec![];
+            return Ok(vec![]);
         }
         let repo = self.get_repository(codebase).unwrap().unwrap();
         let old_sha = if old_revid.is_null() {
@@ -906,7 +1030,7 @@ impl VcsManager for LocalGitVcsManager {
                 String::from_utf8_lossy(&output.stderr)
             );
         }
-        output.stdout
+        Ok(output.stdout)
     }
 
     async fn get_revision_info(
@@ -914,7 +1038,7 @@ impl VcsManager for LocalGitVcsManager {
         codebase: &CodebaseName,
         old_revid: &RevisionId,
         new_revid: &RevisionId,
-    ) -> Vec<RevisionInfo> {
+    ) -> Result<Vec<RevisionInfo>, VcsRequestError> {
         let repo = self.get_repository(codebase).unwrap().unwrap();
         let new_sha = repo.lookup_bzr_revision_id(new_revid).unwrap().0;
         let new_sha_str = std::str::from_utf8(&new_sha).unwrap();
@@ -962,7 +1086,7 @@ impl VcsManager for LocalGitVcsManager {
             })
             .collect();
         std::mem::drop(lock);
-        ret
+        Ok(ret)
     }
 }
 
@@ -1012,9 +1136,9 @@ impl VcsManager for LocalBzrVcsManager {
         codebase: &CodebaseName,
         old_revid: &RevisionId,
         new_revid: &RevisionId,
-    ) -> Vec<u8> {
+    ) -> Result<Vec<u8>, VcsRequestError> {
         if old_revid == new_revid {
-            return vec![];
+            return Ok(vec![]);
         }
         let repo = self.get_repository(codebase).unwrap().unwrap();
         let output = tokio::process::Command::new("bzr")
@@ -1031,7 +1155,7 @@ impl VcsManager for LocalBzrVcsManager {
                 String::from_utf8_lossy(&output.stderr)
             );
         }
-        output.stdout
+        Ok(output.stdout)
     }
 
     async fn get_revision_info(
@@ -1039,7 +1163,7 @@ impl VcsManager for LocalBzrVcsManager {
         codebase: &CodebaseName,
         old_revid: &RevisionId,
         new_revid: &RevisionId,
-    ) -> Vec<RevisionInfo> {
+    ) -> Result<Vec<RevisionInfo>, VcsRequestError> {
         let repo = self.get_repository(codebase).unwrap().unwrap();
 
         let lock = repo.lock_read().unwrap();
@@ -1063,7 +1187,7 @@ impl VcsManager for LocalBzrVcsManager {
         }
 
         std::mem::drop(lock);
-        ret
+        Ok(ret)
     }
 }
 
@@ -1153,21 +1277,12 @@ impl VcsManager for RemoteGitVcsManager {
         codebase: &CodebaseName,
         old_revid: &RevisionId,
         new_revid: &RevisionId,
-    ) -> Vec<u8> {
+    ) -> Result<Vec<u8>, VcsRequestError> {
         if old_revid == new_revid {
-            return vec![];
+            return Ok(vec![]);
         }
         let url = self.get_diff_url(codebase, old_revid, new_revid);
-        let client = crate::http::client();
-        let resp = client
-            .get(url)
-            .send()
-            .await
-            .expect("Git VCS manager should be able to fetch diff");
-        resp.bytes()
-            .await
-            .expect("Git VCS manager should be able to read diff bytes")
-            .to_vec()
+        Ok(fetch_from_store(url).await?.bytes().await?.to_vec())
     }
 
     async fn get_revision_info(
@@ -1175,7 +1290,7 @@ impl VcsManager for RemoteGitVcsManager {
         codebase: &CodebaseName,
         old_revid: &RevisionId,
         new_revid: &RevisionId,
-    ) -> Vec<RevisionInfo> {
+    ) -> Result<Vec<RevisionInfo>, VcsRequestError> {
         let url = self
             .base_url
             .join(&format!(
@@ -1193,9 +1308,7 @@ impl VcsManager for RemoteGitVcsManager {
                 .unwrap()
             ))
             .unwrap();
-        let client = crate::http::client();
-        let resp = client.get(url).send().await.unwrap();
-        resp.json().await.unwrap()
+        Ok(fetch_from_store(url).await?.json().await?)
     }
 
     fn get_branch_url(&self, codebase: &CodebaseName, branch_name: &str) -> Url {
@@ -1282,14 +1395,12 @@ impl VcsManager for RemoteBzrVcsManager {
         codebase: &CodebaseName,
         old_revid: &RevisionId,
         new_revid: &RevisionId,
-    ) -> Vec<u8> {
+    ) -> Result<Vec<u8>, VcsRequestError> {
         if old_revid == new_revid {
-            return vec![];
+            return Ok(vec![]);
         }
         let url = self.get_diff_url(codebase, old_revid, new_revid);
-        let client = crate::http::client();
-        let resp = client.get(url).send().await.unwrap();
-        resp.bytes().await.unwrap().to_vec()
+        Ok(fetch_from_store(url).await?.bytes().await?.to_vec())
     }
 
     async fn get_revision_info(
@@ -1297,7 +1408,7 @@ impl VcsManager for RemoteBzrVcsManager {
         codebase: &CodebaseName,
         old_revid: &RevisionId,
         new_revid: &RevisionId,
-    ) -> Vec<RevisionInfo> {
+    ) -> Result<Vec<RevisionInfo>, VcsRequestError> {
         let url = self
             .base_url
             .join(&format!(
@@ -1305,9 +1416,7 @@ impl VcsManager for RemoteBzrVcsManager {
                 codebase, old_revid, new_revid
             ))
             .unwrap();
-        let client = crate::http::client();
-        let resp = client.get(url).send().await.unwrap();
-        resp.json().await.unwrap()
+        Ok(fetch_from_store(url).await?.json().await?)
     }
 
     fn get_branch_url(&self, codebase: &CodebaseName, branch_name: &str) -> Url {

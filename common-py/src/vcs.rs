@@ -64,7 +64,10 @@ impl VcsManager {
     ) -> PyResult<Bound<'a, PyAny>> {
         let z = self.0.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let diff = z.get_diff(&codebase, &old_revid, &new_revid).await;
+            let diff = z
+                .get_diff(&codebase, &old_revid, &new_revid)
+                .await
+                .map_err(vcs_request_failed)?;
             Ok(Python::attach(|py| PyBytes::new(py, &diff).unbind()))
         })
     }
@@ -78,7 +81,10 @@ impl VcsManager {
     ) -> PyResult<Bound<'a, PyAny>> {
         let z = self.0.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let infos = z.get_revision_info(&codebase, &old_revid, &new_revid).await;
+            let infos = z
+                .get_revision_info(&codebase, &old_revid, &new_revid)
+                .await
+                .map_err(vcs_request_failed)?;
             Ok(infos
                 .into_iter()
                 .map(|info| RevisionInfo(info))
@@ -315,6 +321,35 @@ create_exception!(
 );
 create_exception!(janitor.vcs, UnsupportedVcs, pyo3::exceptions::PyException);
 
+/// Raised when a remote VCS store request fails.
+///
+/// `status` is the HTTP status the store answered with, or None if it
+/// could not be reached or its response could not be read.
+#[pyclass(extends=pyo3::exceptions::PyException, module = "janitor.vcs")]
+pub struct VcsRequestFailed {
+    #[pyo3(get)]
+    status: Option<u16>,
+    #[pyo3(get)]
+    message: String,
+}
+
+#[pymethods]
+impl VcsRequestFailed {
+    #[new]
+    #[pyo3(signature = (message, status=None))]
+    fn new(message: String, status: Option<u16>) -> Self {
+        Self { status, message }
+    }
+
+    fn __str__(&self) -> String {
+        self.message.clone()
+    }
+}
+
+fn vcs_request_failed(e: janitor::vcs::VcsRequestError) -> PyErr {
+    PyErr::new::<VcsRequestFailed, _>((e.to_string(), e.status().map(|s| s.as_u16())))
+}
+
 #[pyfunction]
 #[pyo3(signature = (vcs_url, possible_transports=None, probers=None))]
 pub fn open_branch_ext(
@@ -355,5 +390,6 @@ pub(crate) fn init(py: Python, module: &Bound<PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(open_branch_ext, module)?)?;
     module.add("BranchOpenFailure", py.get_type::<BranchOpenFailure>())?;
     module.add("UnsupportedVcs", py.get_type::<UnsupportedVcs>())?;
+    module.add_class::<VcsRequestFailed>()?;
     Ok(())
 }

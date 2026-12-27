@@ -107,21 +107,19 @@ impl RunnerVcsManager {
     ) -> Result<Vec<u8>, VcsError> {
         let start_time = std::time::Instant::now();
 
-        let result = if let Some(manager) = self.get_manager(vcs_type) {
-            manager.get_diff(codebase, old_revid, new_revid).await
-        } else {
+        let Some(manager) = self.get_manager(vcs_type) else {
             return Err(VcsError::UnsupportedVcs(vcs_type));
         };
+        let result = manager.get_diff(codebase, old_revid, new_revid).await;
 
-        let duration = start_time.elapsed();
         MetricsCollector::record_vcs_operation_duration(
             &vcs_type.to_string(),
             "get_diff",
-            "success", // get_diff doesn't return Result in the trait
-            duration,
+            if result.is_ok() { "success" } else { "error" },
+            start_time.elapsed(),
         );
 
-        Ok(result)
+        Ok(result?)
     }
 
     /// Get revision info with metrics
@@ -134,23 +132,21 @@ impl RunnerVcsManager {
     ) -> Result<Vec<RevisionInfo>, VcsError> {
         let start_time = std::time::Instant::now();
 
-        let result = if let Some(manager) = self.get_manager(vcs_type) {
-            manager
-                .get_revision_info(codebase, old_revid, new_revid)
-                .await
-        } else {
+        let Some(manager) = self.get_manager(vcs_type) else {
             return Err(VcsError::UnsupportedVcs(vcs_type));
         };
+        let result = manager
+            .get_revision_info(codebase, old_revid, new_revid)
+            .await;
 
-        let duration = start_time.elapsed();
         MetricsCollector::record_vcs_operation_duration(
             &vcs_type.to_string(),
             "get_revision_info",
-            "success",
-            duration,
+            if result.is_ok() { "success" } else { "error" },
+            start_time.elapsed(),
         );
 
-        Ok(result)
+        Ok(result?)
     }
 
     /// List repositories for a VCS type
@@ -227,6 +223,10 @@ pub enum VcsError {
     /// Network-related error.
     #[error("Network error: {0}")]
     NetworkError(String),
+
+    /// Request to a remote VCS store failed.
+    #[error("{0}")]
+    Request(#[from] janitor::vcs::VcsRequestError),
 
     /// Operation timed out.
     #[error("Timeout after {0:?}")]
