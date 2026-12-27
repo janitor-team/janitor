@@ -17,14 +17,15 @@ use janitor_types::api::runner::{
     ActiveRunResponse, AssignRejectedResponse, AssignmentBranch, AssignmentBuild,
     AssignmentCodemod, AssignmentResponse, AssignmentTargetRepository, BuildAssignmentConfig,
     CleanupRunsResponse, CurrentStageResponse, EmptyResponse, ErrorResponse,
-    FinishConflictResponse, MessageResponse, PeekResponse, PublishStatusUpdate, QueueEntry,
-    QueuePositionResponse, QueueStatsResponse, RateLimitedResponse, ReasonResponse,
-    ReprocessLogsRequest, ReprocessRunLogsRequest, ReprocessRunLogsResponse, ReprocessingRun,
-    ResultBranchEntry, ResumeAssignment, ResumeChainResponse, ResumeCheckResponse,
-    ResumeDescendantsResponse, ResumeValidationResponse, RunDetailResponse, RunFollowup,
-    RunFollowupsResponse, RunHealthSummary, RunListResponse, RunReviewsResponse, RunStatsBucket,
-    RunStatsResponse, RunSummary, ScheduleControlResponse, ScheduleResponse, ScheduledCandidate,
-    StatusResponse, UnprocessedCandidate, UnprocessedCandidatesResponse, UploadCandidatesResponse,
+    FinishConflictResponse, MessageResponse, PeekResponse, PublishStatusUpdate,
+    QueueBucketsResponse, QueueEntry, QueuePositionResponse, QueueStatsResponse,
+    RateLimitedResponse, ReasonResponse, ReprocessLogsRequest, ReprocessRunLogsRequest,
+    ReprocessRunLogsResponse, ReprocessingRun, ResultBranchEntry, ResultCodeStatsResponse,
+    ResumeAssignment, ResumeChainResponse, ResumeCheckResponse, ResumeDescendantsResponse,
+    ResumeValidationResponse, RunDetailResponse, RunFollowup, RunFollowupsResponse,
+    RunHealthSummary, RunListResponse, RunReviewsResponse, RunStatsBucket, RunStatsResponse,
+    RunSummary, ScheduleControlResponse, ScheduleResponse, ScheduledCandidate, StatusResponse,
+    UnprocessedCandidate, UnprocessedCandidatesResponse, UploadCandidatesResponse,
     WatchdogHealthResponse, WorkerInfo, WorkerListResponse, WorkerSummary,
 };
 use janitor_types::{ArtifactName, Campaign, ChangeSetId, CodebaseName, LogFilename, RunId};
@@ -1683,6 +1684,54 @@ async fn list_runs(
     }
 }
 
+/// Query parameters for `GET /runs/result-codes`.
+#[derive(serde::Deserialize, Default, IntoParams)]
+#[into_params(parameter_in = Query)]
+struct ResultCodeStatsQuery {
+    /// Restrict to runs for this campaign.
+    campaign: Option<Campaign>,
+    /// Restrict to runs that finished at or after this time.
+    since: Option<chrono::DateTime<Utc>>,
+}
+
+/// `GET /runs/result-codes` -- count runs per result code, most frequent
+/// first.
+#[utoipa::path(
+    get,
+    path = "/runs/result-codes",
+    params(ResultCodeStatsQuery),
+    responses(
+        (status = 200, description = "Runs per result code", body = ResultCodeStatsResponse),
+        (status = 500, description = "Database error", body = ErrorResponse),
+    )
+)]
+async fn list_result_codes(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<ResultCodeStatsQuery>,
+) -> Response {
+    let rows = sqlx::query_as(
+        "SELECT result_code, COUNT(*) AS count, \
+                COUNT(*) FILTER (WHERE failure_transient) AS transient, \
+                (MAX(finish_time) AT TIME ZONE 'UTC') AS last_finish_time \
+         FROM run \
+         WHERE ($1::campaign_name IS NULL OR campaign = $1) \
+           AND ($2::timestamptz IS NULL OR finish_time >= ($2 AT TIME ZONE 'UTC')) \
+         GROUP BY result_code \
+         ORDER BY count DESC, result_code",
+    )
+    .bind(params.campaign.as_ref())
+    .bind(params.since)
+    .fetch_all(state.database.pool())
+    .await;
+    match rows {
+        Ok(result_codes) => Json(ResultCodeStatsResponse { result_codes }).into_response(),
+        Err(e) => {
+            log::error!("Failed to count runs per result code: {}", e);
+            db_error()
+        }
+    }
+}
+
 fn run_detail_to_response(detail: crate::database::RunDetail) -> RunDetailResponse {
     let crate::database::RunDetail {
         row,
@@ -2451,6 +2500,34 @@ async fn get_queue(
         }
         Err(e) => {
             log::error!("Failed to iterate queue: {}", e);
+            db_error()
+        }
+    }
+}
+
+/// `GET /queue/buckets` -- count the queued items per bucket and campaign,
+/// in the order the buckets are served.
+#[utoipa::path(
+    get,
+    path = "/queue/buckets",
+    responses(
+        (status = 200, description = "Queued items per bucket and campaign", body = QueueBucketsResponse),
+        (status = 500, description = "Database error", body = ErrorResponse),
+    )
+)]
+async fn get_queue_buckets(State(state): State<Arc<AppState>>) -> Response {
+    let rows = sqlx::query_as(
+        "SELECT bucket::text AS bucket, campaign::text AS campaign, COUNT(*) AS count \
+         FROM queue \
+         GROUP BY queue.bucket, campaign \
+         ORDER BY queue.bucket, count DESC, campaign",
+    )
+    .fetch_all(state.database.pool())
+    .await;
+    match rows {
+        Ok(buckets) => Json(QueueBucketsResponse { buckets }).into_response(),
+        Err(e) => {
+            log::error!("Failed to count the queue per bucket: {}", e);
             db_error()
         }
     }
@@ -4998,6 +5075,7 @@ fn private_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(get_candidate))
         .routes(routes!(delete_candidate))
         .routes(routes!(list_runs))
+        .routes(routes!(list_result_codes))
         .routes(routes!(list_current_runs))
         .routes(routes!(list_current_run_stats))
         .routes(routes!(list_unprocessed_candidates))
@@ -5025,6 +5103,7 @@ fn private_routes() -> OpenApiRouter<Arc<AppState>> {
         )
         .routes(routes!(peek_active_run))
         .routes(routes!(get_queue))
+        .routes(routes!(get_queue_buckets))
         .routes(routes!(health))
         .routes(routes!(liveness))
         .routes(routes!(readiness))

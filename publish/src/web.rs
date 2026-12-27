@@ -1239,6 +1239,71 @@ pub struct PublishDetails {
     description: Option<String>,
 }
 
+/// Number of publish attempts that ended with a result code.
+#[derive(serde::Serialize, sqlx::FromRow, utoipa::ToSchema)]
+pub struct PublishResultCodeCount {
+    result_code: String,
+    /// Number of attempts with this result code.
+    count: i64,
+    /// Number of distinct codebases those attempts were for.
+    codebases: i64,
+    /// When the most recent of those attempts was made.
+    last_timestamp: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// Response for `GET /publish/result-codes`.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub struct PublishResultCodesResponse {
+    /// Result codes, most frequent first.
+    result_codes: Vec<PublishResultCodeCount>,
+}
+
+/// Query parameters for `GET /publish/result-codes`.
+#[derive(serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+struct PublishResultCodesQuery {
+    /// Restrict to publishes attempted at or after this time.
+    since: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// `GET /publish/result-codes`: count publish attempts per result code.
+#[utoipa::path(
+    get,
+    path = "/publish/result-codes",
+    params(PublishResultCodesQuery),
+    responses(
+        (status = 200, description = "Publish attempts per result code", body = PublishResultCodesResponse),
+        (status = 500, description = "Database error", body = ErrorResponse),
+    )
+)]
+async fn list_publish_result_codes(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<PublishResultCodesQuery>,
+) -> Response {
+    let rows = sqlx::query_as(
+        "SELECT result_code, COUNT(*) AS count, \
+                COUNT(DISTINCT codebase) AS codebases, \
+                (MAX(timestamp) AT TIME ZONE 'UTC') AS last_timestamp \
+         FROM publish \
+         WHERE ($1::timestamptz IS NULL OR timestamp >= ($1 AT TIME ZONE 'UTC')) \
+         GROUP BY result_code \
+         ORDER BY count DESC, result_code",
+    )
+    .bind(params.since)
+    .fetch_all(&state.conn)
+    .await;
+    match rows {
+        Ok(result_codes) => Json(PublishResultCodesResponse { result_codes }).into_response(),
+        Err(e) => {
+            log::error!("Failed to count publishes per result code: {}", e);
+            error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to count publishes",
+            )
+        }
+    }
+}
+
 /// One row in a `GET /publish` listing.
 #[derive(serde::Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct PublishListEntry {
@@ -1273,6 +1338,12 @@ struct PublishListQuery {
     merge_proposal_url: Option<String>,
     /// Restrict to publishes that pushed/proposed this revision.
     revision: Option<String>,
+    /// Restrict to publishes for this codebase.
+    codebase: Option<CodebaseName>,
+    /// Restrict to publishes with this result code.
+    result_code: Option<String>,
+    /// Restrict to publishes attempted at or after this time.
+    since: Option<chrono::DateTime<chrono::Utc>>,
     /// Maximum number of rows to return.
     limit: Option<i64>,
 }
@@ -1320,6 +1391,21 @@ async fn list_publishes(
         idx += 1;
         conditions.push(format!("publish.revision = ${}", idx));
     }
+    if params.codebase.is_some() {
+        idx += 1;
+        conditions.push(format!("publish.codebase = ${}", idx));
+    }
+    if params.result_code.is_some() {
+        idx += 1;
+        conditions.push(format!("publish.result_code = ${}", idx));
+    }
+    if params.since.is_some() {
+        idx += 1;
+        conditions.push(format!(
+            "publish.timestamp >= (${} AT TIME ZONE 'UTC')",
+            idx
+        ));
+    }
     if !conditions.is_empty() {
         query.push_str(" WHERE ");
         query.push_str(&conditions.join(" AND "));
@@ -1336,6 +1422,15 @@ async fn list_publishes(
     }
     if let Some(revision) = params.revision.as_ref() {
         q = q.bind(revision);
+    }
+    if let Some(codebase) = params.codebase.as_ref() {
+        q = q.bind(codebase);
+    }
+    if let Some(result_code) = params.result_code.as_ref() {
+        q = q.bind(result_code);
+    }
+    if let Some(since) = params.since {
+        q = q.bind(since);
     }
     if let Some(limit) = params.limit {
         q = q.bind(limit);
@@ -2921,6 +3016,7 @@ fn routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(consider))
         .routes(routes!(get_publish_by_id))
         .routes(routes!(list_publishes))
+        .routes(routes!(list_publish_result_codes))
         .routes(routes!(publish))
         .routes(routes!(get_credentials))
         .routes(routes!(health_check))

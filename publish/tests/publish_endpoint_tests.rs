@@ -1050,6 +1050,67 @@ test_with_database! {
 
 test_with_database! {
     schema = Core;
+    async fn list_publishes_filters_by_codebase_result_code_and_time(test_db: TestDatabase) {
+        use chrono::{TimeZone, Utc};
+        let day = |d| Utc.with_ymd_and_hms(2026, 2, d, 12, 0, 0).unwrap();
+        seed_publish(test_db.pool(), "p-1", "alpha", None, "push",
+                     "success", "pushed", Some("rev-1"), day(1)).await;
+        seed_publish(test_db.pool(), "p-2", "alpha", None, "push",
+                     "permission-denied", "no access", Some("rev-2"), day(2)).await;
+        seed_publish(test_db.pool(), "p-3", "beta", None, "push",
+                     "permission-denied", "no access", Some("rev-3"), day(3)).await;
+        seed_publish(test_db.pool(), "p-4", "beta", None, "push",
+                     "permission-denied", "no access", Some("rev-4"), day(5)).await;
+
+        let app = build_app(test_db.pool().clone()).await;
+        let ids = |body: &serde_json::Value| -> Vec<String> {
+            body["publishes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+
+        let (status, body) = get_json(app.clone(), "/publish?codebase=alpha").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(ids(&body), vec!["p-2", "p-1"]);
+
+        let (_, body) = get_json(app.clone(), "/publish?result_code=permission-denied").await;
+        assert_eq!(ids(&body), vec!["p-4", "p-3", "p-2"]);
+
+        let (_, body) = get_json(
+            app.clone(),
+            "/publish?result_code=permission-denied&codebase=beta&since=2026-02-04T00:00:00Z",
+        )
+        .await;
+        assert_eq!(ids(&body), vec!["p-4"]);
+
+        let (status, body) = get_json(app.clone(), "/publish/result-codes").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body,
+            serde_json::json!({"result_codes": [
+                {"result_code": "permission-denied", "count": 3, "codebases": 2,
+                 "last_timestamp": "2026-02-05T12:00:00Z"},
+                {"result_code": "success", "count": 1, "codebases": 1,
+                 "last_timestamp": "2026-02-01T12:00:00Z"},
+            ]})
+        );
+
+        let (_, body) = get_json(app, "/publish/result-codes?since=2026-02-04T00:00:00Z").await;
+        assert_eq!(
+            body,
+            serde_json::json!({"result_codes": [
+                {"result_code": "permission-denied", "count": 1, "codebases": 1,
+                 "last_timestamp": "2026-02-05T12:00:00Z"},
+            ]})
+        );
+    }
+}
+
+test_with_database! {
+    schema = Core;
     async fn get_merge_proposal_returns_detail_joined_with_run(test_db: TestDatabase) {
         use chrono::{TimeZone, Utc};
         let pool = test_db.pool();
