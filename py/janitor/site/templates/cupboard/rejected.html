@@ -1,5 +1,6 @@
 {% extends "layout.html" %}
 {% from "review_util.html" import display_reviewer with context %}
+{% from "cupboard/pager.html" import pager %}
 {% block sidebar %}
     {% include "cupboard/sidebar.html" %}
 {% endblock sidebar %}
@@ -25,6 +26,7 @@
                     </li>
                 {% endfor %}
             </ul>
+            {{ pager(page, pages, previous_url, next_url) }}
         {% else %}
             <p>No runs have been rejected during review. Check the <a href="{{ url_for('cupboard-review') }}">review queue</a> for runs awaiting review.</p>
         {% endif %}
