@@ -25,8 +25,11 @@ async def generate_rejected(
         campaigns = [campaign]
 
     runs = await conn.fetch(
-        "SELECT id, campaign, codebase FROM last_unabsorbed_runs "
+        "SELECT id, campaign, codebase FROM last_unabsorbed_runs AS run "
         "WHERE publish_status = 'rejected' AND campaign = ANY($1::text[]) "
+        # Runs that failed are marked rejected too, without a review.
+        "AND EXISTS (SELECT FROM review WHERE review.run_id = run.id "
+        "AND review.verdict = 'rejected') "
         "ORDER BY finish_time DESC, id LIMIT $2 OFFSET $3",
         campaigns,
         page_size + 1,
