@@ -3,7 +3,9 @@
         <p>
             {% if previous_url %}<a href="{{ previous_url }}">« Previous</a>{% endif %}
             {% for p in pages %}
-                {% if p.number == page %}
+                {% if p.number is none %}
+                    …
+                {% elif p.number == page %}
                     <strong>{{ p.number }}</strong>
                 {% else %}
                     <a href="{{ p.url }}">{{ p.number }}</a>

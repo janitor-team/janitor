@@ -27,20 +27,34 @@ from janitor.vcs import VcsRequestFailed
 PAGE_SIZE = 100
 
 
-def page_links(url: URL, page: int, has_next: bool) -> dict[str, Any]:
-    """Links to page ``page`` of a list and the pages around it."""
+def page_links(
+    url: URL, page: int, has_next: bool, last_page: Optional[int] = None
+) -> dict[str, Any]:
+    """Links to page ``page`` of a list and the pages around it.
+
+    If the number of the last page is known, the first and last pages are
+    listed too. A gap in the listed pages has ``None`` as number and URL.
+    """
 
     def page_url(number: int) -> str:
         if number == 1:
             return str(url.without_query_params("page"))
         return str(url.update_query(page=number))
 
-    last = page + 1 if has_next else page
+    if last_page is None:
+        numbers = list(range(max(1, page - 4), (page + 1 if has_next else page) + 1))
+    else:
+        numbers = sorted(
+            {1, last_page, *range(max(1, page - 4), min(last_page, page + 4) + 1)}
+        )
+    pages: list[dict[str, Any]] = []
+    for number in numbers:
+        if pages and number != pages[-1]["number"] + 1:
+            pages.append({"number": None, "url": None})
+        pages.append({"number": number, "url": page_url(number)})
     return {
         "page": page,
-        "pages": [
-            {"number": n, "url": page_url(n)} for n in range(max(1, page - 4), last + 1)
-        ],
+        "pages": pages,
         "previous_url": page_url(page - 1) if page > 1 else None,
         "next_url": page_url(page + 1) if has_next else None,
     }

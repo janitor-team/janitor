@@ -81,11 +81,13 @@ worker as worker_name, finish_time - start_time AS duration,
 result_code, id, description, failure_transient FROM run
 LEFT JOIN worker ON worker.name = run.worker
 ORDER BY finish_time DESC, id LIMIT $1 OFFSET $2"""
-    runs = await conn.fetch(query, page_size + 1, (page - 1) * page_size)
+    runs = await conn.fetch(query, page_size, (page - 1) * page_size)
+    total = await conn.fetchval("SELECT count(*) FROM run")
+    last_page = max(1, -(-total // page_size))
     return {
         "count": page_size,
-        "history": runs[:page_size],
-        **page_links(url, page, len(runs) > page_size),
+        "history": runs,
+        **page_links(url, page, page < last_page, last_page=last_page),
     }
 
 
