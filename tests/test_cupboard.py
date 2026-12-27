@@ -463,7 +463,7 @@ async def test_rejected_pages(db):
 
     async with db.acquire() as conn:
         now = utcnow()
-        for i in range(3):
+        for i in range(4):
             await _insert_codebase(conn, f"cb{i}")
             await _insert_run(
                 conn,
@@ -479,10 +479,14 @@ async def test_rejected_pages(db):
             )
             await conn.execute("SELECT refresh_last_run($1, 'mycampaign')", f"cb{i}")
         await conn.execute("UPDATE run SET publish_status = 'rejected'")
-        await conn.execute(
-            "INSERT INTO review (run_id, comment, reviewer, verdict) "
-            "VALUES ('run-2', 'not good', 'somebody', 'rejected')"
-        )
+        # run-3 is marked rejected without anybody having reviewed it.
+        for i in range(3):
+            await conn.execute(
+                "INSERT INTO review (run_id, comment, reviewer, verdict) "
+                "VALUES ($1, $2, 'somebody', 'rejected')",
+                f"run-{i}",
+                f"comment {i}",
+            )
 
     async def page(number):
         url = URL("/cupboard/rejected").update_query(page=number)
@@ -499,13 +503,13 @@ async def test_rejected_pages(db):
 
     assert await page(1) == (
         ["run-0", "run-1"],
-        {},
+        {"run-0": ["comment 0"], "run-1": ["comment 1"]},
         None,
         "/cupboard/rejected?page=2",
     )
     assert await page(2) == (
         ["run-2"],
-        {"run-2": ["not good"]},
+        {"run-2": ["comment 2"]},
         "/cupboard/rejected",
         None,
     )
