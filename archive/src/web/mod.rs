@@ -945,12 +945,8 @@ mod tests {
         assert_eq!(body_of(response).await, b"source");
     }
 
-    /// A percent-encoded `..` suite segment must not escape the dists
-    /// directory. axum decodes `%2E%2E` to `..` before our handler
-    /// sees it, so `path_segment` is what rejects it -- the "outside"
-    /// file at `tmp/Release` would otherwise be served with 200,
-    /// because the URI we pass to `ServeDir` is already `/Release`
-    /// (no `..` left for its own traversal check to catch).
+    /// `path_segment` rejects the decoded `..` before `ServeDir` runs;
+    /// otherwise `tmp/Release` ("outside") would be served.
     #[tokio::test]
     async fn test_rejects_escaping_segments() {
         let tmp = tempfile::tempdir().unwrap();
