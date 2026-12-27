@@ -140,4 +140,4 @@ utoipa = ["dep:utoipa", "janitor-types/utoipa"]
 
 
 [patch.crates-io]
-silver-platter = { git = "https://github.com/jelmer/silver-platter", tag = "v0.8.10" }
+silver-platter = { git = "https://github.com/jelmer/silver-platter", branch = "master" }

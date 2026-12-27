@@ -9016,3 +9016,8 @@ dependencies = [
  "cc",
  "pkg-config",
 ]
+
+[[patch.unused]]
+name = "silver-platter"
+version = "0.8.10"
+source = "git+https://github.com/jelmer/silver-platter?branch=master#02e4b1673b1184af05b69bb62c84ad64ad68d67b"
