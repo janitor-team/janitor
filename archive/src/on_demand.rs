@@ -258,20 +258,16 @@ pub async fn is_fresh(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(ArchiveError::Io(e)),
     };
+    let stale = |reason: std::fmt::Arguments<'_>| {
+        warn!("{}: {}, regenerating", release_path.display(), reason);
+        Ok(false)
+    };
     let release = match content.parse::<deb822_fast::Deb822>() {
         Ok(r) => r,
-        Err(e) => {
-            warn!(
-                "{}: unparsable Release, regenerating: {}",
-                release_path.display(),
-                e
-            );
-            return Ok(false);
-        }
+        Err(e) => return stale(format_args!("unparsable Release: {}", e)),
     };
     let Some(date) = release.iter().next().and_then(|p| p.get("Date")) else {
-        warn!("{}: no Date field, regenerating", release_path.display());
-        return Ok(false);
+        return stale(format_args!("no Date field"));
     };
     // apt-repository writes "UTC", which chrono's rfc2822 parser does
     // not accept -- swap it for "GMT" before parsing.
@@ -281,15 +277,7 @@ pub async fn is_fresh(
     };
     let stamp = match DateTime::parse_from_rfc2822(&normalized) {
         Ok(s) => s,
-        Err(e) => {
-            warn!(
-                "{}: invalid Date {:?}, regenerating: {}",
-                release_path.display(),
-                date,
-                e
-            );
-            return Ok(false);
-        }
+        Err(e) => return stale(format_args!("invalid Date {:?}: {}", date, e)),
     };
     Ok(max_finish_time < stamp)
 }
@@ -653,9 +641,9 @@ mod tests {
     async fn test_is_fresh_release_unparsable() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("Release");
-        tokio::fs::write(&path, b"not: a : valid\ndeb822: file:\n")
-            .await
-            .unwrap();
+        let input = "::\n";
+        assert!(input.parse::<deb822_fast::Deb822>().is_err());
+        tokio::fs::write(&path, input).await.unwrap();
         let now: DateTime<Utc> = SystemTime::now().into();
         assert!(!is_fresh(&path, Some(now)).await.unwrap());
     }
