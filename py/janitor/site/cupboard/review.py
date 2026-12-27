@@ -12,11 +12,13 @@ from yarl import URL
 from janitor import state, tracing
 from janitor.vcs import VcsRequestFailed
 
-from ..common import render_template_for_request
+from ..common import PAGE_SIZE, page_links, render_template_for_request
 from . import get_review_progress, iter_needs_review
 
 
-async def generate_rejected(conn, config, campaign=None):
+async def generate_rejected(
+    conn, config, url: URL, page: int, campaign=None, page_size: int = PAGE_SIZE
+):
     if campaign is None:
         campaigns = [c.name for c in config.campaign]
     else:
@@ -25,9 +27,13 @@ async def generate_rejected(conn, config, campaign=None):
     runs = await conn.fetch(
         "SELECT id, campaign, codebase FROM last_unabsorbed_runs "
         "WHERE publish_status = 'rejected' AND campaign = ANY($1::text[]) "
-        "ORDER BY finish_time DESC",
+        "ORDER BY finish_time DESC, id LIMIT $2 OFFSET $3",
         campaigns,
+        page_size + 1,
+        (page - 1) * page_size,
     )
+    has_next = len(runs) > page_size
+    runs = runs[:page_size]
 
     reviews: dict[str, list[asyncpg.Record]] = {}
 
@@ -37,7 +43,12 @@ async def generate_rejected(conn, config, campaign=None):
     ):
         reviews.setdefault(row["run_id"], []).append(row)
 
-    return {"runs": runs, "campaign": campaign, "reviews": reviews}
+    return {
+        "runs": runs,
+        "campaign": campaign,
+        "reviews": reviews,
+        **page_links(url, page, has_next),
+    }
 
 
 # How the review page starts the line about the verdict it has just saved.

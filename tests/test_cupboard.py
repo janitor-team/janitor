@@ -43,6 +43,7 @@ from janitor.site.cupboard import (
     create_app,
     generate_codebase,
     generate_history,
+    generate_never_processed,
     handle_result_file,
     routes,
 )
@@ -391,6 +392,123 @@ def test_render_changeset():
 def test_render_broken_mps():
     env = Environment(loader=template_loader)
     env.get_template("cupboard/broken-merge-proposals.html")
+
+
+async def test_never_processed_handler(aiohttp_client, db):
+    client = await create_client(aiohttp_client, db)
+    resp = await client.get("/cupboard/never-processed?campaign=_all&page=2")
+    assert resp.status == 200, await resp.text()
+    resp = await client.get("/cupboard/never-processed?page=0")
+    assert resp.status == 422
+
+
+async def test_rejected_handler(aiohttp_client, db):
+    client = await create_client(aiohttp_client, db)
+    resp = await client.get("/cupboard/rejected?campaign=mycampaign&page=2")
+    assert resp.status == 200, await resp.text()
+
+
+async def test_never_processed_pages(db):
+    async with db.acquire() as conn:
+        for i in range(3):
+            await _insert_codebase(conn, f"cb{i}")
+            for campaign in ["lintian-fixes", "unchanged"]:
+                await conn.execute(
+                    "INSERT INTO candidate (codebase, campaign, command) "
+                    "VALUES ($1, $2, 'true')",
+                    f"cb{i}",
+                    campaign,
+                )
+        now = utcnow()
+        await _insert_run(
+            conn,
+            run_id="run-0",
+            codebase="cb0",
+            campaign="lintian-fixes",
+            start_time=now - timedelta(hours=2),
+            finish_time=now - timedelta(hours=1),
+        )
+
+    async def page(number, campaign=None):
+        url = URL("/cupboard/never-processed").update_query(page=number)
+        async with db.acquire() as conn:
+            vs = await generate_never_processed(
+                conn, url, number, campaign, page_size=2
+            )
+        return (
+            [tuple(row) for row in vs["never_processed"]],
+            vs["previous_url"],
+            vs["next_url"],
+        )
+
+    assert await page(1) == (
+        [("cb0", "unchanged"), ("cb1", "lintian-fixes")],
+        None,
+        "/cupboard/never-processed?page=2",
+    )
+    assert await page(3) == (
+        [("cb2", "unchanged")],
+        "/cupboard/never-processed?page=2",
+        None,
+    )
+    assert await page(1, "lintian-fixes") == (
+        [("cb1", "lintian-fixes"), ("cb2", "lintian-fixes")],
+        None,
+        None,
+    )
+
+
+async def test_rejected_pages(db):
+    from janitor.site.cupboard.review import generate_rejected
+
+    async with db.acquire() as conn:
+        now = utcnow()
+        for i in range(3):
+            await _insert_codebase(conn, f"cb{i}")
+            await _insert_run(
+                conn,
+                run_id=f"run-{i}",
+                codebase=f"cb{i}",
+                start_time=now - timedelta(hours=4),
+                finish_time=now - timedelta(hours=i),
+            )
+            await conn.execute(
+                "INSERT INTO new_result_branch (run_id, role, remote_name, "
+                "base_revision, revision) VALUES ($1, 'main', 'main', 'base', $1)",
+                f"run-{i}",
+            )
+            await conn.execute("SELECT refresh_last_run($1, 'mycampaign')", f"cb{i}")
+        await conn.execute("UPDATE run SET publish_status = 'rejected'")
+        await conn.execute(
+            "INSERT INTO review (run_id, comment, reviewer, verdict) "
+            "VALUES ('run-2', 'not good', 'somebody', 'rejected')"
+        )
+
+    async def page(number):
+        url = URL("/cupboard/rejected").update_query(page=number)
+        async with db.acquire() as conn:
+            vs = await generate_rejected(
+                conn, None, url, number, campaign="mycampaign", page_size=2
+            )
+        return (
+            [run["id"] for run in vs["runs"]],
+            {k: [r["comment"] for r in v] for k, v in vs["reviews"].items()},
+            vs["previous_url"],
+            vs["next_url"],
+        )
+
+    assert await page(1) == (
+        ["run-0", "run-1"],
+        {},
+        None,
+        "/cupboard/rejected?page=2",
+    )
+    assert await page(2) == (
+        ["run-2"],
+        {"run-2": ["not good"]},
+        "/cupboard/rejected",
+        None,
+    )
 
 
 def test_render_changeset_list():

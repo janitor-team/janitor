@@ -57,18 +57,21 @@ from ..setup import setup_postgres
 routes = web.RouteTableDef()
 
 
+class PageQuerySchema(Schema):
+    page = fields.Int(load_default=1, validate=validate.Range(min=1))
+
+
 @routes.get("/cupboard/rejected", name="cupboard-rejected")
 @html_template("cupboard/rejected.html", headers={"Vary": "Cookie"})
-async def handle_rejected(request):
+@use_kwargs(PageQuerySchema(), locations=("query",))
+async def handle_rejected(request, page):
     from .review import generate_rejected
 
     campaign = request.query.get("campaign")
     async with request.app["pool"].acquire() as conn:
-        return await generate_rejected(conn, request.app["config"], campaign=campaign)
-
-
-class PageQuerySchema(Schema):
-    page = fields.Int(load_default=1, validate=validate.Range(min=1))
+        return await generate_rejected(
+            conn, request.app["config"], request.rel_url, page, campaign=campaign
+        )
 
 
 async def generate_history(conn, url: URL, page: int, page_size: int = PAGE_SIZE):
@@ -139,27 +142,34 @@ async def handle_queue(request, page):
     return ret
 
 
+async def generate_never_processed(
+    conn, url: URL, page: int, campaign: Optional[str], page_size: int = PAGE_SIZE
+):
+    query = """\
+select c.codebase, c.campaign from candidate c
+where not exists (
+    SELECT FROM run WHERE run.codebase = c.codebase AND c.campaign = run.campaign)
+and ($1::text is null or c.campaign = $1)
+order by c.codebase, c.campaign limit $2 offset $3"""
+    rows = await conn.fetch(query, campaign, page_size + 1, (page - 1) * page_size)
+    return {
+        "never_processed": rows[:page_size],
+        "campaign": campaign,
+        **page_links(url, page, len(rows) > page_size),
+    }
+
+
 @routes.get("/cupboard/never-processed", name="never-processed")
 @html_template("cupboard/never-processed.html", headers={"Vary": "Cookie"})
-async def handle_never_processed(request):
+@use_kwargs(PageQuerySchema(), locations=("query",))
+async def handle_never_processed(request, page):
     campaign = request.query.get("campaign")
     if campaign is not None and campaign.lower() == "_all":
         campaign = None
-    campaigns = [campaign] if campaign else None
     async with request.app["pool"].acquire() as conn:
-        query = """\
-        select c.codebase, c.campaign from candidate c
-        where not exists (
-            SELECT FROM run WHERE run.codebase = c.codebase AND c.campaign = run.campaign)
-        """
-        args = []
-        if campaigns:
-            query += " AND campaign = ANY($1::text[])"
-            args.append(campaigns)
-        return {
-            "never_processed": await conn.fetch(query, *args),
-            "campaign": campaign,
-        }
+        return await generate_never_processed(
+            conn, request.rel_url, page, campaign or None
+        )
 
 
 @routes.get("/cupboard/result-codes/", name="result-code-list")

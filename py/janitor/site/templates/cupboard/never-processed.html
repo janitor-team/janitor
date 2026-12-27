@@ -2,6 +2,7 @@
 {% block sidebar %}
     {% include "cupboard/sidebar.html" %}
 {% endblock sidebar %}
+{% from "cupboard/pager.html" import pager %}
 {% block page_title %}
     Cupboard - Never processed
     {% if campaign %}- for {{ campaign }}{% endif %}
@@ -57,11 +58,11 @@
         <script>
             $(document).ready(function() {
                 $('#never-processed-table').DataTable({
-                    "pageLength": 200,
-                    "lengthMenu": [50, 200, 500, 1000, -1],
+                    "paging": false,
                     "order": []
                 });
             });
         </script>
+        {{ pager(page, pages, previous_url, next_url) }}
     </div>
 {% endblock body %}
