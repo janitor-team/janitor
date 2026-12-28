@@ -853,7 +853,88 @@ async def test_evaluate_unknown_run_returns_404(db):
     from janitor.site.cupboard.review import generate_evaluate
 
     with pytest.raises(web.HTTPNotFound):
-        await generate_evaluate(db, {}, None, None, "nonexistent", None)
+        await generate_evaluate(
+            db, {}, None, None, "nonexistent", None, publisher_url=None
+        )
+
+
+async def _start_proposal_publisher(aiohttp_server, responses):
+    """Stand-in for the publisher's proposal text calls."""
+
+    async def handle(request):
+        status, text, *content_type = responses[request.match_info["kind"]]
+        assert request.query["role"] == "main"
+        return web.Response(
+            status=status, text=text, content_type=(content_type or ["text/plain"])[0]
+        )
+
+    app = web.Application()
+    app.router.add_get("/runs/run-1/proposal-{kind}", handle)
+    server = await aiohttp_server(app)
+    return str(server.make_url("/"))
+
+
+@pytest.mark.parametrize(
+    "responses,expected",
+    [
+        (
+            {"title": (200, "Fix <things>"), "description": (200, "Some *text*.\n")},
+            '<div class="proposal-label">Merge proposal</div>'
+            '<h3 class="proposal-title">Fix &lt;things&gt;</h3>'
+            '<pre class="proposal-description">Some *text*.\n</pre>',
+        ),
+        (
+            {
+                "title": (200, "Fix things"),
+                "description": (
+                    200,
+                    "Some *text*.\n\n* [a tag](https://example.com/tag)\n"
+                    "* <script>x</script> [bad](javascript:alert(1))\n",
+                    "text/markdown",
+                ),
+            },
+            '<div class="proposal-label">Merge proposal</div>'
+            '<h3 class="proposal-title">Fix things</h3>'
+            '<div class="proposal-description">'
+            "<p>Some <em>text</em>.</p>"
+            '<ul><li><a href="https://example.com/tag">a tag</a></li>'
+            "<li>&lt;script&gt;x&lt;/script&gt; [bad](javascript:alert(1))</li></ul>"
+            "</div>",
+        ),
+        ({"title": (404, "{}"), "description": (404, "{}")}, None),
+        ({"title": (422, "{}"), "description": (422, "{}")}, None),
+        (
+            {"title": (200, "Fix things"), "description": (500, "broken template")},
+            "Unable to show the merge proposal text: publisher returned 500 "
+            "for the description: broken template",
+        ),
+    ],
+)
+async def test_evaluate_shows_proposal_text(
+    aiohttp_client, aiohttp_server, db, responses, expected
+):
+    publisher_url = await _start_proposal_publisher(aiohttp_server, responses)
+    async with db.acquire() as conn:
+        await _insert_codebase(conn, "cb1")
+        await _insert_run(
+            conn,
+            run_id="run-1",
+            codebase="cb1",
+            start_time=utcnow() - timedelta(hours=1),
+            finish_time=utcnow(),
+        )
+        await conn.execute(
+            "INSERT INTO new_result_branch (run_id, role, remote_name, "
+            "base_revision, revision) VALUES ('run-1', 'main', 'main', NULL, NULL)"
+        )
+    client = await create_client(aiohttp_client, db, publisher_url=publisher_url)
+    resp = await client.get("/cupboard/evaluate/run-1")
+    assert resp.status == 200, await resp.text()
+    proposal = BeautifulSoup(await resp.text(), "html.parser").find(id="proposal-main")
+    if expected is None:
+        assert proposal is None
+    else:
+        assert re.sub(r">\s+<", "><", proposal.decode_contents().strip()) == expected
 
 
 ADMIN_USER = {"email": "admin@example.com", "groups": []}

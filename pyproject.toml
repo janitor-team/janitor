@@ -76,6 +76,7 @@ dependencies = [
     "breezy[git,launchpad,workspace]<4",
     #"gpg", # Using python3-gpg instead ~ https://github.com/jelmer/janitor/issues/931
     "jinja2",
+    "markdown-it-py",
     "pygments",
     "python-mimeparse",
     "redis>=4.2.0",

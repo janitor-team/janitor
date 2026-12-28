@@ -112,3 +112,19 @@
         <span id="review-progress-text"><span id="reviewed-count">{{ reviewed_count }}</span> out of <span id="total-count">{{ total_count }}</span> unpublished runs reviewed</span>
     </p>
 {% endmacro %}
+{# The text a merge proposal for a branch would get, or why it can't be shown. #}
+{% macro display_proposal(role, proposal) %}
+    {% if proposal is string %}
+        <div class="proposal" id="proposal-{{ role }}">Unable to show the merge proposal text: {{ proposal }}</div>
+    {% elif proposal %}
+        <div class="proposal" id="proposal-{{ role }}">
+            <div class="proposal-label">Merge proposal</div>
+            <h3 class="proposal-title">{{ proposal.title }}</h3>
+            {% if proposal.description_is_markdown %}
+                <div class="proposal-description">{{ proposal.description_html }}</div>
+            {% else %}
+                <pre class="proposal-description">{{ proposal.description }}</pre>
+            {% endif %}
+        </div>
+    {% endif %}
+{% endmacro %}
