@@ -767,7 +767,7 @@ pub fn publish(
         auto_merge,
         None, // work_in_progress
     ) {
-        Err(SvpPublishError::Other(BrzError::DivergedBranches)) => Err(PublishError::Failure {
+        Err(SvpPublishError::DivergedBranches()) => Err(PublishError::Failure {
             description: "Upstream branch has diverged from local changes.".to_string(),
             code: "diverged-branches".to_string(),
         }),
