@@ -81,7 +81,7 @@ reqwest = { version = "0.13", features = ["blocking"] }
 reqwest-middleware = { version = "0.5", features = ["json", "multipart"] }
 reqwest-tracing = { version = "0.7", features = ["opentelemetry_0_32"] }
 pyo3-log = "0.13"
-breezyshim = "0.8"
+breezyshim = "0.8.3"
 #breezyshim = { path = "../breezyshim/trunk" }
 log = "0.4"
 env_logger = ">=0.10"
