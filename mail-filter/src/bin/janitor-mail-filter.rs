@@ -12,7 +12,7 @@ struct Args {
     #[clap(
         short,
         long,
-        default_value = "https://janitor.debian.net/api/refresh-proposal-status"
+        default_value = "https://janitor.debian.net/cupboard/api/refresh-proposal-status"
     )]
     refresh_url: String,
     #[clap(short, long, default_value = "/dev/stdin")]

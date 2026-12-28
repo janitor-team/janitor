@@ -60,6 +60,7 @@ def _make_request(external_url=None, request_url="https://example.com/some/path"
     request.rel_url = URL(request_url).relative()
     request.url = URL(request_url)
     request.app = app
+    request.config_dict = app
     return request
 
 

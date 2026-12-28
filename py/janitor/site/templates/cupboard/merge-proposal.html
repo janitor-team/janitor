@@ -18,7 +18,7 @@ $(document).ready(function() {
            $("#refresh").closest("li").after($("<li />").append($("<span role=\"status\" />").text(text)));
            $("#refresh").remove();
        }
-       $.post("/api/refresh-proposal-status", { url: {{ proposal.url | tojson }} }, function() {
+       $.post("/cupboard/api/refresh-proposal-status", { url: {{ proposal.url | tojson }} }, function() {
            showStatus("Refresh started.");
        }).fail(function(response) {
            {{ login_on_401() }}
@@ -64,7 +64,7 @@ $(document).ready(function() {
                     <script>
                         function submit_status(status) {
                             console.log("Changing of merge proposal " + {{ proposal.url | tojson }} + " to " + status);
-                            $.post('/api/merge-proposal', {
+                            $.post('/cupboard/api/merge-proposal', {
                                 'status': status,
                                 'url': {{ proposal.url | tojson }}
                             });

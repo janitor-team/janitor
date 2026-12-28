@@ -510,7 +510,7 @@ def test_schedule_buttons_are_forms():
     ]
     assert forms == [
         ("post", "/api/mycampaign/c/foo/schedule", {"refresh": "1"}, ["reschedule"]),
-        ("post", "/api/run/r1/schedule-control", {}, ["schedule-control"]),
+        ("post", "/cupboard/api/run/r1/schedule-control", {}, ["schedule-control"]),
     ]
     # The control button sits in parentheses in the text, with no space added.
     assert '(<form class="schedule"' in html

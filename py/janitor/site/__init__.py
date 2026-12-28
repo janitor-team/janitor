@@ -121,9 +121,10 @@ def update_vars_from_request(vs, request):
 
     vs["url_for"] = url_for
 
-    if request.app["external_url"] is not None:
-        vs["url"] = request.app["external_url"].join(request.rel_url)
-        vcs_base_url = request.app["external_url"]
+    external_url = request.config_dict["external_url"]
+    if external_url is not None:
+        vs["url"] = external_url.join(request.rel_url)
+        vcs_base_url = external_url
     else:
         vs["url"] = request.url
         vcs_base_url = request.url.with_path("/")

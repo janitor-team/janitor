@@ -105,7 +105,7 @@
                             </td>
                             <td>
                                 {% for name in entry['logfilenames'] %}
-                                    <a href="/api/active-runs/{{ entry['id'] }}/log/{{ name }}">{{ name }}</a>
+                                    <a href="/cupboard/api/active-runs/{{ entry['id'] }}/log/{{ name }}">{{ name }}</a>
                                     {% if not loop.last %}{% endif %}
                                 {% endfor %}
                             </td>
@@ -130,7 +130,7 @@
         <script>
             kill = function(run_id) {
                 console.log("Killing job " + run_id);
-                $.post("/api/active-runs/" + run_id + "/kill");
+                $.post("/cupboard/api/active-runs/" + run_id + "/kill");
             }
         </script>
         <div name="coming-up">
@@ -182,7 +182,7 @@
                             tr.append('<td>' + format_duration(p['current_duration']) + '</td>');
                             tr.append('<td>' + p['worker'] + '</td>');
                             tr.append('<td>' + $.map(p['logfilenames'], function(n, i) {
-                                return '<a href="/api/active-runs/' + p['id'] + '/log/' + n + '">' + n + '</a>';
+                                return '<a href="/cupboard/api/active-runs/' + p['id'] + '/log/' + n + '">' + n + '</a>';
                             }).join(' ') + '</td>');
                             if ('last-keepalive' in p) {
                                 tr.append('<td>' + format_duration(p['keepalive_age']) + '</td>');

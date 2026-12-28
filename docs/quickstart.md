@@ -134,24 +134,24 @@ of the queue entry the upload added:
 
 ## Follow the queue
 
-The site's public port (its `--public-port`, 8090 by default) lists the
+The cupboard's public port (its `--public-port`, 8091 by default) lists the
 queue:
 
 ```console
-$ curl http://localhost:8090/api/queue
+$ curl http://localhost:8091/cupboard/api/queue
 [{"campaign": "lintian-fixes", "codebase": "my-project", "command": "lintian-brush", "context": null, "queue_id": 535}]
 ```
 
 An entry stays in the queue while a worker runs it, and leaves it once the
-run has finished. The `/cupboard/queue` page on the cupboard's public port
-(8091 by default) shows the same queue and the runs in progress.
+run has finished. The `/cupboard/queue` page on the same port shows the
+same queue and the runs in progress.
 
 ## Follow a run
 
-`/api/active-runs` lists the runs in progress:
+`/cupboard/api/active-runs` lists the runs in progress:
 
 ```console
-$ curl http://localhost:8090/api/active-runs
+$ curl http://localhost:8091/cupboard/api/active-runs
 ```
 
 Each entry has the run's `id`, its `queue_id` (the `queue-id` from the
@@ -162,7 +162,7 @@ run is in progress, the second command shows just that run:
 
 ```console
 $ RUN_ID=571371fa-3b7b-45e3-84d2-8201b3bfe8ff
-$ curl http://localhost:8090/api/active-runs/$RUN_ID
+$ curl http://localhost:8091/cupboard/api/active-runs/$RUN_ID
 ```
 
 Once the run has finished, it leaves this list. The

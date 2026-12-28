@@ -252,7 +252,7 @@ async fn cmd_worker_delete(client: &ApiClient, name: &str) -> Result<(), String>
 
 async fn cmd_reschedule(client: &ApiClient, args: &RescheduleArgs) -> Result<(), String> {
     if let Some(run_id) = &args.run_id {
-        let path = format!("api/run/{}/reschedule", run_id);
+        let path = format!("cupboard/api/run/{}/reschedule", run_id);
         let mut form: Vec<(&str, String)> = Vec::new();
         form.push(("refresh", if args.refresh { "1" } else { "0" }.to_string()));
         if let Some(offset) = args.offset {
@@ -316,7 +316,7 @@ async fn cmd_reschedule(client: &ApiClient, args: &RescheduleArgs) -> Result<(),
 
 async fn cmd_queue_list(client: &ApiClient, limit: u32) -> Result<(), String> {
     let resp = client
-        .request(reqwest::Method::GET, "api/queue")?
+        .request(reqwest::Method::GET, "cupboard/api/queue")?
         .query(&[("limit", limit.to_string())])
         .send()
         .await
@@ -328,7 +328,7 @@ async fn cmd_queue_list(client: &ApiClient, limit: u32) -> Result<(), String> {
 }
 
 async fn cmd_run_kill(client: &ApiClient, run_id: &RunId) -> Result<(), String> {
-    let path = format!("api/active-runs/{}/kill", run_id);
+    let path = format!("cupboard/api/active-runs/{}/kill", run_id);
     let resp = client
         .request(reqwest::Method::POST, &path)?
         .send()
@@ -345,7 +345,7 @@ async fn cmd_run_kill(client: &ApiClient, run_id: &RunId) -> Result<(), String> 
 
 async fn cmd_run_list(client: &ApiClient) -> Result<(), String> {
     let resp = client
-        .request(reqwest::Method::GET, "api/active-runs")?
+        .request(reqwest::Method::GET, "cupboard/api/active-runs")?
         .send()
         .await
         .map_err(|e| e.to_string())?;
