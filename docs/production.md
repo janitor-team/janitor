@@ -135,8 +135,8 @@ are not running. Pass the same `--external-url` to `janitor-site` and
 `janitor-cupboard`: the cupboard relies on the site for logging in and for
 the `/api/` calls its pages make.
 
-If there is no publisher, pass an empty `--publisher-url` to `janitor-cupboard`
-to leave out the pages about publishing.
+If the git store has a host name of its own, run it with `--path-prefix=/` and
+pass its URL to both as `--git-url`.
 
 ## Web UI login
 

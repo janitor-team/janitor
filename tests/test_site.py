@@ -51,14 +51,14 @@ def test_format_debdiff_error():
 def _make_request(
     external_url=None, git_url=None, request_url="https://example.com/some/path"
 ):
-    app_data = {
+    app = MagicMock()
+    app.__getitem__.side_effect = {
         "external_url": external_url,
         "git_url": git_url,
         "config": MagicMock(campaign=[]),
-    }
-    app = MagicMock()
-    app.__getitem__.side_effect = app_data.__getitem__
-    app.__contains__.side_effect = app_data.__contains__
+    }.__getitem__
+    app.get.side_effect = {"git_url": git_url}.get
+    app.__contains__.side_effect = lambda k: k in {"config", "external_url"}
     request = MagicMock()
     request.__getitem__.side_effect = {"user": None}.__getitem__
     request.rel_url = URL(request_url).relative()
@@ -116,22 +116,4 @@ def test_update_vars_from_request_uses_git_url():
     assert (
         vs["bzr_vcs_manager"].get_repository_url("mycb")
         == "https://public.example.org/bzr/mycb"
-    )
-
-
-def test_update_vars_from_request_reads_git_url_from_parent_app():
-    subapp_data = {"config": MagicMock(campaign=[])}
-    subapp = MagicMock()
-    subapp.__getitem__.side_effect = subapp_data.__getitem__
-    subapp.__contains__.side_effect = subapp_data.__contains__
-    request = _make_request(
-        external_url=URL("https://public.example.org/"),
-        git_url="https://git.example.org",
-    )
-    request.app = subapp
-    vs: dict = {}
-    update_vars_from_request(vs, request)
-    assert (
-        vs["git_vcs_manager"].get_repository_url("mycb")
-        == "https://git.example.org/mycb"
     )

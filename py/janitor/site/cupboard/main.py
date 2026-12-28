@@ -70,6 +70,7 @@ def create_public_app(
     app.middlewares.insert(0, openid_middleware)
     app.middlewares.append(state.asyncpg_error_middleware)
     app["external_url"] = URL(external_url) if external_url else None
+    app["git_url"] = git_url
     # The site, on the same host, serves /login and shares its sessions.
     app["login_on_site"] = bool(
         config.oauth2_provider and config.oauth2_provider.base_url

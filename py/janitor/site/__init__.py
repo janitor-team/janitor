@@ -133,7 +133,7 @@ def update_vars_from_request(vs, request):
     # on this base - without a trailing slash, join() replaces the last path
     # segment ("git") instead of appending to it, silently dropping it from
     # every URL this manager builds.
-    git_url = request.config_dict["git_url"] or str(vcs_base_url / "git")
+    git_url = request.app.get("git_url") or str(vcs_base_url / "git")
     vs["git_vcs_manager"] = RemoteGitVcsManager(git_url.rstrip("/") + "/")
     vs["bzr_vcs_manager"] = RemoteBzrVcsManager(str(vcs_base_url / "bzr") + "/")
     vs["config"] = request.app["config"]
