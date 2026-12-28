@@ -525,7 +525,8 @@ pub struct RunDetailResponse {
 }
 
 /// One entry in a `GET /runs` listing.
-#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "sqlx", derive(sqlx::FromRow))]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 pub struct RunSummary {
     /// Run identifier.
@@ -565,7 +566,8 @@ pub struct RunListResponse {
 }
 
 /// Number of runs that finished with a result code.
-#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "sqlx", derive(sqlx::FromRow))]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 pub struct ResultCodeCount {
     /// The result code.
@@ -587,7 +589,8 @@ pub struct ResultCodeStatsResponse {
 }
 
 /// Number of queued items for a campaign in a queue bucket.
-#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "sqlx", derive(sqlx::FromRow))]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 pub struct QueueBucketCount {
     /// The queue bucket.
@@ -607,7 +610,8 @@ pub struct QueueBucketsResponse {
 }
 
 /// One follow-up candidate of a run, keyed by (codebase, campaign).
-#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "sqlx", derive(sqlx::FromRow))]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 pub struct RunFollowup {
     /// Codebase of the follow-up candidate.
@@ -625,7 +629,8 @@ pub struct RunFollowupsResponse {
 }
 
 /// One review recorded against a run.
-#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "sqlx", derive(sqlx::FromRow))]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 pub struct ReviewEntry {
     /// Run that was reviewed.
@@ -649,7 +654,8 @@ pub struct RunReviewsResponse {
 }
 
 /// One (codebase, campaign) pair that has a candidate but no run yet.
-#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "sqlx", derive(sqlx::FromRow))]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 pub struct UnprocessedCandidate {
     /// Codebase name.
@@ -668,7 +674,8 @@ pub struct UnprocessedCandidatesResponse {
 
 /// One row in a `GET /runs/current/stats` response, counting runs
 /// grouped by a label.
-#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "sqlx", derive(sqlx::FromRow))]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 pub struct RunStatsBucket {
     /// Label the runs are grouped by (e.g. `success`, `build-failed`,
