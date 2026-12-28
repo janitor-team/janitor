@@ -84,8 +84,10 @@ pub trait ConfigGenerator: Send + Sync {
     ) -> Result<HashMap<String, String>, Error>;
 
     /// Get additional branches that should be colocated with the main branch.
-    fn additional_colocated_branches(&self, main_branch: &GenericBranch)
-        -> HashMap<String, String>;
+    fn additional_colocated_branches(
+        &self,
+        main_branch: &GenericBranch,
+    ) -> Result<HashMap<String, String>, breezyshim::error::Error>;
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -153,8 +155,8 @@ impl ConfigGenerator for GenericConfigGenerator {
     fn additional_colocated_branches(
         &self,
         _main_branch: &GenericBranch,
-    ) -> HashMap<String, String> {
-        HashMap::new()
+    ) -> Result<HashMap<String, String>, breezyshim::error::Error> {
+        Ok(HashMap::new())
     }
 }
 
@@ -402,7 +404,7 @@ impl ConfigGenerator for DebianConfigGenerator {
     fn additional_colocated_branches(
         &self,
         main_branch: &GenericBranch,
-    ) -> HashMap<String, String> {
+    ) -> Result<HashMap<String, String>, breezyshim::error::Error> {
         silver_platter::debian::pick_additional_colocated_branches(main_branch)
     }
 }

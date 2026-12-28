@@ -760,7 +760,11 @@ pub fn publish(
         Some(true),
         existing_proposal,
         reviewers,
-        result_tags,
+        result_tags.map(|tags| {
+            tags.into_iter()
+                .map(|(name, rev)| (name, Some(rev)))
+                .collect()
+        }),
         derived_owner.as_deref(),
         Some(true),
         stop_revision,
@@ -792,8 +796,8 @@ pub fn publish(
             ),
             code: "forking-disabled".to_string(),
         }),
-        Err(SvpPublishError::PermissionDenied) => Err(PublishError::Failure {
-            description: "Permission denied.".to_string(),
+        Err(SvpPublishError::PermissionDenied(reason)) => Err(PublishError::Failure {
+            description: reason.unwrap_or_else(|| "Permission denied.".to_string()),
             code: "permission-denied".to_string(),
         }),
         Err(SvpPublishError::Other(BrzError::MergeProposalExists(e, _))) => {

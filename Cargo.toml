@@ -94,7 +94,7 @@ tokio = "1"
 tokio-stream = "0.1"
 axum = "0.8"
 maplit = "1"
-silver-platter = { version = "0.8.8" }
+silver-platter = { version = "0.9.0" }
 # TODO: switch back to a crates.io version once ognibuild > 0.2.24 is released,
 # here and in Dockerfile_ognibuild_dep
 ognibuild = { git = "https://github.com/jelmer/ognibuild", rev = "b8287e85b37c62ecac4a1077e756c8f6cfabd409", default-features = false, features = ["debian", "breezy", "dep-server"] }
@@ -137,4 +137,3 @@ gcs = ["object_store/gcp"]
 testing = ["sqlx/postgres", "sqlx/runtime-tokio", "sqlx/tls-rustls-aws-lc-rs"]
 otlp = ["dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry"]
 utoipa = ["dep:utoipa", "janitor-types/utoipa"]
-

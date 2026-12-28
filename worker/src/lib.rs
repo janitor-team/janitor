@@ -796,6 +796,14 @@ pub fn run_worker(
 
     let mut result_branches = vec![];
     for (name, base_revision, revision) in ws.changed_branches() {
+        let Some(name) = name else {
+            return Err(WorkerFailure::new(
+                "main-branch-unnamed",
+                "The main branch has no name".to_string(),
+                ["codemod"],
+            )
+            .with_transient(false));
+        };
         let role = match roles.get(&name) {
             Some(role) => role,
             None => {
