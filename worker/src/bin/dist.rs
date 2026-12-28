@@ -49,45 +49,58 @@ struct Args {
     logging: janitor::logging::LoggingArgs,
 }
 
-#[derive(serde::Serialize)]
-struct DistFailure<'a> {
-    result_code: &'a str,
-    description: &'a str,
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+struct DistFailure {
+    result_code: String,
+    description: String,
 }
 
-fn report_failure(kind: &str, description: &str) -> ! {
-    log::error!("{}: {}", kind, description);
-    if let Ok(path) = std::env::var("DIST_RESULT") {
-        let result = DistFailure {
-            result_code: kind,
-            description,
-        };
-        std::fs::write(path, serde_json::to_string(&result).unwrap()).unwrap();
-    }
-    std::process::exit(1);
+#[derive(Debug, PartialEq, Eq)]
+enum DistError {
+    /// The tree can not be turned into a dist tarball here; the caller
+    /// should fall back to a plain export.
+    Unsupported,
+    Failure(DistFailure),
 }
 
-fn report_session_failure(e: ognibuild::session::Error) -> ! {
+fn failure(kind: &str, description: &str) -> DistError {
+    DistError::Failure(DistFailure {
+        result_code: kind.to_string(),
+        description: description.to_string(),
+    })
+}
+
+fn session_failure(e: ognibuild::session::Error) -> DistError {
     let failure = janitor_worker::session_failure(e, &[]);
-    report_failure(&failure.code, &failure.description);
+    DistError::Failure(DistFailure {
+        result_code: failure.code,
+        description: failure.description,
+    })
 }
 
 #[cfg(feature = "debian")]
-fn report_apt_failure(e: ognibuild::debian::apt::Error) -> ! {
+fn apt_failure(e: ognibuild::debian::apt::Error) -> DistError {
     use ognibuild::debian::apt::Error;
     match e {
-        Error::Session(e) => report_session_failure(e),
+        Error::Session(e) => session_failure(e),
         Error::Detailed {
             error: Some(error), ..
-        } => report_failure(error.kind().as_ref(), &error.to_string()),
-        Error::FileSearch(e) => report_failure("file-search-error", &format!("{:?}", e)),
+        } => failure(error.kind().as_ref(), &error.to_string()),
+        Error::FileSearch(e) => failure("file-search-error", &format!("{:?}", e)),
         Error::Unidentified {
             lines, secondary, ..
         } => match secondary {
-            Some(secondary) => report_failure("command-failed", secondary.line()),
-            None => report_failure("command-failed", &lines.join("\n")),
+            Some(secondary) => failure("command-failed", secondary.line()),
+            None => failure("command-failed", &lines.join("\n")),
         },
-        e => report_failure("command-failed", &format!("{:?}", e)),
+        e => failure("command-failed", &format!("{:?}", e)),
+    }
+}
+
+fn report_failure(failure: &DistFailure) {
+    log::error!("{}: {}", failure.result_code, failure.description);
+    if let Ok(path) = std::env::var("DIST_RESULT") {
+        std::fs::write(path, serde_json::to_string(failure).unwrap()).unwrap();
     }
 }
 
@@ -96,6 +109,19 @@ fn main() -> Result<(), i32> {
 
     args.logging.init();
 
+    // The session is gone by the time run() returns. Exiting from within it
+    // would skip that, leaving the schroot session or unpacked root behind.
+    match run(args) {
+        Ok(()) => Ok(()),
+        Err(DistError::Unsupported) => Err(2),
+        Err(DistError::Failure(failure)) => {
+            report_failure(&failure);
+            Err(1)
+        }
+    }
+}
+
+fn run(args: Args) -> Result<(), DistError> {
     let package = std::env::var("PACKAGE").ok();
     let version = std::env::var("VERSION").ok();
 
@@ -105,7 +131,7 @@ fn main() -> Result<(), i32> {
     let mut session: Box<dyn Session> = if let Some(schroot) = args.schroot {
         match ognibuild::session::schroot::SchrootSession::new(&schroot, None) {
             Ok(session) => Box::new(session),
-            Err(e) => report_session_failure(e),
+            Err(e) => return Err(session_failure(e)),
         }
     } else if let Some(tarball) = args.unshare_tarball {
         match ognibuild::session::unshare::UnshareSession::from_tarball(&tarball) {
@@ -114,7 +140,7 @@ fn main() -> Result<(), i32> {
                 session.set_isolate_network(false);
                 Box::new(session)
             }
-            Err(e) => report_session_failure(e),
+            Err(e) => return Err(session_failure(e)),
         }
     } else {
         Box::new(ognibuild::session::plain::PlainSession::new())
@@ -126,7 +152,7 @@ fn main() -> Result<(), i32> {
     #[cfg(feature = "debian")]
     if args.apt_update {
         if let Err(e) = ognibuild::debian::apt::run_apt(session.as_ref(), vec!["update"], vec![]) {
-            report_apt_failure(e);
+            return Err(apt_failure(e));
         }
     }
     #[cfg(feature = "debian")]
@@ -134,19 +160,22 @@ fn main() -> Result<(), i32> {
         if let Err(e) =
             ognibuild::debian::apt::run_apt(session.as_ref(), vec!["dist-upgrade"], vec![])
         {
-            report_apt_failure(e);
+            return Err(apt_failure(e));
         }
     }
 
     let project = match breezyshim::workingtree::open(&args.directory) {
         Ok(tree) => session
             .project_from_vcs(&tree, Some(true), Some(&subdir))
-            .unwrap_or_else(|e| report_session_failure(e)),
+            .map_err(session_failure)?,
         Err(BrzError::NotBranchError(..)) => session
             .project_from_directory(&args.directory, Some(&subdir))
-            .unwrap_or_else(|e| report_session_failure(e)),
+            .map_err(session_failure)?,
         Err(e) => {
-            report_failure("vcs-error", &format!("Error opening working tree: {}", e));
+            return Err(failure(
+                "vcs-error",
+                &format!("Error opening working tree: {}", e),
+            ));
         }
     };
 
@@ -169,7 +198,7 @@ fn main() -> Result<(), i32> {
                     error
                 );
                 if args.require_declared {
-                    report_failure(error.kind().as_ref(), &error.to_string());
+                    return Err(failure(error.kind().as_ref(), &error.to_string()));
                 }
                 (None, None)
             }
@@ -186,7 +215,7 @@ fn main() -> Result<(), i32> {
                         secondary.line()
                     );
                     if args.require_declared {
-                        report_failure("command-failed", &secondary.line());
+                        return Err(failure("command-failed", &secondary.line()));
                     }
                 } else if lines.len() == 1 {
                     log::warn!(
@@ -202,13 +231,13 @@ fn main() -> Result<(), i32> {
                     );
                 }
                 if args.require_declared {
-                    report_failure("command-failed", &lines.join("\n"));
+                    return Err(failure("command-failed", &lines.join("\n")));
                 }
                 (None, None)
             }
-            Err(ognibuild::debian::apt::Error::Session(e)) => report_session_failure(e),
+            Err(ognibuild::debian::apt::Error::Session(e)) => return Err(session_failure(e)),
             Err(ognibuild::debian::apt::Error::FileSearch(e)) => {
-                report_failure("file-search-error", &format!("{:?}", e));
+                return Err(failure("file-search-error", &format!("{:?}", e)));
             }
         }
     } else {
@@ -239,11 +268,11 @@ fn main() -> Result<(), i32> {
             log::info!("Dist tarball {} created successfully", t.to_str().unwrap());
         }
         Err(Error::Unimplemented) => {
-            return Err(2);
+            return Err(DistError::Unsupported);
         }
         Err(Error::NoBuildSystemDetected) => {
             log::warn!("No build system detected, falling back to simple export.");
-            return Err(2);
+            return Err(DistError::Unsupported);
         }
         Err(Error::Error(AnalyzedError::Unidentified {
             retcode,
@@ -251,30 +280,36 @@ fn main() -> Result<(), i32> {
             secondary,
         })) => {
             if let Some(secondary) = secondary {
-                report_failure("command-failed", &secondary.line());
+                return Err(failure("command-failed", &secondary.line()));
             } else if lines.len() == 1 {
-                report_failure("command-failed", &lines[0]);
+                return Err(failure("command-failed", &lines[0]));
             } else {
-                report_failure("command-failed", &lines.join("\n"));
+                return Err(failure("command-failed", &lines.join("\n")));
             }
         }
         Err(Error::Error(AnalyzedError::Detailed { error, .. })) => {
-            report_failure(error.kind().as_ref(), &error.to_string());
+            return Err(failure(error.kind().as_ref(), &error.to_string()));
         }
         Err(Error::Error(AnalyzedError::IoError(e))) => {
-            report_failure("io-error", &e.to_string());
+            return Err(failure("io-error", &e.to_string()));
         }
         Err(Error::Error(AnalyzedError::MissingCommandError { command })) => {
-            report_failure("missing-command", &format!("Missing command: {}", command));
+            return Err(failure(
+                "missing-command",
+                &format!("Missing command: {}", command),
+            ));
         }
         Err(Error::Other(e)) => {
-            report_failure("other", &format!("Unknown error: {}", e));
+            return Err(failure("other", &format!("Unknown error: {}", e)));
         }
         Err(Error::DependencyInstallError(e)) => {
-            report_failure("dependency-install-error", "Failed to install dependencies");
+            return Err(failure(
+                "dependency-install-error",
+                "Failed to install dependencies",
+            ));
         }
         Err(Error::IoError(e)) => {
-            report_failure("io-error", &e.to_string());
+            return Err(failure("io-error", &e.to_string()));
         }
     }
 
