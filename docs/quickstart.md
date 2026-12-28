@@ -143,8 +143,8 @@ $ curl http://localhost:8090/api/queue
 ```
 
 An entry stays in the queue while a worker runs it, and leaves it once the
-run has finished. The `/cupboard/queue` page shows the same queue and the
-runs in progress.
+run has finished. The `/cupboard/queue` page on the cupboard's public port
+(8091 by default) shows the same queue and the runs in progress.
 
 ## Follow a run
 
@@ -178,7 +178,7 @@ a browser to see the run's [result](runs.md#how-a-run-ends), its logs and, if th
 diff. Each log file is also served on its own, for example `worker.log`:
 
 ```console
-$ curl http://localhost:8090/cupboard/c/my-project/$RUN_ID/worker.log
+$ curl http://localhost:8091/cupboard/c/my-project/$RUN_ID/worker.log
 ```
 
 The diff of a successful run is served too, as a plain diff with this

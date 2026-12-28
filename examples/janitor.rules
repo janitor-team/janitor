@@ -28,6 +28,15 @@ groups:
     annotations:
       description: Job {{ $labels.job }} instance {{ $labels.instance }} is down.
       summary: Janitor site is down
+  - alert: JanitorCupboardDown
+    expr: up{job="janitor.cupboard"} == 0
+    for: 1h
+    labels:
+      severity: critical
+      project: janitor
+    annotations:
+      description: Job {{ $labels.job }} instance {{ $labels.instance }} is down.
+      summary: Janitor cupboard is down
   - alert: JanitorDifferDown
     expr: up{job="janitor.differ"} == 0
     for: 1h
@@ -67,7 +76,7 @@ groups:
       summary: Janitor bzr store is down
 
   - alert: JanitorHighRequestFailureRate
-    expr: increase(request_exceptions_total{job="janitor.site"}[30m]) > 5
+    expr: increase(request_exceptions_total{job=~"janitor.(site|cupboard)"}[30m]) > 5
     for: 0m
     labels:
       severity: critical
@@ -77,7 +86,7 @@ groups:
       summary: "{{ $labels.route }} requests are failing"
 
   - alert: JanitorRequestFailures
-    expr: increase(request_exceptions_total{job="janitor.site"}[30m]) > 0
+    expr: increase(request_exceptions_total{job=~"janitor.(site|cupboard)"}[30m]) > 0
     for: 0m
     labels:
       severity: warning

@@ -32,6 +32,7 @@ jobs:
           - 'archive'
           - 'auto_upload'
           - 'bzr_store'
+          - 'cupboard'
           - 'differ'
           - 'git_store'
           - 'mail_filter'

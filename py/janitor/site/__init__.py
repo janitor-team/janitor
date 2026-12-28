@@ -112,7 +112,9 @@ def update_vars_from_request(vs, request):
     vs["user"] = request["user"]
     vs["rel_url"] = request.rel_url
     vs["all_campaigns"] = [c.name for c in request.app["config"].campaign]
-    vs["openid_configured"] = bool(request.app.get("openid_config"))
+    vs["openid_configured"] = bool(
+        request.app.get("openid_config") or request.app.get("login_on_site")
+    )
 
     def url_for(name, **kwargs):
         return request.app.router[name].url_for(**kwargs)

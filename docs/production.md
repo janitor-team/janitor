@@ -86,6 +86,55 @@ $ brz gitea-login https://gitea.example.com/
 $ brz launchpad-login janitor-bot
 ```
 
+## Reverse proxy
+
+Several services share one host name behind a reverse proxy, each listening
+on its own `--public-port`:
+
+- `/cupboard/`: `janitor-cupboard` (8091 by default)
+- `/git/`: `janitor-git-store` (9924 by default), if using Git
+- `/bzr/`: `janitor-bzr-store` (9930 by default), if using Bazaar
+- `/dists/`: `janitor-archive` (9915 by default), if serving the Debian apt
+  archive
+- `/`: `janitor-site` (8090 by default), for everything else
+
+With nginx:
+
+```
+location /cupboard/ {
+    proxy_pass http://localhost:8091;
+    proxy_set_header Host $http_host;
+}
+
+location /git/ {
+    proxy_pass http://localhost:9924;
+    proxy_set_header Host $http_host;
+}
+
+location /bzr/ {
+    proxy_pass http://localhost:9930;
+    proxy_set_header Host $http_host;
+}
+
+location /dists/ {
+    proxy_pass http://localhost:9915;
+    proxy_set_header Host $http_host;
+}
+
+location / {
+    proxy_pass http://localhost:8090;
+    proxy_set_header Host $http_host;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+}
+```
+
+Drop the `/git/`, `/bzr/` or `/dists/` blocks for any of those services you
+are not running. Pass the same `--external-url` to `janitor-site` and
+`janitor-cupboard`: the cupboard relies on the site for logging in and for
+the `/api/` calls its pages make.
+
 ## Web UI login
 
 The web UI supports OAuth2 login, configured via `oauth2_provider` in
@@ -221,7 +270,7 @@ Password: <generated password>
 (Store this password now; it is not recoverable.)
 ```
 
-This calls the admin-only `POST /cupboard/api/workers` API on the site, which
+This calls the admin-only `POST /cupboard/api/workers` API on the cupboard, which
 generates a random password, stores its hash, and returns the plaintext password once
 in the response. It isn't kept anywhere in recoverable form, so copy it down when it's
 printed.

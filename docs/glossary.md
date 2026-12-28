@@ -21,8 +21,8 @@ e.g. a tarball somewhere.
 
 - *cotenants*: Other codebases that share the same branch as the current codebase.
 
-- *cupboard*: The web site's internal status and administrative pages:
-the queue, run history, workers, review, and related pages.
+- *cupboard*: The job that serves the internal status and administrative
+pages: the queue, run history, workers, review, and related pages.
 
 - *differ*: The job that uses `debdiff` and `diffoscope` to compare the
 Debian packages of a run with those of its control run: a build of the same
@@ -42,8 +42,7 @@ See [runs.md](runs.md).
 - *runner*: The permanently running job that processes the queue and
 hands work to workers.
 
-- *site*: The job that serves the web site, including the cupboard, and the
-API.
+- *site*: The job that serves the web site and the API.
 
 - *target*: The kind of build a campaign has, `debian` or `generic`, set by
 whichever of `debian_build` or `generic_build` it has. It decides how the

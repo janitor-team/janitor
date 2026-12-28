@@ -18,9 +18,7 @@
 
 import asyncio
 import functools
-import json
 import logging
-import os
 import re
 import sys
 import time
@@ -32,36 +30,34 @@ import mimeparse
 from aiohttp import ClientConnectorError, ClientError, ClientSession, web
 from aiohttp.web_middlewares import normalize_path_middleware
 from aiohttp.web_urldispatcher import URL
-from aiohttp_openmetrics import metrics, metrics_middleware
+from aiohttp_openmetrics import metrics_middleware
 from jinja2 import select_autoescape
-from redis.exceptions import ConnectionError as RedisConnectionError
-from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from .. import CODEBASE_REGEX, state, tracing
 from ..config import Config
 from ..vcs import VcsManager, get_vcs_managers_from_config
-from . import (
-    TEMPLATE_ENV,
-    create_background_task,
-    hide_private_worker_links,
-    read_run_log,
-    template_loader,
-)
+from . import TEMPLATE_ENV, read_run_log, template_loader
 from .api_tokens import setup_api_tokens
 from .common import html_template, log_response, render_template_for_request
 from .openid import setup_openid
 from .pubsub import Topic, pubsub_handler
+from .service import (
+    add_service_arguments,
+    create_private_app,
+    load_config,
+    serve,
+    setup_logging,
+    setup_static,
+)
 from .setup import (
-    setup_artifact_manager,
     setup_gpg,
-    setup_logfile_manager,
     setup_postgres,
     setup_redis,
+    setup_redis_listener,
 )
 from .webhook import is_webhook_request, parse_webhook
 
 routes = web.RouteTableDef()
-private_routes = web.RouteTableDef()
 
 
 async def get_credentials(session, publisher_url: URL):
@@ -241,10 +237,6 @@ async def handle_archive_keyring(request):
     )
 
 
-async def handle_static_file(path, request):
-    return web.FileResponse(path)
-
-
 async def handle_result_file(request):
     filename = request.match_info["filename"]
     run_id = request.match_info["run_id"]
@@ -409,16 +401,6 @@ async def handle_repo_list(request):
         return {"vcs": vcs_name, "repositories": await resp.json()}
 
 
-@private_routes.get("/ready", name="ready")
-async def handle_ready(request):
-    return web.Response(text="ok")
-
-
-@private_routes.get("/health", name="health")
-async def handle_health(request):
-    return web.Response(text="ok")
-
-
 async def process_webhook(request):
     urls = []
     codebases: dict[str, str] = {}
@@ -493,11 +475,6 @@ async def create_app(
     port: Optional[int] = None,
     redis=None,
 ):
-    if minified:
-        minified_prefix = ""
-    else:
-        minified_prefix = "min."
-
     trailing_slash_redirect = normalize_path_middleware(append_slash=True)
     app = web.Application(
         middlewares=[
@@ -517,16 +494,6 @@ async def create_app(
     jinja_env = aiohttp_jinja2.get_env(app)
     jinja_env.globals.update(TEMPLATE_ENV)
     app.router.add_routes(routes)
-    private_app = web.Application(
-        middlewares=[
-            metrics_middleware,
-            trailing_slash_redirect,
-            state.asyncpg_error_middleware,
-        ]
-    )
-    private_app.router.add_routes(private_routes)
-
-    private_app.router.add_get("/metrics", metrics, name="metrics")
 
     app["topic_notifications"] = Topic("notifications")
     app.router.add_get(
@@ -552,44 +519,10 @@ async def create_app(
     else:
         setup_redis(app)
 
-    listeners: list[asyncio.Task] = []
+    def forward(name, data):
+        app["topic_notifications"].publish([name, data])
 
-    async def start_pubsub_forwarder(app):
-        def forward(name, msg):
-            data = json.loads(msg["data"])
-            if name == "queue":
-                for entry in data.get("processing", []):
-                    hide_private_worker_links(entry)
-                app["runner_status"] = data
-            app["topic_notifications"].publish([name, data])
-
-        async def forward_redis(app, name):
-            async def reconnect(e: BaseException, pubsub) -> None:
-                # redis-py reconnects and subscribes again on the next read.
-                if not isinstance(e, (RedisConnectionError, RedisTimeoutError)):
-                    raise e
-                logging.warning("Redis %s subscription lost: %s", name, e)
-                await asyncio.sleep(5)
-
-            async with app["redis"].pubsub(ignore_subscribe_messages=True) as ch:
-                await ch.subscribe(name, **{name: functools.partial(forward, name)})
-                await ch.run(exception_handler=reconnect)
-
-        for name, title in [
-            ("publish", "publisher publish listening"),
-            ("merge-proposal", "merge proposal listening"),
-            ("queue", "queue listening"),
-            ("result", "result listening"),
-        ]:
-            listeners.append(create_background_task(forward_redis(app, name), title))
-
-    async def stop_pubsub_forwarder(app):
-        for listener in listeners:
-            listener.cancel()
-        await asyncio.gather(*listeners, return_exceptions=True)
-
-    app.on_startup.append(start_pubsub_forwarder)
-    app.on_shutdown.append(stop_pubsub_forwarder)
+    setup_redis_listener(app, ["publish", "merge-proposal", "queue", "result"], forward)
 
     for path, templatename in [
         ("/", "index"),
@@ -624,14 +557,6 @@ async def create_app(
         name="campaign-done",
     )
 
-    from .cupboard import register_cupboard_endpoints
-
-    register_cupboard_endpoints(
-        app,
-        config=config,
-        publisher_url=publisher_url,
-        runner_url=runner_url,
-    )
     app.router.add_get(
         "/{campaign:"
         + CAMPAIGN_REGEX
@@ -666,38 +591,7 @@ async def create_app(
         handle_generic_codebase,
         name="generic-run",
     )
-    for entry in os.scandir(os.path.join(os.path.dirname(__file__), "_static")):
-        app.router.add_get(
-            f"/_static/{entry.name}",
-            functools.partial(handle_static_file, entry.path),
-        )
-    app.router.add_static(
-        "/_static/images/datatables", "/usr/share/javascript/jquery-datatables/images"
-    )
-    for name, kind, basepath in [
-        ("chart", "js", "/usr/share/javascript/chart.js/Chart"),
-        ("chart", "css", "/usr/share/javascript/chart.js/Chart"),
-        ("jquery", "js", "/usr/share/javascript/jquery/jquery"),
-        (
-            "jquery.typeahead",
-            "js",
-            "/usr/share/javascript/jquery-typeahead/jquery.typeahead",
-        ),
-        (
-            "jquery.datatables",
-            "js",
-            "/usr/share/javascript/jquery-datatables/jquery.dataTables",
-        ),
-        ("moment", "js", "/usr/share/javascript/moment/moment"),
-    ]:
-        if not os.path.exists(basepath + "." + kind):
-            continue
-        app.router.add_get(
-            f"/_static/{name}.{kind}",
-            functools.partial(
-                handle_static_file, f"{basepath}.{minified_prefix}{kind}"
-            ),
-        )
+    setup_static(app, minified=minified)
     from .api import create_app as create_api_app
 
     async def handle_post_root(request):
@@ -741,7 +635,6 @@ async def create_app(
 
     app["config"] = config
 
-    setup_artifact_manager(app)
     setup_openid(
         app, config.oauth2_provider.base_url if config.oauth2_provider else None
     )
@@ -761,13 +654,6 @@ async def create_app(
             ),
         ),
     )
-    import aiohttp_apispec
-
-    app.router.add_static(
-        "/static/swagger",
-        os.path.join(os.path.dirname(aiohttp_apispec.__file__), "static"),
-    )
-
     if debugtoolbar:
         import aiohttp_debugtoolbar
 
@@ -776,30 +662,17 @@ async def create_app(
         # install aiohttp_debugtoolbar
         aiohttp_debugtoolbar.setup(app, hosts=debugtoolbar)
 
-    setup_logfile_manager(app)
-    return private_app, app
+    return create_private_app(), app
 
 
 async def main_async(argv=None):
     import argparse
 
-    from janitor.config import read_config
-
     parser = argparse.ArgumentParser(
         prog="janitor.site.simple",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    parser.add_argument("--port", type=int, help="Listen port", default=8080)
-    parser.add_argument(
-        "--public-port",
-        type=int,
-        help="Public listen port for a reverse proxy",
-        default=8090,
-    )
-    parser.add_argument("--host", type=str, help="Listen address", default="127.0.0.1")
-    parser.add_argument(
-        "--config", type=str, default="janitor.conf", help="Path to configuration"
-    )
+    add_service_arguments(parser, port=8080, public_port=8090)
     parser.add_argument(
         "--archiver-url",
         type=str,
@@ -807,60 +680,15 @@ async def main_async(argv=None):
         help="URL for archiver",
     )
     parser.add_argument(
-        "--differ-url",
-        type=str,
-        default="http://localhost:9920/",
-        help="URL for differ",
-    )
-    parser.add_argument("--external-url", type=str, default=None, help="External URL")
-    parser.add_argument(
-        "--publisher-url",
-        type=str,
-        default="http://localhost:9912/",
-        help="URL for publisher",
-    )
-    parser.add_argument(
-        "--runner-url",
-        type=str,
-        default="http://localhost:9911/",
-        help="URL for runner",
-    )
-    parser.add_argument(
         "--debugtoolbar",
         type=str,
         action="append",
         help="IP to allow debugtoolbar queries from",
     )
-    parser.add_argument(
-        "--gcp-logging", action="store_true", help="Use Google cloud logging"
-    )
-    parser.add_argument(
-        "--debug",
-        action="store_true",
-        help="Show debug output (plus avoid minified JS)",
-    )
-
     args = parser.parse_args(argv)
 
-    if args.gcp_logging:
-        import google.cloud.logging
-
-        client = google.cloud.logging.Client()
-        client.get_default_handler()
-        client.setup_logging()
-    elif args.debug:
-        logging.basicConfig(level=logging.DEBUG)
-    else:
-        logging.basicConfig(level=logging.INFO)
-
-    try:
-        with open(args.config) as f:
-            config = read_config(f)
-    except FileNotFoundError:
-        parser.error(f"config path {args.config} does not exist")
-    for setting in ("campaign", "artifact_location", "redis_location"):
-        if not getattr(config, setting):
-            sys.exit(f"{args.config} has no {setting}")
+    setup_logging(args)
+    config = load_config(parser, args, ("campaign", "redis_location"))
 
     private_app, public_app = await create_app(
         config,
@@ -876,27 +704,7 @@ async def main_async(argv=None):
         port=args.port,
     )
 
-    private_runner = web.AppRunner(private_app, handle_signals=True)
-    public_runner = web.AppRunner(public_app)
-    await private_runner.setup()
-    await public_runner.setup()
-
-    try:
-        site = web.TCPSite(private_runner, args.host, port=args.port)
-        await site.start()
-        logging.info("Admin API listening on %s:%s", args.host, args.port)
-
-        site = web.TCPSite(public_runner, args.host, port=args.public_port)
-        await site.start()
-        logging.info(
-            "Public website and API listening on %s:%s", args.host, args.public_port
-        )
-
-        while True:
-            await asyncio.sleep(3600)
-    finally:
-        await public_runner.cleanup()
-        await private_runner.cleanup()
+    await serve(args, private_app, public_app)
 
 
 def main():

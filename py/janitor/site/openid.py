@@ -91,7 +91,7 @@ async def openid_middleware(request, handler):
 
 
 async def _site_path(request, raw: str) -> Optional[str]:
-    """Return raw as a path, if it is on this site and one of its routes serves it."""
+    """Return raw as a path, if this site or the cupboard next to it serves it."""
     try:
         url = URL(raw)
         host = url.host
@@ -106,6 +106,8 @@ async def _site_path(request, raw: str) -> Optional[str]:
         url = url.relative()
     elif url.scheme:
         return None
+    if url.path.startswith("/cupboard/"):
+        return str(url)
     match = await request.app.router.resolve(request.clone(rel_url=url))
     if match.http_exception is not None:
         return None

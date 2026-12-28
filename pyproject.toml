@@ -92,7 +92,7 @@ file = "README.md"
 content-type = "text/markdown"
 
 [project.optional-dependencies]
-# Janitor service (./Dockerfile_site)
+# Janitor services (./Dockerfile_site, ./Dockerfile_cupboard)
 site = [
     "python-debian",
 ]
@@ -150,6 +150,7 @@ gcp = [
 ]
 
 [project.scripts]
+janitor-cupboard = "janitor.site.cupboard.main:main"
 janitor-site = "janitor.site.simple:main"
 janitor-webhook = "janitor.site.webhook:main"
 

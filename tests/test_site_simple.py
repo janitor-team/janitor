@@ -58,11 +58,10 @@ artifact_location: "{tempfile.mkdtemp()}"
 """)
 
 
-@pytest.mark.parametrize("setting", ["campaign", "artifact_location", "redis_location"])
+@pytest.mark.parametrize("setting", ["campaign", "redis_location"])
 async def test_main_without_setting(tmp_path, setting):
     lines = {
         "campaign": 'campaign { name: "lintian-fixes" }',
-        "artifact_location": f'artifact_location: "{tmp_path}"',
         "redis_location": 'redis_location: "redis://localhost"',
     }
     del lines[setting]
@@ -117,7 +116,6 @@ async def test_ws_notifications_forwards_redis_channels(
                     break
                 await asyncio.sleep(0.01)
             assert await ws.receive_json(timeout=5) == [channel, expected]
-    assert app["runner_status"] == hidden
 
 
 async def test_codebase_query_redirect_missing_param_returns_400(
@@ -774,15 +772,13 @@ async def test_result_file_log_from_runner(aiohttp_client, database_location):
     for name in ["build.log", "worker.log", "dist.log"]:
         resp = await client.get(f"/lintian-fixes/pkg/pkg/run-id/{name}")
         got.append((name, resp.status, await resp.text()))
-    for path in ["/lintian-fixes/pkg/,,", "/cupboard/c/,,"]:
-        resp = await client.get(f"{path}/run-id/build.log")
-        got.append((path, resp.status, await resp.text()))
+    resp = await client.get("/lintian-fixes/pkg/,,/run-id/build.log")
+    got.append((",,", resp.status, await resp.text()))
     assert got == [
         ("build.log", 200, "log"),
         ("worker.log", 502, "Unable to read log file worker.log for run run-id"),
         ("dist.log", 404, "No log file dist.log for run run-id"),
-        ("/lintian-fixes/pkg/,,", 404, "404: Not Found"),
-        ("/cupboard/c/,,", 404, "404: Not Found"),
+        (",,", 404, "404: Not Found"),
     ]
 
     # A browser gets the log as a page, with links to the run, the raw log and its end.

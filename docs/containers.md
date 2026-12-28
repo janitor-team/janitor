@@ -20,6 +20,7 @@ $ cp janitor.conf.example janitor.conf  # then edit janitor.conf for your setup
 $ podman run --rm --network=host --name janitor-archive       --volume $( pwd ):/mnt/janitor ghcr.io/jelmer/janitor/archive:latest       --config /mnt/janitor/janitor.conf --cache-directory /srv/cache --dists-directory /srv/dists
 $ podman run --rm --network=host --name janitor-auto-upload   --volume $( pwd ):/mnt/janitor ghcr.io/jelmer/janitor/auto_upload:latest   --config /mnt/janitor/janitor.conf
 $ podman run --rm --network=host --name janitor-bzr-store     --volume $( pwd ):/mnt/janitor ghcr.io/jelmer/janitor/bzr_store:latest     --config /mnt/janitor/janitor.conf --vcs-path /srv/bzr
+$ podman run --rm --network=host --name janitor-cupboard      --volume $( pwd ):/mnt/janitor ghcr.io/jelmer/janitor/cupboard:latest      --config /mnt/janitor/janitor.conf --differ-url http://localhost:9920/ --external-url http://localhost/ --publisher-url http://localhost:9912/ --runner-url http://localhost:9911/
 $ podman run --rm --network=host --name janitor-differ        --volume $( pwd ):/mnt/janitor ghcr.io/jelmer/janitor/differ:latest        --config /mnt/janitor/janitor.conf --cache-path /srv/cache
 $ podman run --rm --network=host --name janitor-git-store     --volume $( pwd ):/mnt/janitor ghcr.io/jelmer/janitor/git_store:latest     --config /mnt/janitor/janitor.conf --vcs-path /srv/git
 $ podman run --rm --network=host --name janitor-ognibuild-dep ghcr.io/jelmer/janitor/ognibuild_dep:latest
