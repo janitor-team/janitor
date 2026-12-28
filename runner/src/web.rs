@@ -11,13 +11,12 @@ use axum::{
     Extension, Json, Router,
 };
 use chrono::Utc;
-use janitor_types::api::runner::CandidateUpload;
 use janitor_types::api::runner::FinishResponse;
 use janitor_types::api::runner::{
     ActiveRunResponse, AssignRejectedResponse, AssignmentBranch, AssignmentBuild,
     AssignmentCodemod, AssignmentResponse, AssignmentTargetRepository, BuildAssignmentConfig,
-    CleanupRunsResponse, CurrentStageResponse, EmptyResponse, ErrorResponse,
-    FinishConflictResponse, MessageResponse, PeekResponse, PublishStatusUpdate,
+    CandidateUpload, CleanupRunsResponse, CodebaseUpload, CurrentStageResponse, EmptyResponse,
+    ErrorResponse, FinishConflictResponse, MessageResponse, PeekResponse, PublishStatusUpdate,
     QueueBucketsResponse, QueueEntry, QueuePositionResponse, QueueStatsResponse,
     RateLimitedResponse, ReasonResponse, ReprocessLogsRequest, ReprocessRunLogsRequest,
     ReprocessRunLogsResponse, ReprocessingRun, ResultBranchEntry, ResultCodeStatsResponse,
@@ -912,7 +911,7 @@ fn is_linkable_url(url: &url::Url) -> bool {
 #[utoipa::path(
     post,
     path = "/codebases",
-    request_body = Vec<crate::database::CodebaseUpload>,
+    request_body = Vec<CodebaseUpload>,
     responses(
         (status = 200, description = "Codebases were stored", body = EmptyResponse),
         (status = 400, description = "A `web_url` the site cannot link to", body = ReasonResponse),
@@ -921,7 +920,7 @@ fn is_linkable_url(url: &url::Url) -> bool {
 )]
 async fn update_codebases(
     State(state): State<Arc<AppState>>,
-    Json(codebases): Json<Vec<crate::database::CodebaseUpload>>,
+    Json(codebases): Json<Vec<CodebaseUpload>>,
 ) -> Response {
     if let Some(web_url) = codebases
         .iter()

@@ -4,6 +4,7 @@ use crate::{BuilderResult, JanitorResult};
 use breezyshim::RevisionId;
 use chrono::{DateTime, Duration, Utc};
 use janitor::state::ResultTag;
+use janitor_types::api::runner::CodebaseUpload;
 use janitor_types::VcsType;
 use janitor_types::{Campaign, ChangeSetId, CodebaseName, LogFilename, Role, RunId};
 use redis::AsyncCommands;
@@ -1655,29 +1656,6 @@ pub struct CodebaseDetail {
     /// campaign, or when the candidate has no named publish policy.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub publish_policy: Option<Vec<BranchPublishPolicyEntry>>,
-}
-
-/// Entry in a `POST /codebases` request body.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, utoipa::ToSchema)]
-pub struct CodebaseUpload {
-    /// Name of the codebase.
-    pub name: Option<CodebaseName>,
-    /// URL of the branch, including any branch parameters.
-    pub branch_url: Option<String>,
-    /// URL of the repository; used when `branch_url` is absent.
-    pub url: Option<String>,
-    /// Name of the branch.
-    pub branch: Option<String>,
-    /// Subpath within the repository.
-    pub subpath: Option<String>,
-    /// Type of version control system.
-    pub vcs_type: Option<String>,
-    /// URL for browsing the codebase.
-    pub web_url: Option<String>,
-    /// Last known revision of the branch.
-    pub vcs_last_revision: Option<String>,
-    /// Value of the codebase.
-    pub value: Option<i64>,
 }
 
 /// Row of the candidate table as served by `GET /candidates`.
