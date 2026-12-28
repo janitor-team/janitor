@@ -168,7 +168,9 @@ pub(crate) fn build(
                     .map(|f| f.as_ref())
                     .collect::<Vec<_>>()
                     .as_slice(),
-                Some("Build for debian-janitor apt repository."),
+                Some(&build_changelog_message(
+                    config.build_distribution.as_deref(),
+                )),
                 Some(crate::debian::MAX_BUILD_ITERATIONS),
                 subpath,
                 Some(source_date_epoch),
@@ -239,6 +241,14 @@ pub struct DebianBuildResult {
     lintian: crate::debian::lintian::LintianResult,
 }
 
+/// Text of the changelog entry for a build with a version suffix.
+fn build_changelog_message(distribution: Option<&str>) -> String {
+    match distribution {
+        Some(distribution) => format!("Build for {distribution} apt repository."),
+        None => "Build for apt repository.".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,6 +258,15 @@ mod tests {
     fn failure(e: IterateBuildError) -> (String, String, Vec<String>) {
         let f = build_failure(e);
         (f.code, f.description, f.stage)
+    }
+
+    #[test]
+    fn test_build_changelog_message() {
+        assert_eq!(
+            build_changelog_message(Some("lintian-fixes")),
+            "Build for lintian-fixes apt repository."
+        );
+        assert_eq!(build_changelog_message(None), "Build for apt repository.");
     }
 
     #[test]
