@@ -372,6 +372,34 @@ async def test_publish_history(aiohttp_client, aiohttp_server, db):
     }
 
 
+PUBLISHER_PAGES = [
+    "ready",
+    "done",
+    "publish/",
+    "merge-proposals",
+    "broken-merge-proposals",
+]
+
+
+async def test_without_publisher(aiohttp_client, db):
+    client = await create_client(aiohttp_client, db)
+    resp = await client.get("/cupboard/")
+    assert resp.status == 200
+    text = await resp.text()
+    for page in PUBLISHER_PAGES:
+        assert f'href="{page}"' not in text
+        assert f'href="/cupboard/{page}"' not in text
+        assert (await client.get(f"/cupboard/{page}")).status == 404
+
+
+async def test_with_publisher(aiohttp_client, aiohttp_server, db):
+    publisher_url = await _start_fake_publisher(aiohttp_server, publishes=[])
+    client = await create_client(aiohttp_client, db, publisher_url=publisher_url)
+    text = await (await client.get("/cupboard/")).text()
+    for page in PUBLISHER_PAGES:
+        assert f'href="/cupboard/{page}"' in text
+
+
 ADMIN_GROUP_CONFIG = 'oauth2_provider { admin_group: "admins" }\n'
 
 
