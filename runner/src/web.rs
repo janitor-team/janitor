@@ -4071,10 +4071,17 @@ async fn compute_resume_from(
             .to_string();
         // The worker wants a list of names rather than Python's
         // name => role dict; sort them since HashMap order is random.
-        let mut colocated: Vec<String> = builder
-            .additional_colocated_branches(&main_branch)
-            .into_keys()
-            .collect();
+        let mut colocated: Vec<String> = match builder.additional_colocated_branches(&main_branch) {
+            Ok(branches) => branches.into_keys().collect(),
+            Err(e) => {
+                log::warn!(
+                    "Failed to list colocated branches of main branch {}: {}",
+                    open_url,
+                    e
+                );
+                return (None, BlockingResult::NotFound);
+            }
+        };
         colocated.sort();
         let opened = OpenedMainBranch {
             url: main_branch_url,

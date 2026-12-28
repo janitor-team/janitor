@@ -122,7 +122,10 @@ pub trait Builder: Send + Sync {
 
     /// Get additional colocated branches for this build type, as a map
     /// from branch name to role.
-    fn additional_colocated_branches(&self, main_branch: &GenericBranch) -> HashMap<String, Role>;
+    fn additional_colocated_branches(
+        &self,
+        main_branch: &GenericBranch,
+    ) -> Result<HashMap<String, Role>, breezyshim::error::Error>;
 
     /// Process build results from a directory.
     fn process_result(&self, output_dir: &Path) -> Result<BuilderResult, BuilderError>;
@@ -272,8 +275,11 @@ impl Builder for GenericBuilder {
         Ok(HashMap::new())
     }
 
-    fn additional_colocated_branches(&self, _main_branch: &GenericBranch) -> HashMap<String, Role> {
-        HashMap::new()
+    fn additional_colocated_branches(
+        &self,
+        _main_branch: &GenericBranch,
+    ) -> Result<HashMap<String, Role>, breezyshim::error::Error> {
+        Ok(HashMap::new())
     }
 
     fn process_result(&self, _output_dir: &Path) -> Result<BuilderResult, BuilderError> {
@@ -394,16 +400,21 @@ impl Builder for DebianBuilder {
         Ok(env)
     }
 
-    fn additional_colocated_branches(&self, main_branch: &GenericBranch) -> HashMap<String, Role> {
-        silver_platter::debian::pick_additional_colocated_branches(main_branch)
-            .into_iter()
-            .map(|(name, role)| {
-                let role = Role::new(&role).unwrap_or_else(|e| {
-                    panic!("silver-platter returned invalid role {role:?}: {e}")
-                });
-                (name, role)
-            })
-            .collect()
+    fn additional_colocated_branches(
+        &self,
+        main_branch: &GenericBranch,
+    ) -> Result<HashMap<String, Role>, breezyshim::error::Error> {
+        Ok(
+            silver_platter::debian::pick_additional_colocated_branches(main_branch)?
+                .into_iter()
+                .map(|(name, role)| {
+                    let role = Role::new(&role).unwrap_or_else(|e| {
+                        panic!("silver-platter returned invalid role {role:?}: {e}")
+                    });
+                    (name, role)
+                })
+                .collect(),
+        )
     }
 
     fn process_result(&self, output_dir: &Path) -> Result<BuilderResult, BuilderError> {
@@ -585,7 +596,7 @@ mod tests {
             None,
         );
         assert_eq!(
-            builder.additional_colocated_branches(&main_branch),
+            builder.additional_colocated_branches(&main_branch).unwrap(),
             HashMap::from([
                 ("upstream".to_string(), Role::new("upstream").unwrap()),
                 (
@@ -595,7 +606,9 @@ mod tests {
             ])
         );
         assert_eq!(
-            GenericBuilder::new(None).additional_colocated_branches(&main_branch),
+            GenericBuilder::new(None)
+                .additional_colocated_branches(&main_branch)
+                .unwrap(),
             HashMap::new()
         );
     }
