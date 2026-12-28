@@ -549,6 +549,36 @@ db_test! {
 }
 
 db_test! {
+    async fn test_public_smart_protocol_dot_git(test_db: TestDatabase) {
+        seed_codebase(test_db.pool(), "foo").await;
+        seed_codebase(test_db.pool(), "bar.git").await;
+        let tmp = TempDir::new().unwrap();
+        let state = build_state(&tmp, &test_db, AppRole::Public).await;
+        let app = web::create_public_app(state, 0);
+
+        let mut statuses = Vec::new();
+        for name in ["foo.git", "foo.git,branch=main", "bar.git", "bar", "ghost.git"] {
+            let path = format!("/git/{}/info/refs?service=git-upload-pack", name);
+            statuses.push((name, get(&app, &path).await.status().as_u16()));
+        }
+        assert_eq!(
+            statuses,
+            vec![
+                ("foo.git", 200),
+                ("foo.git,branch=main", 200),
+                ("bar.git", 200),
+                ("bar", 404),
+                ("ghost.git", 404),
+            ]
+        );
+        // The repository is shared with the plain name.
+        assert!(tmp.path().join("foo").exists());
+        assert!(!tmp.path().join("foo.git").exists());
+        assert!(tmp.path().join("bar.git").exists());
+    }
+}
+
+db_test! {
     async fn test_public_serves_only_the_smart_protocol(test_db: TestDatabase) {
         seed_codebase(test_db.pool(), "dumb").await;
         let tmp = TempDir::new().unwrap();

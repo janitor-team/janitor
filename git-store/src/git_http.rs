@@ -704,7 +704,8 @@ pub async fn git_backend(
         ));
     }
 
-    let codebase = crate::web::parse_codebase(strip_branch_segment(path_segments[0]).to_string())?;
+    let mut codebase =
+        crate::web::parse_codebase(strip_branch_segment(path_segments[0]).to_string())?;
     let subpath = if path_segments.len() > 1 {
         path_segments[1..].join("/")
     } else {
@@ -724,7 +725,15 @@ pub async fn git_backend(
 
     let auth_context = extract_auth_context(&headers, &state).await?;
 
-    if !state.db_manager.codebase_exists(&codebase).await? {
+    let mut exists = state.db_manager.codebase_exists(&codebase).await?;
+    if !exists {
+        // Clone URLs conventionally end in .git.
+        if let Some(name) = codebase.as_str().strip_suffix(".git") {
+            codebase = crate::web::parse_codebase(name.to_string())?;
+            exists = state.db_manager.codebase_exists(&codebase).await?;
+        }
+    }
+    if !exists {
         warn!("codebase {} not found in database", codebase);
         return Err(GitStoreError::RepositoryNotFound(codebase));
     }
