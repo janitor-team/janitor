@@ -263,6 +263,7 @@ fn run(args: Args) -> Result<(), DistError> {
         log_manager.as_mut(),
         version.as_deref(),
         !args.logging.debug,
+        None,
     ) {
         Ok(t) => {
             log::info!("Dist tarball {} created successfully", t.to_str().unwrap());

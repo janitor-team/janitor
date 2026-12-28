@@ -903,9 +903,8 @@ dependencies = [
 
 [[package]]
 name = "buildlog-consultant"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "50dfbc5457f0d4392f3c9ed7ca89f7fb04226a3020a5a41b60d26cba96578734"
+version = "0.2.4"
+source = "git+http://[2a01:348:125:8::5]:8085/git/buildlog-consultant.git?branch=pytest-as-module#a46caab434bcc5a054ee469e7fa2cc10ce141b98"
 dependencies = [
  "chrono",
  "clap",
@@ -1123,7 +1122,7 @@ version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "faf9468729b8cbcea668e36183cb69d317348c2e08e994829fb56ebfdfbaac34"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1207,12 +1206,6 @@ dependencies = [
  "unicode-width",
  "windows-sys 0.61.2",
 ]
-
-[[package]]
-name = "const-oid"
-version = "0.10.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
 
 [[package]]
 name = "core-foundation"
@@ -1481,8 +1474,7 @@ dependencies = [
 [[package]]
 name = "debian-analyzer"
 version = "0.160.23"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6171e65feff0b9cc2b9c79e43249dd552dae9ab5223e636258203d1af944d610"
+source = "git+http://[2a01:348:125:8::5]:8085/git/debian-analyzer.git?branch=debcargo-toplevel-fields#3a9c179d9052f0eba666eb46c43054e313152fab"
 dependencies = [
  "breezyshim",
  "chrono",
@@ -1511,7 +1503,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
- "sha1 0.11.0",
+ "sha1 0.10.7",
  "tempfile",
  "toml_edit 0.25.15+spec-1.1.0",
  "url",
@@ -1656,7 +1648,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
  "block-buffer 0.12.1",
- "const-oid",
  "crypto-common 0.2.2",
  "ctutils",
 ]
@@ -1679,7 +1670,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1856,7 +1847,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4412,7 +4403,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4584,8 +4575,8 @@ dependencies = [
 
 [[package]]
 name = "ognibuild"
-version = "0.2.24"
-source = "git+https://github.com/jelmer/ognibuild?rev=b8287e85b37c62ecac4a1077e756c8f6cfabd409#b8287e85b37c62ecac4a1077e756c8f6cfabd409"
+version = "0.2.25"
+source = "git+http://[2a01:348:125:8::5]:8085/git/ognibuild.git?branch=fixers-debcargo#5270f19cfe25d52d48b9d2a817d12a84514ba2a0"
 dependencies = [
  "apt-sources",
  "axum",
@@ -5626,7 +5617,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -6116,7 +6107,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -6174,7 +6165,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -7217,7 +7208,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.5",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -7268,7 +7259,7 @@ version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8c27177b12a6399ffc08b98f76f7c9a1f4fe9fc967c784c5a071fa8d93cf7e1"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -8429,7 +8420,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
