@@ -3382,6 +3382,24 @@ async fn finish_active_run_multipart(
     finish_run_multipart_internal(state, id, multipart, false).await
 }
 
+/// Whether to pair a run with a control run.
+///
+/// Instances that don't need the comparison can leave the campaign out of their
+/// configuration. There is no point in a control run of a control run, or if
+/// there is no base revision to rebuild.
+fn wants_control_run(
+    config: &janitor::config::Config,
+    campaign: &str,
+    result_code: &str,
+    main_branch_revision: Option<&breezyshim::RevisionId>,
+) -> bool {
+    config.get_campaign("control").is_some()
+        && campaign != "control"
+        && campaign != "unchanged"
+        && result_code == "success"
+        && main_branch_revision.is_some()
+}
+
 /// Publish the side effects that follow a committed `finish_run`:
 /// pub/sub `result`, drop the in-memory active-run entry, drop the
 /// queue-item assignment, pub/sub `queue`, bump the last-success
@@ -3448,6 +3466,7 @@ async fn publish_finish_events(
     // there's nothing to compare against.
     let result_code = janitor_result.code.clone();
     let main_branch_revision = janitor_result.main_branch_revision.clone();
+    let config = state.config.clone();
     tokio::spawn(async move {
         match janitor::schedule::do_schedule_regular(
             &pool,
@@ -3487,14 +3506,12 @@ async fn publish_finish_events(
             }
         }
 
-        // Skip if the run itself is a control campaign (no point
-        // producing a control-of-control) or if it didn't succeed /
-        // has no base revision to rebuild against.
-        if campaign != "control"
-            && campaign != "unchanged"
-            && result_code == "success"
-            && main_branch_revision.is_some()
-        {
+        if wants_control_run(
+            &config,
+            &campaign,
+            &result_code,
+            main_branch_revision.as_ref(),
+        ) {
             match janitor::schedule::do_schedule_control(
                 &pool,
                 &codebase,
@@ -5149,13 +5166,36 @@ pub fn app(state: Arc<AppState>) -> Router {
 #[cfg(test)]
 mod tests {
     use super::{
-        assignment_validation_outcome, candidate_preflight, is_linkable_url, AssignmentValidation,
-        CandidatePreflight, CandidateUpload,
+        assignment_validation_outcome, candidate_preflight, is_linkable_url, wants_control_run,
+        AssignmentValidation, CandidatePreflight, CandidateUpload,
     };
     use crate::CampaignConfig;
     use janitor_types::{Campaign, CodebaseName};
     use serde_json::json;
     use std::collections::HashSet;
+
+    #[test]
+    fn test_wants_control_run() {
+        let config = janitor::config::read_string(
+            "campaign { name: \"control\" }\ncampaign { name: \"foo\" }",
+        )
+        .unwrap();
+        let revision = breezyshim::RevisionId::from(b"rev1".to_vec());
+        let wants = |campaign, code, revision| wants_control_run(&config, campaign, code, revision);
+        assert!(wants("foo", "success", Some(&revision)));
+        assert!(!wants("foo", "success", None));
+        assert!(!wants("foo", "build-failed", Some(&revision)));
+        assert!(!wants("control", "success", Some(&revision)));
+        assert!(!wants("unchanged", "success", Some(&revision)));
+
+        let without_control = janitor::config::read_string("campaign { name: \"foo\" }").unwrap();
+        assert!(!wants_control_run(
+            &without_control,
+            "foo",
+            "success",
+            Some(&revision)
+        ));
+    }
 
     fn collect_refs<'a>(value: &'a serde_json::Value, refs: &mut Vec<&'a str>) {
         match value {
