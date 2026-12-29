@@ -345,6 +345,30 @@ pub struct CurrentStageResponse {
     pub error: Option<String>,
 }
 
+/// Entry in a `POST /codebases` request body.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+pub struct CodebaseUpload {
+    /// Name of the codebase.
+    pub name: Option<CodebaseName>,
+    /// URL of the branch, including any branch parameters.
+    pub branch_url: Option<String>,
+    /// URL of the repository; used when `branch_url` is absent.
+    pub url: Option<String>,
+    /// Name of the branch.
+    pub branch: Option<String>,
+    /// Subpath within the repository.
+    pub subpath: Option<String>,
+    /// Type of version control system.
+    pub vcs_type: Option<String>,
+    /// URL for browsing the codebase.
+    pub web_url: Option<String>,
+    /// Last known revision of the branch.
+    pub vcs_last_revision: Option<String>,
+    /// Value of the codebase.
+    pub value: Option<i64>,
+}
+
 /// Entry in a `POST /candidates` request body.
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]

@@ -9,11 +9,11 @@ use axum::body::{to_bytes, Body};
 use axum::http::{Method, Request, StatusCode};
 use chrono::Utc;
 use futures::TryStreamExt;
-use janitor_runner::database::{CodebaseRow, CodebaseUpload};
+use janitor_runner::database::CodebaseRow;
 use janitor_runner::{test_utils, ActiveRun, AppState, Backchannel};
 use janitor_types::api::runner::{
-    AssignmentResponse, BuildAssignmentConfig, CandidateUpload, DebianBuildAssignment,
-    ReasonResponse, ScheduledCandidate, UploadCandidatesResponse,
+    AssignmentResponse, BuildAssignmentConfig, CandidateUpload, CodebaseUpload,
+    DebianBuildAssignment, ReasonResponse, ScheduledCandidate, UploadCandidatesResponse,
 };
 use janitor_types::api::worker::{Build, Codemod};
 use janitor_types::api::VcsInfo;
