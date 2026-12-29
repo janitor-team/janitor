@@ -416,8 +416,12 @@ def main(argv=None):
         prog="janitor.site.webhook",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    parser.add_argument("--runner-url", type=str)
-    parser.add_argument("callback_url", type=str)
+    parser.add_argument(
+        "--runner-url", type=str, help="URL of the runner to list codebases from"
+    )
+    parser.add_argument(
+        "callback_url", type=str, help="URL that forges should send webhooks to"
+    )
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")

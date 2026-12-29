@@ -46,7 +46,8 @@ struct Args {
     #[clap(long, default_value = "7200")]
     interval: i64,
 
-    /// Do not create merge proposals automatically.
+    /// Do not publish pending runs periodically. Runs are still published
+    /// once approved or on request.
     #[clap(long, conflicts_with = "once")]
     no_auto_publish: bool,
 
