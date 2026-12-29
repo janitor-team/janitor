@@ -125,7 +125,7 @@
                 var run_url = $('#full-run-link').attr('href');
                 console.log("Submitting review " + verdict + " for run " + codebase + "/" + run_id);
                 disallowReview();
-                $.ajax('/api/run/' + run_id, {
+                $.ajax('/cupboard/api/run/' + run_id, {
                     type: "POST",
                     data: {
                         'verdict': verdict,

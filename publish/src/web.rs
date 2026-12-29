@@ -929,7 +929,7 @@ async fn get_merge_proposal(
 }
 
 /// Form body for `POST /merge-proposal`. Matches the urlencoded shape
-/// `py/janitor/site/api.py::handle_merge_proposal_change` forwards:
+/// `py/janitor/site/cupboard/api.py::handle_merge_proposal_change` forwards:
 /// `url=...&status=...` plus an optional `comment`.
 #[derive(serde::Deserialize, utoipa::ToSchema)]
 struct UpdateMergeProposalForm {

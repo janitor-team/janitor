@@ -137,7 +137,7 @@ cd {{ codebase }}
 {% macro schedule_control_button(run_id, title="Schedule control run", id="schedule-control", data={}, accesskey="c") -%}
     <form class="schedule"
           method="post"
-          action="/api/run/{{ run_id }}/schedule-control">
+          action="/cupboard/api/run/{{ run_id }}/schedule-control">
         {% for name, value in data.items() %}<input type="hidden" name="{{ name }}" value="{{ value }}" />{% endfor %}
         <button id="{{ id }}"
                 {% if accesskey %}accesskey="{{ accesskey }}"{% endif %}>{{ title }}</button>

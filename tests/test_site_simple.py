@@ -717,21 +717,22 @@ async def test_api_tokens(aiohttp_client, aiohttp_server, database_location):
             "WHERE hash = $1",
             short_hash,
         )
-    review = "/api/run/some-run"
+    schedule = "/api/lintian-fixes/c/foo/schedule"
+    bad = {"offset": "x"}
     assert await listed() == ["/api-tokens", f"/api-tokens/{token_hash}/delete"]
     assert [
-        await call("POST", review, token=token),
-        await call("POST", review, token=short_token),
-        await call("POST", review, token="the-access-token"),
+        await call("POST", schedule, token=token, data=bad),
+        await call("POST", schedule, token=short_token, data=bad),
+        await call("POST", schedule, token="the-access-token", data=bad),
         await call("GET", "/api-tokens", token=token),
         await call("POST", "/api-tokens", token=token),
         await call("POST", "/api-tokens", cookies=alice_session, data={"days": 31}),
         await call("GET", "/api-tokens", cookies=bob_session),
         await call("DELETE", f"/api-tokens/{token_hash}", cookies=bob_session),
         await call("POST", f"/api-tokens/{token_hash}/delete", cookies=alice_session),
-        await call("POST", review, token=token),
+        await call("POST", schedule, token=token, data=bad),
     ] == [
-        (400, "no verdict in the form"),
+        (400, '{"offset": ["Not a valid number."]}'),
         (401, "token expired"),
         (401, "invalid token"),
         (401, "401: Unauthorized"),

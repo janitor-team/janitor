@@ -30,6 +30,7 @@ from janitor import utcnow
 from janitor.config import read_string as read_config_string
 from janitor.site import TEMPLATE_ENV, template_loader
 from janitor.site.api import ScheduleRequestSchema, create_app, request_backend
+from janitor.site.cupboard.api import create_app as create_cupboard_api_app
 
 from .conftest import _insert_codebase, _insert_run
 
@@ -54,16 +55,28 @@ async def create_client(
     config="",
 ):
     config = read_config_string(config)
-    app = create_app(
-        publisher_url=publisher_url,
-        runner_url=runner_url,
-        vcs_managers={},
-        differ_url=differ_url,
-        config=config,
-        db=db,
+    app = web.Application()
+    app["external_url"] = None
+    app.add_subapp(
+        "/api",
+        create_app(
+            publisher_url=publisher_url,
+            runner_url=runner_url,
+            vcs_managers={},
+            differ_url=differ_url,
+            config=config,
+            db=db,
+        ),
+    )
+    app.add_subapp(
+        "/cupboard/api",
+        create_cupboard_api_app(
+            config=config, publisher_url=publisher_url, runner_url=runner_url, db=db
+        ),
     )
     app.middlewares.insert(0, _user_middleware(user))
-    # In production the templates come from janitor.site.simple, the parent app.
+    # In production the templates come from the parent apps in
+    # janitor.site.simple and janitor.site.cupboard.
     aiohttp_jinja2.setup(
         app,
         loader=template_loader,
@@ -90,7 +103,7 @@ async def test_handle_queue_forwards_limit(aiohttp_client, db):
         aiohttp_client, db, runner_url=str(runner_client.make_url("/"))
     )
 
-    resp = await client.get("/queue?limit=5")
+    resp = await client.get("/cupboard/api/queue?limit=5")
     assert resp.status == 200
     body = await resp.json()
     assert body == [{"queue_id": 1, "codebase": "foo"}]
@@ -111,7 +124,7 @@ async def test_handle_queue_without_limit(aiohttp_client, db):
         aiohttp_client, db, runner_url=str(runner_client.make_url("/"))
     )
 
-    resp = await client.get("/queue")
+    resp = await client.get("/cupboard/api/queue")
     assert resp.status == 200
     assert await resp.json() == []
 
@@ -133,7 +146,7 @@ async def test_handle_queue_bad_limit(aiohttp_client, db, limit):
         aiohttp_client, db, runner_url=str(runner_client.make_url("/"))
     )
 
-    resp = await client.get("/queue", params={"limit": limit})
+    resp = await client.get("/cupboard/api/queue", params={"limit": limit})
     assert resp.status == 400
     assert await resp.text() == "limit must be an integer"
     assert runner_calls == []
@@ -182,7 +195,7 @@ async def test_active_runs_and_runner_status(aiohttp_client, db):
         no_backchannel,
     ]
 
-    resp = await client.get("/runner/status")
+    resp = await client.get("/cupboard/api/runner/status")
     assert resp.status == 200
     assert await resp.json() == {
         "processing": processing,
@@ -190,15 +203,15 @@ async def test_active_runs_and_runner_status(aiohttp_client, db):
         "rate_limit_hosts": {},
     }
 
-    resp = await client.get("/active-runs")
+    resp = await client.get("/cupboard/api/active-runs")
     assert resp.status == 200
     assert await resp.json() == processing
 
-    resp = await client.get("/active-runs/private")
+    resp = await client.get("/cupboard/api/active-runs/private")
     assert resp.status == 200
     assert await resp.json() == processing[1]
 
-    resp = await client.get("/active-runs/unknown")
+    resp = await client.get("/cupboard/api/active-runs/unknown")
     assert resp.status == 404
     assert await resp.json() == {}
 
@@ -214,7 +227,7 @@ async def test_codebase_names(aiohttp_client, db):
         aiohttp_client, db, runner_url=str(runner_client.make_url("/"))
     )
 
-    resp = await client.get("/codebase-names")
+    resp = await client.get("/api/codebase-names")
     assert (resp.status, resp.headers["Cache-Control"], await resp.json()) == (
         200,
         "max-age=600",
@@ -233,7 +246,7 @@ async def test_codebase_names_runner_error(aiohttp_client, db):
         aiohttp_client, db, runner_url=str(runner_client.make_url("/"))
     )
 
-    resp = await client.get("/codebase-names")
+    resp = await client.get("/api/codebase-names")
     assert (resp.status, await resp.text()) == (
         502,
         "Unable to retrieve codebase names",
@@ -268,7 +281,7 @@ async def test_publish_needs_groups(aiohttp_client, db, groups, data, status):
         'publisher_group: "publishers" }',
     )
 
-    resp = await client.post("/lintian-fixes/c/foo/publish", data=data)
+    resp = await client.post("/api/lintian-fixes/c/foo/publish", data=data)
     assert resp.status == status
     assert publisher_calls == (["/lintian-fixes/foo/publish"] if status == 202 else [])
 
@@ -295,7 +308,7 @@ async def test_merge_proposal_list_returns_publisher_body(aiohttp_client, db):
         aiohttp_client, db, publisher_url=str(publisher_client.make_url("/"))
     )
 
-    resp = await client.get("/merge-proposals")
+    resp = await client.get("/api/merge-proposals")
     assert resp.status == 200
     assert await resp.json() == proposals
     assert seen_paths == ["/merge-proposals"]
@@ -310,7 +323,7 @@ async def test_campaign_merge_proposal_list_returns_publisher_body(aiohttp_clien
         aiohttp_client, db, publisher_url=str(publisher_client.make_url("/"))
     )
 
-    resp = await client.get("/lintian-fixes/merge-proposals")
+    resp = await client.get("/api/lintian-fixes/merge-proposals")
     assert resp.status == 200
     assert await resp.json() == proposals
     assert seen_paths == ["/lintian-fixes/merge-proposals"]
@@ -325,7 +338,7 @@ async def test_codebase_merge_proposal_list_returns_publisher_body(aiohttp_clien
         aiohttp_client, db, publisher_url=str(publisher_client.make_url("/"))
     )
 
-    resp = await client.get("/c/example/merge-proposals")
+    resp = await client.get("/api/c/example/merge-proposals")
     assert resp.status == 200
     assert await resp.json() == proposals
     assert seen_paths == ["/c/example/merge-proposals"]
@@ -347,7 +360,7 @@ async def test_reschedule_passes_through_runner_error(aiohttp_client, db):
         user={"email": "alice@example.com", "groups": []},
     )
 
-    resp = await client.post("/run/nonexistent/reschedule")
+    resp = await client.post("/cupboard/api/run/nonexistent/reschedule")
     assert resp.status == 404
     assert await resp.json() == {"reason": "Run not found"}
 
@@ -379,7 +392,7 @@ async def test_reschedule_returns_runner_result(aiohttp_client, db):
         user={"email": "alice@example.com", "groups": []},
     )
 
-    resp = await client.post("/run/1/reschedule")
+    resp = await client.post("/cupboard/api/run/1/reschedule")
     assert resp.status == 200
     body = await resp.json()
     assert body["codebase"] == "foo"
@@ -433,7 +446,7 @@ async def test_merge_proposal_change_forwards_publisher_error(aiohttp_client, db
     )
 
     resp = await client.post(
-        "/merge-proposal",
+        "/cupboard/api/merge-proposal",
         data={"url": "https://example.com/merge/1", "status": "closed"},
     )
     assert resp.status == 404
@@ -458,7 +471,7 @@ async def test_runner_kill_forwards_runner_error(aiohttp_client, db):
         config=ADMIN_CONFIG,
     )
 
-    resp = await client.post("/active-runs/run-1/kill")
+    resp = await client.post("/cupboard/api/active-runs/run-1/kill")
     assert resp.status == 404
     assert await resp.json() == {"reason": "No such current run: run-1"}
 
@@ -469,7 +482,7 @@ async def test_admin_action_without_oauth2_provider_is_unauthorized(aiohttp_clie
     )
 
     resp = await client.post(
-        "/merge-proposal",
+        "/cupboard/api/merge-proposal",
         data={"url": "https://example.com/merge/1", "status": "closed"},
     )
     assert resp.status == 401
@@ -491,15 +504,15 @@ async def test_review_without_oauth2_provider_is_not_qa_review(aiohttp_client, d
         aiohttp_client, db, user={"email": "alice@example.com", "groups": []}
     )
 
-    resp = await client.post("/run/r1", json={"verdict": "rejected"})
+    resp = await client.post("/cupboard/api/run/r1", json={"verdict": "rejected"})
     assert resp.status == 400
     assert await resp.text() == "no verdict in the form"
 
-    resp = await client.post("/run/r1", data={"verdict": "approved"})
+    resp = await client.post("/cupboard/api/run/r1", data={"verdict": "approved"})
     assert resp.status == 200
     assert await resp.json() == {"verdict": "approved", "review-comment": None}
     for verdict in ("unreviewed", "bogus"):
-        resp = await client.post("/run/r1", data={"verdict": verdict})
+        resp = await client.post("/cupboard/api/run/r1", data={"verdict": verdict})
         assert resp.status == 422
         assert await resp.json() == {
             "verdict": ["Must be one of: approved, rejected, abstained, reschedule."]
@@ -535,7 +548,7 @@ async def test_run(aiohttp_client, db):
         aiohttp_client, db, runner_url=str(runner_client.make_url("/"))
     )
 
-    resp = await client.get("/run/r1")
+    resp = await client.get("/api/run/r1")
     assert resp.status == 200
     assert await resp.json() == {
         "run_id": "r1",
@@ -549,7 +562,7 @@ async def test_run(aiohttp_client, db):
         "result_code": "success",
         "publish_status": "unknown",
     }
-    resp = await client.get("/run/r2")
+    resp = await client.get("/api/run/r2")
     assert resp.status == 404
 
 
@@ -577,28 +590,28 @@ async def test_run_logs(aiohttp_client, db):
 
     got = []
     for path in [
-        "/run/r1/logs",
-        "/run/r1/logs/worker.log",
-        "/run/r1/logs/build.log",
-        "/run/r1/logs/x.log",
-        "/run/r2/logs",
-        "/run/r2/logs/worker.log",
+        "/api/run/r1/logs",
+        "/api/run/r1/logs/worker.log",
+        "/api/run/r1/logs/build.log",
+        "/api/run/r1/logs/x.log",
+        "/api/run/r2/logs",
+        "/api/run/r2/logs/worker.log",
     ]:
         resp = await client.get(path)
         got.append((path, resp.status, resp.content_type, await resp.text()))
     assert got == [
-        ("/run/r1/logs", 200, "application/json", '["build.log", "worker.log"]'),
-        ("/run/r1/logs/worker.log", 200, "text/plain", "Opening branch\n"),
+        ("/api/run/r1/logs", 200, "application/json", '["build.log", "worker.log"]'),
+        ("/api/run/r1/logs/worker.log", 200, "text/plain", "Opening branch\n"),
         (
-            "/run/r1/logs/build.log",
+            "/api/run/r1/logs/build.log",
             502,
             "text/plain",
             "Unable to read log file build.log for run r1",
         ),
-        ("/run/r1/logs/x.log", 404, "text/plain", "No log file x.log for run r1"),
-        ("/run/r2/logs", 404, "text/plain", "No such run: r2"),
+        ("/api/run/r1/logs/x.log", 404, "text/plain", "No log file x.log for run r1"),
+        ("/api/run/r2/logs", 404, "text/plain", "No such run: r2"),
         (
-            "/run/r2/logs/worker.log",
+            "/api/run/r2/logs/worker.log",
             404,
             "text/plain",
             "No log file worker.log for run r2",
@@ -631,20 +644,20 @@ async def test_run_diff(aiohttp_client, db):
 
     got = []
     for path in [
-        "/run/r0/diff",
-        "/run/r1/diff",
-        "/run/r2/diff",
-        "/run/r2/diff?role=other",
-        "/run/r3/diff",
+        "/api/run/r0/diff",
+        "/api/run/r1/diff",
+        "/api/run/r2/diff",
+        "/api/run/r2/diff?role=other",
+        "/api/run/r3/diff",
     ]:
         resp = await client.get(path)
         got.append((path, resp.status, await resp.text()))
     assert got == [
-        ("/run/r0/diff", 404, "no run r0"),
-        ("/run/r1/diff", 404, "no main branch for run r1"),
-        ("/run/r2/diff", 404, "Not in a VCS"),
-        ("/run/r2/diff?role=other", 404, "no other branch for run r2"),
-        ("/run/r3/diff", 200, "Branch deleted"),
+        ("/api/run/r0/diff", 404, "no run r0"),
+        ("/api/run/r1/diff", 404, "no main branch for run r1"),
+        ("/api/run/r2/diff", 404, "Not in a VCS"),
+        ("/api/run/r2/diff?role=other", 404, "no other branch for run r2"),
+        ("/api/run/r3/diff", 200, "Branch deleted"),
     ]
 
 
@@ -685,13 +698,13 @@ async def test_archive_diff(aiohttp_client, db):
         aiohttp_client, db, differ_url=str(differ_client.make_url("/"))
     )
 
-    resp = await client.get("/run/r1/debdiff?filter_boring=1")
+    resp = await client.get("/api/run/r1/debdiff?filter_boring=1")
     assert (resp.status, resp.headers["Vary"], await resp.text()) == (
         200,
         "Accept",
         "debdiff output",
     )
-    resp = await client.get("/run/r2/debdiff")
+    resp = await client.get("/api/run/r2/debdiff")
     assert (resp.status, await resp.json()) == (
         404,
         {
@@ -700,9 +713,9 @@ async def test_archive_diff(aiohttp_client, db):
             "unavailable_run_id": None,
         },
     )
-    resp = await client.get("/run/r3/debdiff")
+    resp = await client.get("/api/run/r3/debdiff")
     assert (resp.status, await resp.text()) == (404, "Build r3 has no artifacts")
-    resp = await client.get("/run/r4/debdiff")
+    resp = await client.get("/api/run/r4/debdiff")
     assert resp.status == 503
     assert seen == [
         ("r1", {"jquery_url": "/_static/jquery.js", "filter_boring": "yes"}),
@@ -729,13 +742,15 @@ async def test_runner_log_index(aiohttp_client, db):
     )
 
     resp = await client.get(
-        "/active-runs/r1/log/", headers={"Accept": "application/json"}
+        "/cupboard/api/active-runs/r1/log/", headers={"Accept": "application/json"}
     )
     assert resp.status == 200
     assert await resp.json() == ["worker.log", "build.log"]
-    resp = await client.get("/active-runs/r1/log/", headers={"Accept": "text/plain"})
+    resp = await client.get(
+        "/cupboard/api/active-runs/r1/log/", headers={"Accept": "text/plain"}
+    )
     assert await resp.text() == "worker.log\nbuild.log\n"
-    resp = await client.get("/active-runs/r2/log/")
+    resp = await client.get("/cupboard/api/active-runs/r2/log/")
     assert resp.status == 404
     assert await resp.json() == {"reason": "No such run: r2"}
 
@@ -782,7 +797,7 @@ async def test_codebase_schedule_forwards_to_runner(aiohttp_client, db):
     )
 
     resp = await client.post(
-        "/mycampaign/c/foo/schedule", data={"refresh": "1", "offset": "5"}
+        "/api/mycampaign/c/foo/schedule", data={"refresh": "1", "offset": "5"}
     )
     assert resp.status == 200
     assert await resp.json() == body
@@ -811,7 +826,7 @@ async def test_codebase_schedule_needs_login(aiohttp_client, db):
         user=False,
     )
 
-    resp = await client.post("/mycampaign/c/foo/schedule")
+    resp = await client.post("/api/mycampaign/c/foo/schedule")
     assert resp.status == 401
     assert received == []
 
@@ -823,7 +838,7 @@ async def test_schedule_bad_input(aiohttp_client, db):
     )
 
     resp = await client.post(
-        "/mycampaign/c/foo/schedule", data={"offset": "x", "refresh": "x"}
+        "/api/mycampaign/c/foo/schedule", data={"offset": "x", "refresh": "x"}
     )
     assert resp.status == 400
     assert await resp.json() == {
@@ -855,10 +870,12 @@ async def test_run_schedule_sends_offset_as_number(aiohttp_client, db):
         },
     )
 
-    resp = await client.post("/run/1/reschedule", data={"offset": "5"})
+    resp = await client.post("/cupboard/api/run/1/reschedule", data={"offset": "5"})
     assert resp.status == 200
     assert await resp.json() == scheduled
-    resp = await client.post("/run/1/schedule-control", data={"offset": "5"})
+    resp = await client.post(
+        "/cupboard/api/run/1/schedule-control", data={"offset": "5"}
+    )
     assert resp.status == 200
     assert await resp.json() == {
         **scheduled,
@@ -887,19 +904,19 @@ async def test_schedule_passes_through_runner_rejection(aiohttp_client, db):
         },
     )
 
-    resp = await client.post("/mycampaign/c/foo/schedule")
+    resp = await client.post("/api/mycampaign/c/foo/schedule")
     assert resp.status == 422
     assert resp.content_type == "text/plain"
     assert await resp.text() == rejection
-    resp = await client.post("/run/nonexistent/schedule-control")
+    resp = await client.post("/cupboard/api/run/nonexistent/schedule-control")
     assert resp.status == 404
     assert await resp.json() == {"reason": "Run not found"}
 
 
 SCHEDULE_PATHS = [
-    "/mycampaign/c/foo/schedule",
-    "/run/r1/reschedule",
-    "/run/r1/schedule-control",
+    "/api/mycampaign/c/foo/schedule",
+    "/cupboard/api/run/r1/reschedule",
+    "/cupboard/api/run/r1/schedule-control",
 ]
 NAVIGATE = {"Sec-Fetch-Mode": "navigate"}
 
@@ -937,18 +954,20 @@ async def test_schedule_form_without_javascript_goes_back(aiohttp_client, db):
         resp = await client.post(path, headers={"Sec-Fetch-Mode": "cors"})
         script_answers[path] = (resp.status, await resp.json())
     assert script_answers == {
-        "/mycampaign/c/foo/schedule": (200, scheduled),
-        "/run/r1/reschedule": (200, scheduled),
-        "/run/r1/schedule-control": (
+        "/api/mycampaign/c/foo/schedule": (200, scheduled),
+        "/cupboard/api/run/r1/reschedule": (200, scheduled),
+        "/cupboard/api/run/r1/schedule-control": (
             200,
             {**scheduled, "queue_position": 3, "queue_wait_time": 60.0},
         ),
     }
     assert locations == {
-        "/mycampaign/c/foo/schedule": ["/cupboard/c/foo/r1/"]
+        "/api/mycampaign/c/foo/schedule": ["/cupboard/c/foo/r1/"]
         + ["/mycampaign/c/foo/"] * 3,
-        "/run/r1/reschedule": ["/cupboard/c/foo/r1/"] + ["/cupboard/run/r1/"] * 3,
-        "/run/r1/schedule-control": ["/cupboard/c/foo/r1/"] + ["/cupboard/run/r1/"] * 3,
+        "/cupboard/api/run/r1/reschedule": ["/cupboard/c/foo/r1/"]
+        + ["/cupboard/run/r1/"] * 3,
+        "/cupboard/api/run/r1/schedule-control": ["/cupboard/c/foo/r1/"]
+        + ["/cupboard/run/r1/"] * 3,
     }
     assert [(path, body["refresh"]) for path, body in received] == (
         [("/schedule", True)] * 4
@@ -976,9 +995,9 @@ async def test_schedule_form_without_javascript_shows_error(aiohttp_client, db):
     page = str(client.make_url("/cupboard/c/foo/r1/"))
     pages = {}
     for path, data in [
-        ("/mycampaign/c/foo/schedule", {}),
-        ("/run/r1/reschedule", {"offset": "x"}),
-        ("/run/r1/schedule-control", {}),
+        ("/api/mycampaign/c/foo/schedule", {}),
+        ("/cupboard/api/run/r1/reschedule", {"offset": "x"}),
+        ("/cupboard/api/run/r1/schedule-control", {}),
     ]:
         resp = await client.post(path, data=data, headers=dict(NAVIGATE, Referer=page))
         assert resp.content_type == "text/html"
@@ -994,17 +1013,17 @@ async def test_schedule_form_without_javascript_shows_error(aiohttp_client, db):
             [a["href"] for a in section.find_all("a")],
         )
     assert pages == {
-        "/mycampaign/c/foo/schedule": (
+        "/api/mycampaign/c/foo/schedule": (
             422,
             "Failed to schedule new run: Unknown codebase <foo>",
             ["/cupboard/c/foo/r1/"],
         ),
-        "/run/r1/reschedule": (
+        "/cupboard/api/run/r1/reschedule": (
             400,
             'Failed to schedule new run: {"offset": ["Not a valid number."]}',
             ["/cupboard/c/foo/r1/"],
         ),
-        "/run/r1/schedule-control": (
+        "/cupboard/api/run/r1/schedule-control": (
             404,
             'Failed to schedule control run: {"reason": "Run not found"}',
             ["/cupboard/c/foo/r1/"],

@@ -64,6 +64,7 @@ def _make_request(
     request.rel_url = URL(request_url).relative()
     request.url = URL(request_url)
     request.app = app
+    request.config_dict = app
     return request
 
 
