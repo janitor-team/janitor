@@ -684,7 +684,7 @@ async def handle_result_file(request):
     else:
         try:
             f = await request.app["artifact_manager"].get_artifact(run_id, filename)
-        except ArtifactsMissing as e:
+        except (ArtifactsMissing, ValueError) as e:
             raise web.HTTPNotFound(
                 text=f"No artifact {filename} for run {run_id}"
             ) from e

@@ -30,6 +30,7 @@ from yarl import URL
 
 from janitor import utcnow
 from janitor._site import find_dist_log_failure
+from janitor.artifacts import get_artifact_manager
 from janitor.config import read_string as read_config_string
 from janitor.logs import LogRetrievalError, get_log_manager
 from janitor.site import (
@@ -1238,6 +1239,22 @@ async def test_result_file_unreadable_log_returns_502(tmp_path):
     with pytest.raises(web.HTTPBadGateway) as e:
         await handle_result_file(request)
     assert str(e.value.__cause__) == "Unable to read build.log"
+
+
+@pytest.mark.parametrize("filename", ["sub/x", "../x"])
+async def test_result_file_with_slash_returns_404(tmp_path, filename):
+    app = web.Application()
+    app["artifact_manager"] = get_artifact_manager(str(tmp_path))
+    request = make_mocked_request(
+        "GET",
+        "/",
+        app=app,
+        match_info={"codebase": "pkg", "run_id": "run-id", "filename": filename},
+    )
+    async with app["artifact_manager"]:
+        with pytest.raises(web.HTTPNotFound) as e:
+            await handle_result_file(request)
+    assert e.value.text == f"No artifact {filename} for run run-id"
 
 
 async def test_result_file_log_page(aiohttp_client, db, tmp_path):
