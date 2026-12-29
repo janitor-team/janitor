@@ -4,6 +4,7 @@ use crate::{
     AptRepositoryError, Compression, HashAlgorithm, HashedFile, PackageFile, Release,
     ReleaseBuilder, Result, SourceFile, DEFAULT_COMPRESSIONS, DEFAULT_HASH_ALGORITHMS,
 };
+use chrono::{TimeDelta, Utc};
 use std::fs;
 use std::path::Path;
 
@@ -39,6 +40,9 @@ pub struct Repository {
     /// Number of files to keep in each by-hash directory when pruning
     /// it after writing new indices, or `None` to never prune.
     pub by_hash_keep: Option<usize>,
+    /// How long clients should accept the Release file for after it was
+    /// generated, or `None` for no limit.
+    pub valid_for: Option<TimeDelta>,
 }
 
 impl Repository {
@@ -72,6 +76,9 @@ impl Repository {
         }
         if let Some(ref description) = self.description {
             release_builder = release_builder.description(description.clone());
+        }
+        if let Some(valid_for) = self.valid_for {
+            release_builder = release_builder.valid_until(Utc::now() + valid_for);
         }
 
         let mut release = release_builder.build()?;
@@ -285,6 +292,7 @@ impl RepositoryBuilder {
                 compressions: DEFAULT_COMPRESSIONS.to_vec(),
                 hash_algorithms: DEFAULT_HASH_ALGORITHMS.to_vec(),
                 by_hash_keep: None,
+                valid_for: None,
             },
         }
     }
@@ -371,6 +379,13 @@ impl RepositoryBuilder {
     /// files after writing new indices into it.
     pub fn by_hash_keep(mut self, keep_count: usize) -> Self {
         self.repository.by_hash_keep = Some(keep_count);
+        self
+    }
+
+    /// Set how long clients should accept the Release file for. It has
+    /// to be regenerated before then, since apt fails once it expires.
+    pub fn valid_for(mut self, valid_for: TimeDelta) -> Self {
+        self.repository.valid_for = Some(valid_for);
         self
     }
 
@@ -605,5 +620,29 @@ mod tests {
         assert_eq!(release.origin(), Some("Test".to_string()));
         assert_eq!(release.suite(), Some("test".to_string()));
         assert!(!release.files().is_empty());
+        assert_eq!(release.valid_until(), None);
+    }
+
+    #[test]
+    fn test_valid_for() {
+        let temp_dir = TempDir::new().unwrap();
+        let valid_for = TimeDelta::days(7);
+        let repo = RepositoryBuilder::new()
+            .valid_for(valid_for)
+            .build()
+            .unwrap();
+
+        let before = Utc::now();
+        let release = repo
+            .generate_repository(
+                temp_dir.path(),
+                &MemoryPackageProvider::new(),
+                &MemorySourceProvider::new(),
+            )
+            .unwrap();
+        let after = Utc::now();
+
+        let valid_until = release.valid_until().unwrap();
+        assert!((before + valid_for..=after + valid_for).contains(&valid_until));
     }
 }
