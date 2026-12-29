@@ -136,7 +136,7 @@ def update_vars_from_request(vs, request):
     git_url = request.app.get("git_url") or str(vcs_base_url / "git")
     git_url = git_url.rstrip("/") + "/"
     vs["git_vcs_manager"] = RemoteGitVcsManager(git_url)
-    internal_git_url = request.app.get("internal_git_url")
+    internal_git_url = request.config_dict.get("internal_git_url")
 
     def public_vcs_url(url):
         """Return the public URL for a branch that may be in our git store."""

@@ -59,12 +59,11 @@ def _make_request(
         "external_url": external_url,
         "git_url": git_url,
         "config": MagicMock(campaign=[]),
-    }.__getitem__
-    app.get.side_effect = {
-        "git_url": git_url,
-        "internal_git_url": internal_git_url,
-    }.get
-    app.__contains__.side_effect = lambda k: k in {"config", "external_url"}
+    }
+    app = MagicMock()
+    app.__getitem__.side_effect = app_data.__getitem__
+    app.__contains__.side_effect = app_data.__contains__
+    app.get.side_effect = app_data.get
     request = MagicMock()
     request.__getitem__.side_effect = {"user": None}.__getitem__
     request.rel_url = URL(request_url).relative()
