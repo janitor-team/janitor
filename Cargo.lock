@@ -1467,9 +1467,9 @@ dependencies = [
 
 [[package]]
 name = "deb822-lossless"
-version = "0.5.20"
+version = "0.5.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54f9d282c59af5853fc8f6e6118170a20846a8bff692d3ae128fd6088f4bf9e6"
+checksum = "1f1c5b3f2859b2932c4863ebcc4f73cd0c54a4d596d35d7741a0bf93985031d3"
 dependencies = [
  "pyo3",
  "regex",
