@@ -6622,7 +6622,7 @@ dependencies = [
 [[package]]
 name = "silver-platter"
 version = "0.9.0"
-source = "git+http://[2a01:348:125:8::5]:8085/git/silver-platter.git?branch=freshdebs#71ca0ec6dc29579734544e283e4543d0a20de982"
+source = "git+https://github.com/jelmer/silver-platter?rev=71ca0ec6dc29579734544e283e4543d0a20de982#71ca0ec6dc29579734544e283e4543d0a20de982"
 dependencies = [
  "breezyshim",
  "chrono",
