@@ -934,6 +934,7 @@ async def test_evaluate_shows_proposal_text(
     if expected is None:
         assert proposal is None
     else:
+        assert proposal is not None
         assert re.sub(r">\s+<", "><", proposal.decode_contents().strip()) == expected
 
 
