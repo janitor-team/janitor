@@ -196,8 +196,8 @@ unset:
   (a local path, or a remote URL pointing at a `git_store`/`bzr_store`
   instance). Without these, that VCS type is not available at all.
 - `otlp_endpoint` - an OTLP collector endpoint (HTTP/protobuf); if set,
-  enables distributed tracing at a 0.1 sample rate. Modern zipkin servers
-  accept OTLP natively on `/v1/traces`. No tracing without it.
+  enables distributed tracing at a 0.1 sample rate. The stock
+  `openzipkin/zipkin` image does not accept OTLP. No tracing without it.
 - `user_agent` - the HTTP User-Agent sent on outbound requests. Falls back to
   `janitor/<version>` if unset.
 - `hide_reviewer_identities` - if `true`, visitors who are not logged in

@@ -48,9 +48,8 @@ impl Drop for TracingGuard {
 /// `debug` enables `debug` level across the service; `json_format`
 /// switches console output to JSON for Google Cloud Logging.
 ///
-/// The endpoint matches the `config.otlp_endpoint` field. Modern
-/// zipkin servers accept OTLP natively on `/v1/traces`, so either an
-/// OTLP collector or a zipkin server URL works.
+/// The endpoint is that of an OTLP collector, from the
+/// `config.otlp_endpoint` field.
 pub fn init(
     service_name: &str,
     debug: bool,
