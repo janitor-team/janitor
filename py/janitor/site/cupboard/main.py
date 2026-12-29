@@ -18,6 +18,7 @@
 
 import asyncio
 import sys
+from argparse import ArgumentParser, ArgumentTypeError
 from typing import Optional
 
 import aiohttp_jinja2
@@ -45,6 +46,8 @@ from ..setup import (
 )
 from . import create_app
 
+RUN_ID_PLACEHOLDER = "RUN_ID"
+
 
 def create_public_app(
     config: Config,
@@ -57,6 +60,8 @@ def create_public_app(
     minified: bool = False,
     redis=None,
     site_title: str = DEFAULT_SITE_TITLE,
+    evaluate_url: Optional[URL] = None,
+    review_instructions_url: Optional[str] = None,
 ) -> web.Application:
     app = create_app(
         config=config,
@@ -64,7 +69,9 @@ def create_public_app(
         runner_url=runner_url,
         differ_url=differ_url,
         git_url=git_url,
+        evaluate_url=evaluate_url,
     )
+    app["review_instructions_url"] = review_instructions_url
     aiohttp_jinja2.get_env(app).globals.update(TEMPLATE_ENV, site_title=site_title)
     app.middlewares.insert(0, metrics_middleware)
     app.middlewares.insert(0, openid_middleware)
@@ -95,6 +102,30 @@ def create_public_app(
     return app
 
 
+def parse_evaluate_url(value: str) -> URL:
+    if RUN_ID_PLACEHOLDER not in value:
+        raise ArgumentTypeError(f"no {RUN_ID_PLACEHOLDER} in {value!r}")
+    return URL(value)
+
+
+def add_arguments(parser: ArgumentParser) -> None:
+    add_service_arguments(parser, port=8081, public_port=8091)
+    parser.add_argument(
+        "--evaluate-url",
+        type=parse_evaluate_url,
+        default=None,
+        help="URL of the page that evaluates a run for review, with "
+        f"{RUN_ID_PLACEHOLDER} in place of the run id; relative to the "
+        "external URL. Defaults to the page built into the cupboard",
+    )
+    parser.add_argument(
+        "--review-instructions-url",
+        type=str,
+        default=None,
+        help="URL of instructions for reviewers, linked from the review page",
+    )
+
+
 async def main_async(argv=None):
     import argparse
 
@@ -102,7 +133,7 @@ async def main_async(argv=None):
         prog="janitor-cupboard",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    add_service_arguments(parser, port=8081, public_port=8091)
+    add_arguments(parser)
     args = parser.parse_args(argv)
 
     setup_logging(args)
@@ -118,6 +149,8 @@ async def main_async(argv=None):
         git_url=args.git_url,
         minified=args.debug,
         site_title=args.site_title,
+        evaluate_url=args.evaluate_url,
+        review_instructions_url=args.review_instructions_url,
     )
     await serve(args, create_private_app(), app)
 
