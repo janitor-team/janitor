@@ -54,6 +54,7 @@ def create_public_app(
     differ_url: str,
     external_url: Optional[str] = None,
     git_url: Optional[str] = None,
+    internal_git_url: Optional[str] = None,
     minified: bool = False,
     redis=None,
     site_title: str = DEFAULT_SITE_TITLE,
@@ -71,6 +72,7 @@ def create_public_app(
     app.middlewares.append(state.asyncpg_error_middleware)
     app["external_url"] = URL(external_url) if external_url else None
     app["git_url"] = git_url
+    app["internal_git_url"] = internal_git_url
     # The site, on the same host, serves /login and shares its sessions.
     app["login_on_site"] = bool(
         config.oauth2_provider and config.oauth2_provider.base_url
@@ -117,6 +119,7 @@ async def main_async(argv=None):
         differ_url=args.differ_url,
         external_url=args.external_url,
         git_url=args.git_url,
+        internal_git_url=args.internal_git_url,
         minified=args.debug,
         site_title=args.site_title,
     )

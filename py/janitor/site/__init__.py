@@ -134,7 +134,19 @@ def update_vars_from_request(vs, request):
     # segment ("git") instead of appending to it, silently dropping it from
     # every URL this manager builds.
     git_url = request.app.get("git_url") or str(vcs_base_url / "git")
-    vs["git_vcs_manager"] = RemoteGitVcsManager(git_url.rstrip("/") + "/")
+    git_url = git_url.rstrip("/") + "/"
+    vs["git_vcs_manager"] = RemoteGitVcsManager(git_url)
+    internal_git_url = request.app.get("internal_git_url")
+
+    def public_vcs_url(url):
+        """Return the public URL for a branch that may be in our git store."""
+        if url and internal_git_url:
+            base = internal_git_url.rstrip("/") + "/"
+            if url.startswith(base):
+                return git_url + url[len(base) :]
+        return url
+
+    vs["public_vcs_url"] = public_vcs_url
     vs["bzr_vcs_manager"] = RemoteBzrVcsManager(str(vcs_base_url / "bzr") + "/")
     vs["config"] = request.app["config"]
 

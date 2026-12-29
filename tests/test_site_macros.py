@@ -24,6 +24,7 @@ from janitor.site.pkg import in_line_boundaries
 from janitor.vcs import RemoteBzrVcsManager, RemoteGitVcsManager
 
 env = Environment(loader=template_loader, autoescape=select_autoescape(["html", "xml"]))
+env.globals["public_vcs_url"] = lambda url: url
 
 
 def test_display_branch_url():

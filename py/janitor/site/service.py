@@ -132,6 +132,12 @@ def add_service_arguments(
         help="Public URL of the git store, if not git/ under the external URL",
     )
     parser.add_argument(
+        "--internal-git-url",
+        type=str,
+        default=None,
+        help="URL that codebases in the git store have; shown as the public one",
+    )
+    parser.add_argument(
         "--publisher-url",
         type=str,
         default="http://localhost:9912/",

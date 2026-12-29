@@ -49,7 +49,10 @@ def test_format_debdiff_error():
 
 
 def _make_request(
-    external_url=None, git_url=None, request_url="https://example.com/some/path"
+    external_url=None,
+    git_url=None,
+    internal_git_url=None,
+    request_url="https://example.com/some/path",
 ):
     app = MagicMock()
     app.__getitem__.side_effect = {
@@ -57,7 +60,10 @@ def _make_request(
         "git_url": git_url,
         "config": MagicMock(campaign=[]),
     }.__getitem__
-    app.get.side_effect = {"git_url": git_url}.get
+    app.get.side_effect = {
+        "git_url": git_url,
+        "internal_git_url": internal_git_url,
+    }.get
     app.__contains__.side_effect = lambda k: k in {"config", "external_url"}
     request = MagicMock()
     request.__getitem__.side_effect = {"user": None}.__getitem__
@@ -117,3 +123,28 @@ def test_update_vars_from_request_uses_git_url():
         vs["bzr_vcs_manager"].get_repository_url("mycb")
         == "https://public.example.org/bzr/mycb"
     )
+
+
+def test_update_vars_from_request_public_vcs_url():
+    vs: dict = {}
+    update_vars_from_request(
+        vs,
+        _make_request(
+            external_url=URL("https://public.example.org/"),
+            git_url="https://git.example.org",
+            internal_git_url="http://10.0.0.1:9924",
+        ),
+    )
+    public_vcs_url = vs["public_vcs_url"]
+    assert (
+        public_vcs_url("http://10.0.0.1:9924/foo,branch=main")
+        == "https://git.example.org/foo,branch=main"
+    )
+    assert public_vcs_url("https://github.com/foo/foo") == "https://github.com/foo/foo"
+    assert public_vcs_url(None) is None
+
+
+def test_update_vars_from_request_no_internal_git_url():
+    vs: dict = {}
+    update_vars_from_request(vs, _make_request())
+    assert vs["public_vcs_url"]("http://10.0.0.1/foo") == "http://10.0.0.1/foo"
