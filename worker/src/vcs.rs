@@ -315,7 +315,7 @@ fn import_branches_git(
     let source_repo_for_closure = source_repo.clone();
     let branches = branches.clone();
 
-    let get_changed_refs = move |_refs: &HashMap<Vec<u8>, (Vec<u8>, Option<RevisionId>)>| -> HashMap<Vec<u8>, (Vec<u8>, Option<RevisionId>)> {
+    let get_changed_refs = move |refs: &HashMap<Vec<u8>, (Vec<u8>, Option<RevisionId>)>| -> HashMap<Vec<u8>, (Vec<u8>, Option<RevisionId>)> {
         let mut changed_refs = HashMap::new();
         for (f, _n, _br, r) in branches.iter() {
             let tagname = format!("refs/tags/run/{}/{}", log_id_, f);
@@ -334,23 +334,18 @@ fn import_branches_git(
             }
         }
         for (n, r) in tags.iter() {
+            let current = format!("refs/tags/{}", n).into_bytes();
+            let Some(r) = r else {
+                if update_current && refs.contains_key(&current) {
+                    changed_refs.insert(current, (breezyshim::git::ZERO_SHA.to_vec(), None));
+                }
+                continue;
+            };
+            let target = (source_repo_for_closure.lookup_bzr_revision_id(r).unwrap().0, Some(r.clone()));
             let tagname = format!("refs/tags/{}/{}", log_id_, n);
-            changed_refs.insert(
-                tagname.as_bytes().to_vec(),
-                (
-                    source_repo_for_closure.lookup_bzr_revision_id(r.as_ref().unwrap()).unwrap().0,
-                    r.clone(),
-                ),
-            );
+            changed_refs.insert(tagname.into_bytes(), target.clone());
             if update_current {
-                let tagname = format!("refs/tags/{}", n);
-                changed_refs.insert(
-                    tagname.as_bytes().to_vec(),
-                    (
-                        source_repo_for_closure.lookup_bzr_revision_id(r.as_ref().unwrap()).unwrap().0,
-                        r.clone(),
-                    ),
-                );
+                changed_refs.insert(current, target);
             }
         }
         changed_refs
@@ -573,6 +568,110 @@ mod tests {
                 "run/log_id/main".to_string() => revid1.clone(),
                 "log_id/tag".to_string() => revid1.clone(),
                 "tag".to_string() => revid1.clone(),
+            }
+        );
+
+        // A tag that is gone, and that the target never had.
+        import_branches(
+            janitor_types::VcsType::Git,
+            &target_url,
+            &source_tree.branch(),
+            &Campaign::new("campaign").unwrap(),
+            &RunId::new("other_id").unwrap(),
+            &vec![(
+                "main".to_string(),
+                "foo".to_string(),
+                None,
+                Some(revid1.clone()),
+            )],
+            vec![("unknown".to_string(), None)],
+            true,
+            &mut None,
+        )
+        .unwrap();
+        assert_eq!(
+            &target
+                .open_branch(Some("campaign/main"))
+                .unwrap()
+                .tags()
+                .unwrap()
+                .get_tag_dict()
+                .unwrap(),
+            &maplit::hashmap! {
+                "run/log_id/main".to_string() => revid1.clone(),
+                "log_id/tag".to_string() => revid1.clone(),
+                "tag".to_string() => revid1.clone(),
+                "run/other_id/main".to_string() => revid1.clone(),
+            }
+        );
+
+        // Breezy only deletes refs from remote repositories; a hostless git://
+        // URL goes through RemoteGitRepository via git-receive-pack.
+        let remote_target_url = Url::parse(&format!("git://{}", target_url.path())).unwrap();
+        import_branches(
+            janitor_types::VcsType::Git,
+            &remote_target_url,
+            &source_tree.branch(),
+            &Campaign::new("campaign").unwrap(),
+            &RunId::new("third_id").unwrap(),
+            &vec![(
+                "main".to_string(),
+                "foo".to_string(),
+                None,
+                Some(revid1.clone()),
+            )],
+            vec![("tag".to_string(), None), ("unknown".to_string(), None)],
+            false,
+            &mut None,
+        )
+        .unwrap();
+        assert_eq!(
+            &target
+                .open_branch(Some("campaign/main"))
+                .unwrap()
+                .tags()
+                .unwrap()
+                .get_tag_dict()
+                .unwrap(),
+            &maplit::hashmap! {
+                "run/log_id/main".to_string() => revid1.clone(),
+                "log_id/tag".to_string() => revid1.clone(),
+                "tag".to_string() => revid1.clone(),
+                "run/other_id/main".to_string() => revid1.clone(),
+                "run/third_id/main".to_string() => revid1.clone(),
+            }
+        );
+
+        import_branches(
+            janitor_types::VcsType::Git,
+            &remote_target_url,
+            &source_tree.branch(),
+            &Campaign::new("campaign").unwrap(),
+            &RunId::new("third_id").unwrap(),
+            &vec![(
+                "main".to_string(),
+                "foo".to_string(),
+                None,
+                Some(revid1.clone()),
+            )],
+            vec![("tag".to_string(), None), ("unknown".to_string(), None)],
+            true,
+            &mut None,
+        )
+        .unwrap();
+        assert_eq!(
+            &target
+                .open_branch(Some("campaign/main"))
+                .unwrap()
+                .tags()
+                .unwrap()
+                .get_tag_dict()
+                .unwrap(),
+            &maplit::hashmap! {
+                "run/log_id/main".to_string() => revid1.clone(),
+                "log_id/tag".to_string() => revid1.clone(),
+                "run/other_id/main".to_string() => revid1.clone(),
+                "run/third_id/main".to_string() => revid1.clone(),
             }
         );
         std::mem::drop(env);
