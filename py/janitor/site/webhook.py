@@ -324,12 +324,14 @@ async def parse_webhook(request, session: ClientSession, runner_url: Optional[st
     if request.content_type == "application/json":
         try:
             body = await request.json()
-        except json.JSONDecodeError as e:
+        except (json.JSONDecodeError, UnicodeDecodeError) as e:
             raise web.HTTPBadRequest(text=f"Invalid JSON body: {e}") from e
     elif request.content_type == "application/x-www-form-urlencoded":
         post = await request.post()
         try:
             body = json.loads(post["payload"])
+        except KeyError as e:
+            raise web.HTTPBadRequest(text="No payload field in the form") from e
         except json.JSONDecodeError as e:
             raise web.HTTPBadRequest(text=f"Invalid JSON payload: {e}") from e
     else:
