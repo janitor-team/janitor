@@ -19,7 +19,7 @@ import json
 import logging
 import secrets
 from datetime import timedelta
-from typing import Any
+from typing import Any, Optional
 
 import asyncpg
 import mimeparse
@@ -926,7 +926,9 @@ async def handle_get_active_run(request):
             return web.json_response({}, status=404)
 
 
-def create_app(*, config, publisher_url, runner_url, db=None):
+def create_app(
+    *, config, publisher_url, runner_url, db=None, git_url: Optional[str] = None
+):
     app = web.Application(middlewares=[api_token_middleware])
     app["config"] = config
     app.router.add_routes(routes)
@@ -942,6 +944,7 @@ def create_app(*, config, publisher_url, runner_url, db=None):
 
     app["publisher_url"] = publisher_url
     app["runner_url"] = runner_url
+    app["git_url"] = git_url
     if db is None:
         setup_postgres(app)
     else:
