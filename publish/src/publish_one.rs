@@ -420,6 +420,12 @@ pub fn publish_one(
                         code: "hoster-no-login".to_string(),
                     });
                 }
+                Err(BrzError::MergeRequestsDisabled(project)) => {
+                    return Err(PublishError::Failure {
+                        description: format!("Merge requests are disabled for {}.", project),
+                        code: "merge-requests-disabled".to_string(),
+                    });
+                }
                 Err(BrzError::PermissionDenied(_, e)) => {
                     return Err(PublishError::Failure {
                         description: if let Some(e) = e {
@@ -796,6 +802,12 @@ pub fn publish(
             ),
             code: "forking-disabled".to_string(),
         }),
+        Err(SvpPublishError::Other(BrzError::MergeRequestsDisabled(project))) => {
+            Err(PublishError::Failure {
+                description: format!("Merge requests are disabled for {}.", project),
+                code: "merge-requests-disabled".to_string(),
+            })
+        }
         Err(SvpPublishError::PermissionDenied(reason)) => Err(PublishError::Failure {
             description: reason.unwrap_or_else(|| "Permission denied.".to_string()),
             code: "permission-denied".to_string(),
