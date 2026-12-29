@@ -26,7 +26,6 @@ lib64
 man
 share
 .hypothesis
-.tox
 Cargo.lock
 target
 .testrepository
