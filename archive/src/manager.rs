@@ -11,7 +11,7 @@ use std::sync::Arc;
 use janitor_types::Campaign;
 use tokio::sync::{Mutex, RwLock};
 use tokio::task::JoinHandle;
-use tracing::{debug, error, info, warn};
+use tracing::{debug, error, info};
 
 use crate::config::{AptRepositoryConfig, ArchiveConfig};
 use crate::error::{ArchiveError, ArchiveResult};
@@ -150,7 +150,7 @@ impl GeneratorManager {
         );
 
         let Some(repositories) = self.campaign_to_repository.get(campaign_name) else {
-            warn!("No repositories found for campaign: {}", campaign_name);
+            debug!("No repositories found for campaign: {}", campaign_name);
             return;
         };
 
