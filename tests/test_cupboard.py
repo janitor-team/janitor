@@ -402,10 +402,19 @@ async def test_reprocess_logs_admin(aiohttp_client, db):
         aiohttp_client,
         db,
         user={"email": "admin@example.com", "groups": ["admins"]},
-        config=ADMIN_GROUP_CONFIG,
+        config=ADMIN_GROUP_CONFIG + 'campaign { name: "lintian-fixes" }\n',
     )
     resp = await client.get("/cupboard/reprocess-logs")
     assert resp.status == 200
+    form = BeautifulSoup(await resp.text(), "html.parser").find(id="reprocess_logs")
+    assert sorted(
+        field["name"]
+        for field in form.find_all(["input", "select"], attrs={"name": True})
+    ) == ["campaign", "description_re", "dry_run", "min_age", "reschedule"]
+    assert [
+        (option.get("value"), option.text)
+        for option in form.find(id="campaign").find_all("option")
+    ] == [("", "All"), (None, "lintian-fixes")]
 
 
 def test_render_changeset():
@@ -1199,6 +1208,25 @@ async def test_reprocess_logs_bulk_forwards_run_ids(aiohttp_client, aiohttp_serv
             "/admin/runs/reprocess-logs",
             {"dry_run": False, "reschedule": False, "run_ids": ["a", "b"]},
         )
+    ]
+
+
+async def test_reprocess_logs_bulk_ignores_blank_filters(
+    aiohttp_client, aiohttp_server, db
+):
+    runner_url, received = await _start_fake_reprocess_runner(
+        aiohttp_server, response=[]
+    )
+    client = await create_api_client(
+        aiohttp_client, db, user=ADMIN_USER, runner_url=runner_url
+    )
+    resp = await client.post(
+        "/reprocess-logs",
+        data={"campaign": "", "description_re": "", "min_age": "", "dry_run": "1"},
+    )
+    assert resp.status == 200
+    assert received == [
+        ("/admin/runs/reprocess-logs", {"dry_run": True, "reschedule": False})
     ]
 
 

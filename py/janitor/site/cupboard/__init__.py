@@ -105,7 +105,7 @@ async def handle_history(request, page):
 @html_template("cupboard/reprocess-logs.html")
 async def handle_reprocess_logs(request):
     check_admin(request)
-    return {}
+    return {"campaigns": [c.name for c in request.app["config"].campaign]}
 
 
 @routes.get("/cupboard/workers", name="workers")

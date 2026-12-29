@@ -339,11 +339,12 @@ async def handle_reprocess_logs(request):
     if run_ids:
         body["run_ids"] = run_ids
     else:
-        if "campaign" in post:
+        # A form field that was left blank is submitted as an empty string.
+        if post.get("campaign"):
             body["campaign"] = post["campaign"]
-        if "description_re" in post:
+        if post.get("description_re"):
             body["description_re"] = post["description_re"]
-        if "min_age" in post:
+        if post.get("min_age"):
             try:
                 body["min_age"] = int(post["min_age"])
             except ValueError as e:
