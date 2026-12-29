@@ -4798,6 +4798,8 @@ async fn public_watchdog_health(
     let watchdog = crate::Watchdog::new(
         Arc::clone(&state.database),
         state.active_runs.clone(),
+        state.log_manager.clone(),
+        state.backup_log_manager.clone(),
         watchdog_config,
     );
 

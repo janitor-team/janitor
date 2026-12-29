@@ -403,6 +403,8 @@ impl Application {
             let mut watchdog = crate::watchdog::Watchdog::new(
                 watchdog_state.database.clone(),
                 watchdog_state.active_runs.clone(),
+                watchdog_state.log_manager.clone(),
+                watchdog_state.backup_log_manager.clone(),
                 watchdog_config,
             );
             watchdog.start().await;

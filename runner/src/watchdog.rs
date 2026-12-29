@@ -3,10 +3,14 @@
 use crate::database::RunnerDatabase;
 use crate::ActiveRun;
 use chrono::{DateTime, Duration, Utc};
-use janitor_types::RunId;
+use janitor::logs::LogFileManager;
+use janitor_types::{LogFilename, RunId};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::time::{interval, sleep};
+
+/// How long to wait for a worker to send a log file.
+const LOG_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Reasons why a run might be terminated.
 #[derive(Debug, Clone)]
@@ -165,6 +169,8 @@ impl WatchdogConfig {
 pub struct Watchdog {
     database: Arc<RunnerDatabase>,
     active_runs: crate::active_runs::ActiveRunStore,
+    log_manager: Arc<LogFileManager>,
+    backup_log_manager: Option<Arc<LogFileManager>>,
     config: WatchdogConfig,
     health_failures: HashMap<RunId, u32>,
     /// First time each run was seen reporting `idle` since its last
@@ -178,11 +184,15 @@ impl Watchdog {
     pub fn new(
         database: Arc<RunnerDatabase>,
         active_runs: crate::active_runs::ActiveRunStore,
+        log_manager: Arc<LogFileManager>,
+        backup_log_manager: Option<Arc<LogFileManager>>,
         config: WatchdogConfig,
     ) -> Self {
         Self {
             database,
             active_runs,
+            log_manager,
+            backup_log_manager,
             config,
             health_failures: HashMap::new(),
             idle_since: HashMap::new(),
@@ -526,6 +536,48 @@ impl Watchdog {
         }
     }
 
+    /// Store the logs that a worker has so far, and return their names.
+    async fn save_logs(
+        &self,
+        run: &ActiveRun,
+    ) -> Result<Vec<String>, Box<dyn std::error::Error + Send + Sync>> {
+        // The worker may have moved on to another run.
+        tokio::time::timeout(LOG_TIMEOUT, run.backchannel.ping(&run.log_id)).await??;
+        let names = tokio::time::timeout(LOG_TIMEOUT, run.backchannel.list_log_files()).await??;
+        let td = tempfile::tempdir()?;
+        let mut saved = Vec::new();
+        for name in names {
+            match self.save_log(run, td.path(), &name).await {
+                Ok(()) => saved.push(name),
+                Err(e) => log::warn!("Failed to save {} of run {}: {}", name, run.log_id, e),
+            }
+        }
+        Ok(saved)
+    }
+
+    async fn save_log(
+        &self,
+        run: &ActiveRun,
+        directory: &std::path::Path,
+        name: &str,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let filename = LogFilename::new(name)?;
+        let contents =
+            tokio::time::timeout(LOG_TIMEOUT, run.backchannel.get_log_file(name)).await??;
+        let path = directory.join(name);
+        tokio::fs::write(&path, contents).await?;
+        janitor::logs::import_log(
+            &self.log_manager,
+            self.backup_log_manager.as_deref(),
+            &run.codebase,
+            &run.log_id,
+            path.to_str().ok_or("log path is not UTF-8")?,
+            Some(&filename),
+        )
+        .await?;
+        Ok(())
+    }
+
     /// Terminate a run and clean up its state.
     async fn terminate_run(
         &mut self,
@@ -538,6 +590,12 @@ impl Watchdog {
             run.worker_name,
             reason.description()
         );
+
+        // The worker only uploads its logs once a run has finished.
+        let logfilenames = self.save_logs(run).await.unwrap_or_else(|e| {
+            log::warn!("Unable to get logs of run {}: {}", run.log_id, e);
+            Vec::new()
+        });
 
         // Try to signal the worker to stop via backchannel
         if let Err(e) = run.backchannel.terminate(&run.log_id).await {
@@ -560,6 +618,7 @@ impl Watchdog {
             run.create_result(result_code.to_string(), Some(description.to_string()));
         janitor_result.transient = Some(reason.is_transient());
         janitor_result.failure_details = Some(reason.create_failure_details(run));
+        janitor_result.logfilenames = logfilenames;
 
         if let Err(e) = self
             .database
@@ -918,21 +977,14 @@ mod tests {
         assert_eq!(due, [false, false, true, true]);
     }
 
-    /// A freshly assigned run is not health checked, so its worker gets no request.
-    #[tokio::test]
-    async fn test_fresh_run_is_not_health_checked() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        let hits = Arc::new(AtomicUsize::new(0));
-        let counter = hits.clone();
-        let worker = axum::Router::new().fallback(move || {
-            counter.fetch_add(1, Ordering::SeqCst);
-            async { (axum::http::StatusCode::NOT_FOUND, "no run in progress") }
-        });
+    async fn spawn_worker(worker: axum::Router) -> url::Url {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, worker).await.unwrap() });
+        format!("http://{addr}/").parse().unwrap()
+    }
 
+    fn make_watchdog(logs: &std::path::Path) -> Watchdog {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgresql://localhost/unused")
             .unwrap();
@@ -940,31 +992,51 @@ mod tests {
             redis::Client::open("redis://127.0.0.1:1").unwrap(),
             "unused".to_string(),
         );
-        let mut watchdog = Watchdog::new(
+        Watchdog::new(
             Arc::new(RunnerDatabase::new(pool)),
             store,
+            Arc::new(LogFileManager::local(logs).unwrap()),
+            None,
             WatchdogConfig::from_run_timeout_minutes(60),
-        );
-        let now = Utc::now();
-        let run = ActiveRun {
+        )
+    }
+
+    fn make_run(log_id: &str, start_time: DateTime<Utc>, my_url: url::Url) -> ActiveRun {
+        ActiveRun {
             worker_name: "worker-a".to_string(),
             worker_link: None,
             queue_id: 1,
-            log_id: rid("fresh-run"),
-            start_time: now - Duration::minutes(19),
+            log_id: rid(log_id),
+            start_time,
             finish_time: None,
             estimated_duration: None,
             campaign: janitor_types::Campaign::new("test").unwrap(),
             change_set: None,
             command: "true".to_string(),
-            backchannel: crate::Backchannel::Polling {
-                my_url: format!("http://{addr}/").parse().unwrap(),
-            },
+            backchannel: crate::Backchannel::Polling { my_url },
             vcs_info: crate::VcsInfo::default(),
             codebase: janitor_types::CodebaseName::new("test-codebase").unwrap(),
             instigated_context: None,
             resume_from: None,
-        };
+        }
+    }
+
+    /// A freshly assigned run is not health checked, so its worker gets no request.
+    #[tokio::test]
+    async fn test_fresh_run_is_not_health_checked() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        let my_url = spawn_worker(axum::Router::new().fallback(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            async { (axum::http::StatusCode::NOT_FOUND, "no run in progress") }
+        }))
+        .await;
+        let logs = tempfile::tempdir().unwrap();
+        let mut watchdog = make_watchdog(logs.path());
+        let now = Utc::now();
+        let run = make_run("fresh-run", now - Duration::minutes(19), my_url);
 
         let result = watchdog
             .check_single_run(&run, now)
@@ -972,6 +1044,62 @@ mod tests {
             .map_err(|e| e.to_string());
         assert_eq!(hits.load(Ordering::SeqCst), 0);
         assert_eq!(result, Ok(()));
+    }
+
+    /// A worker that is on `log_id`, with a log file that it can't read.
+    async fn spawn_worker_with_logs(log_id: &'static str) -> url::Url {
+        use axum::http::StatusCode;
+        use axum::routing::get;
+
+        spawn_worker(
+            axum::Router::new()
+                .route("/log-id", get(move || async move { log_id }))
+                .route(
+                    "/logs",
+                    get(|| async { axum::Json(["worker.log", "gone.log"]) }),
+                )
+                .route("/logs/worker.log", get(|| async { "still building\n" }))
+                .route("/logs/gone.log", get(|| async { StatusCode::NOT_FOUND })),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn test_save_logs() {
+        use futures::TryStreamExt;
+
+        let logs = tempfile::tempdir().unwrap();
+        let watchdog = make_watchdog(logs.path());
+        let my_url = spawn_worker_with_logs("run-a").await;
+        let run = make_run("run-a", Utc::now(), my_url);
+
+        assert_eq!(watchdog.save_logs(&run).await.unwrap(), ["worker.log"]);
+        let log = watchdog
+            .log_manager
+            .get_log(
+                &run.codebase,
+                &run.log_id,
+                &LogFilename::new("worker.log").unwrap(),
+            )
+            .await
+            .unwrap()
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap();
+        assert_eq!(log.concat(), b"still building\n");
+    }
+
+    #[tokio::test]
+    async fn test_save_logs_worker_moved_on() {
+        let logs = tempfile::tempdir().unwrap();
+        let watchdog = make_watchdog(logs.path());
+        let my_url = spawn_worker_with_logs("run-b").await;
+        let run = make_run("run-a", Utc::now(), my_url);
+
+        assert_eq!(
+            watchdog.save_logs(&run).await.unwrap_err().to_string(),
+            "Fatal ping failure: Worker started processing new run run-b rather than run-a"
+        );
     }
 
     /// `from_run_timeout_minutes` converts the runner-level minute field

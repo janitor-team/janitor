@@ -414,7 +414,12 @@ impl Backchannel for PollingBackchannel {
 
         log::info!("Fetching log file at URL {}", url);
 
-        let resp = session.get(url).send().await?;
+        let resp = session
+            .get(url)
+            .send()
+            .await?
+            .error_for_status()
+            .map_err(reqwest_middleware::Error::Reqwest)?;
         Ok(resp.bytes().await.map_err(Error::from)?.to_vec())
     }
 
