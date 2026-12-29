@@ -57,6 +57,7 @@ async def create_client(
     config = read_config_string(config)
     app = web.Application()
     app["external_url"] = None
+    app["git_url"] = None
     app.add_subapp(
         "/api",
         create_app(

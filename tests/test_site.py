@@ -117,3 +117,21 @@ def test_update_vars_from_request_uses_git_url():
         vs["bzr_vcs_manager"].get_repository_url("mycb")
         == "https://public.example.org/bzr/mycb"
     )
+
+
+def test_update_vars_from_request_reads_git_url_from_parent_app():
+    subapp_data = {"config": MagicMock(campaign=[])}
+    subapp = MagicMock()
+    subapp.__getitem__.side_effect = subapp_data.__getitem__
+    subapp.__contains__.side_effect = subapp_data.__contains__
+    request = _make_request(
+        external_url=URL("https://public.example.org/"),
+        git_url="https://git.example.org",
+    )
+    request.app = subapp
+    vs: dict = {}
+    update_vars_from_request(vs, request)
+    assert (
+        vs["git_vcs_manager"].get_repository_url("mycb")
+        == "https://git.example.org/mycb"
+    )
