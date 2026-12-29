@@ -108,7 +108,8 @@ def json_chart_data(max_age=None):
 def update_vars_from_request(vs, request):
     vs["is_admin"] = is_admin(request)
     vs["is_qa_reviewer"] = is_qa_reviewer(request)
-    vs["is_publisher"] = is_publisher(request)
+    vs["has_publisher"] = bool(request.app.get("publisher_url"))
+    vs["is_publisher"] = vs["has_publisher"] and is_publisher(request)
     vs["user"] = request["user"]
     vs["rel_url"] = request.rel_url
     vs["all_campaigns"] = [c.name for c in request.app["config"].campaign]

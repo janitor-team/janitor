@@ -55,6 +55,8 @@ from ..pkg import MergeProposalUserUrlResolver
 from ..setup import setup_postgres
 
 routes = web.RouteTableDef()
+# Only served if there is a publisher.
+publisher_routes = web.RouteTableDef()
 
 
 class PageQuerySchema(Schema):
@@ -299,7 +301,7 @@ async def handle_result_code(request):
         }
 
 
-@routes.get("/cupboard/publish/{id}", name="publish")
+@publisher_routes.get("/cupboard/publish/{id}", name="publish")
 @html_template("cupboard/publish.html")
 async def handle_publish(request):
     id = request.match_info["id"]
@@ -312,7 +314,7 @@ async def handle_publish(request):
     )
 
 
-@routes.get("/cupboard/publish/", name="publish-history")
+@publisher_routes.get("/cupboard/publish/", name="publish-history")
 @html_template("cupboard/publish-history.html", headers={"Vary": "Cookie"})
 @use_kwargs(LimitQuerySchema(), locations=("query",))
 async def handle_publish_history(request, limit):
@@ -460,7 +462,7 @@ async def handle_run(request):
     )
 
 
-@routes.get("/cupboard/broken-merge-proposals", name="broken-mps")
+@publisher_routes.get("/cupboard/broken-merge-proposals", name="broken-mps")
 @html_template("cupboard/broken-merge-proposals.html", headers={"Vary": "Cookie"})
 async def handle_broken_mps(request):
     async with request.app["pool"].acquire() as conn:
@@ -615,7 +617,7 @@ async def handle_campaign(request):
     return {"campaign": campaign}
 
 
-@routes.get("/cupboard/merge-proposals", name="cupboard-merge-proposals")
+@publisher_routes.get("/cupboard/merge-proposals", name="cupboard-merge-proposals")
 @html_template("cupboard/merge-proposals.html", headers={"Vary": "Cookie"})
 async def handle_merge_proposals(request):
     from .merge_proposals import write_merge_proposals
@@ -628,7 +630,7 @@ async def handle_merge_proposals(request):
     )
 
 
-@routes.get("/cupboard/merge-proposal", name="cupboard-merge-proposal")
+@publisher_routes.get("/cupboard/merge-proposal", name="cupboard-merge-proposal")
 @html_template("cupboard/merge-proposal.html", headers={"Vary": "Cookie"})
 async def handle_merge_proposal(request):
     from .merge_proposals import write_merge_proposal
@@ -689,7 +691,7 @@ async def handle_result_file(request):
         return web.Response(body=f)
 
 
-@routes.get("/cupboard/ready", name="cupboard-ready")
+@publisher_routes.get("/cupboard/ready", name="cupboard-ready")
 @html_template("cupboard/ready-list.html", headers={"Vary": "Cookie"})
 async def handle_ready_proposals(request):
     from ..pkg import generate_ready_list
@@ -703,7 +705,7 @@ async def handle_ready_proposals(request):
     )
 
 
-@routes.get("/cupboard/done", name="cupboard-done")
+@publisher_routes.get("/cupboard/done", name="cupboard-done")
 @html_template("cupboard/done-list.html", headers={"Vary": "Cookie"})
 async def handle_done_proposals(request):
     since_str = request.query.get("since")
@@ -783,6 +785,8 @@ def register_cupboard_endpoints(
     evaluate_url=None,
 ):
     app.router.add_routes(routes)
+    if publisher_url:
+        app.router.add_routes(publisher_routes)
     from .api import create_app
 
     app.add_subapp(

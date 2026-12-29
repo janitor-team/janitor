@@ -45,6 +45,8 @@ from ..common import MAX_PSQL_BIGINT
 from ..setup import setup_postgres
 
 routes = web.RouteTableDef()
+# Only served if there is a publisher.
+publisher_routes = web.RouteTableDef()
 
 
 class MassRescheduleSchema(Schema):
@@ -332,7 +334,7 @@ async def handle_reprocess_logs(request):
     summary="Trigger an autopublish run in the publisher",
     responses={"200": {"description": "publisher response"}},
 )
-@routes.post("/publish/autopublish", name="publish-autopublish")
+@publisher_routes.post("/publish/autopublish", name="publish-autopublish")
 async def handle_publish_autopublish(request):
     check_admin(request)
     publisher_url = request.app["publisher_url"]
@@ -348,7 +350,7 @@ async def handle_publish_autopublish(request):
     summary="Trigger a merge proposal scan in the publisher",
     responses={"200": {"description": "publisher response"}},
 )
-@routes.post("/publish/scan", name="publish-scan")
+@publisher_routes.post("/publish/scan", name="publish-scan")
 async def handle_publish_scan(request):
     check_admin(request)
     publisher_url = request.app["publisher_url"]
@@ -453,6 +455,8 @@ def create_app(*, config, publisher_url, runner_url, db=None):
     app = web.Application(middlewares=[api_token_middleware])
     app["config"] = config
     app.router.add_routes(routes)
+    if publisher_url:
+        app.router.add_routes(publisher_routes)
 
     async def persistent_session(app):
         app["http_client_session"] = session = ClientSession()
