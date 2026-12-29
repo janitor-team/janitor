@@ -48,13 +48,17 @@ def test_format_debdiff_error():
     )
 
 
-def _make_request(external_url=None, request_url="https://example.com/some/path"):
-    app = MagicMock()
-    app.__getitem__.side_effect = {
+def _make_request(
+    external_url=None, git_url=None, request_url="https://example.com/some/path"
+):
+    app_data = {
         "external_url": external_url,
+        "git_url": git_url,
         "config": MagicMock(campaign=[]),
-    }.__getitem__
-    app.__contains__.side_effect = lambda k: k in {"config", "external_url"}
+    }
+    app = MagicMock()
+    app.__getitem__.side_effect = app_data.__getitem__
+    app.__contains__.side_effect = app_data.__contains__
     request = MagicMock()
     request.__getitem__.side_effect = {"user": None}.__getitem__
     request.rel_url = URL(request_url).relative()
@@ -88,6 +92,25 @@ def test_update_vars_from_request_uses_external_url():
     assert (
         vs["git_vcs_manager"].get_repository_url("mycb")
         == "https://public.example.org/git/mycb"
+    )
+    assert (
+        vs["bzr_vcs_manager"].get_repository_url("mycb")
+        == "https://public.example.org/bzr/mycb"
+    )
+
+
+def test_update_vars_from_request_uses_git_url():
+    vs: dict = {}
+    update_vars_from_request(
+        vs,
+        _make_request(
+            external_url=URL("https://public.example.org/"),
+            git_url="https://git.example.org",
+        ),
+    )
+    assert (
+        vs["git_vcs_manager"].get_repository_url("mycb")
+        == "https://git.example.org/mycb"
     )
     assert (
         vs["bzr_vcs_manager"].get_repository_url("mycb")

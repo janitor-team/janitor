@@ -904,6 +904,7 @@ def create_app(
     runner_url,
     differ_url,
     evaluate_url=None,
+    git_url: Optional[str] = None,
     db=None,
 ):
     trailing_slash_redirect = normalize_path_middleware(append_slash=True)
@@ -924,6 +925,7 @@ def create_app(
     app["differ_url"] = differ_url
     app["runner_url"] = runner_url
     app["publisher_url"] = publisher_url
+    app["git_url"] = git_url
 
     app["config"] = config
 
