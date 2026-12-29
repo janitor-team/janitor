@@ -1205,6 +1205,10 @@ mod tests {
                 .collect()
         }
 
+        fn date(value: &str) -> chrono::NaiveDateTime {
+            chrono::NaiveDateTime::parse_from_str(value, "%a, %d %b %Y %H:%M:%S GMT").unwrap()
+        }
+
         /// Fetch the Release file under `prefix` and every index it lists,
         /// checking that each is served with the size and SHA256 that Release
         /// gives, directly and by hash. Returns the Release paragraph and the
@@ -1290,6 +1294,12 @@ mod tests {
                     let (release, names) = check_release(&app, prefix).await;
                     assert_eq!(release.get("Suite"), Some(suite), "{prefix}");
                     assert_eq!(names, files, "{prefix}");
+                    let valid_for = release
+                        .get("Valid-Until")
+                        .map(|until| date(until) - date(release.get("Date").unwrap()));
+                    // The others aren't regenerated periodically.
+                    let expected = (prefix == "/dists/unchanged").then(|| chrono::TimeDelta::days(7));
+                    assert_eq!(valid_for, expected, "{prefix}");
 
                     let (status, body) = get(&app, &format!("{prefix}/main/binary-amd64/Packages")).await;
                     assert_eq!(status, StatusCode::OK, "{prefix}");

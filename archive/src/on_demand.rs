@@ -336,7 +336,8 @@ impl AsyncSourceProvider for PrecomputedSourceProvider {
 
 /// Repository settings for an on-demand dists tree.
 /// `description` ends up in the Release `Label` field; `Description`
-/// is fixed, as for the configured suites.
+/// is fixed, as for the configured suites. There is no `Valid-Until`,
+/// since these are only regenerated when there are new builds.
 fn on_demand_repository(
     origin: &str,
     description: &str,

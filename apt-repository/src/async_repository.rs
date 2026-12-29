@@ -56,6 +56,9 @@ impl AsyncRepository {
         if let Some(ref description) = self.inner.description {
             release_builder = release_builder.description(description.clone());
         }
+        if let Some(valid_for) = self.inner.valid_for {
+            release_builder = release_builder.valid_until(chrono::Utc::now() + valid_for);
+        }
 
         let mut release = release_builder.build()?;
 
