@@ -53,6 +53,7 @@ def create_public_app(
     runner_url: str,
     differ_url: str,
     external_url: Optional[str] = None,
+    git_url: Optional[str] = None,
     minified: bool = False,
     redis=None,
 ) -> web.Application:
@@ -61,6 +62,7 @@ def create_public_app(
         publisher_url=publisher_url,
         runner_url=runner_url,
         differ_url=differ_url,
+        git_url=git_url,
     )
     aiohttp_jinja2.get_env(app).globals.update(TEMPLATE_ENV)
     app.middlewares.insert(0, metrics_middleware)
@@ -112,6 +114,7 @@ async def main_async(argv=None):
         runner_url=args.runner_url,
         differ_url=args.differ_url,
         external_url=args.external_url,
+        git_url=args.git_url,
         minified=args.debug,
     )
     await serve(args, create_private_app(), app)

@@ -125,6 +125,12 @@ def add_service_arguments(
     )
     parser.add_argument("--external-url", type=str, default=None, help="External URL")
     parser.add_argument(
+        "--git-url",
+        type=str,
+        default=None,
+        help="Public URL of the git store, if not git/ under the external URL",
+    )
+    parser.add_argument(
         "--publisher-url",
         type=str,
         default="http://localhost:9912/",
