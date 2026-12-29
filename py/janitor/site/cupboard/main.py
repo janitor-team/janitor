@@ -27,7 +27,7 @@ from yarl import URL
 
 from ... import state, tracing
 from ...config import Config
-from .. import TEMPLATE_ENV
+from .. import DEFAULT_SITE_TITLE, TEMPLATE_ENV
 from ..openid import openid_middleware
 from ..service import (
     add_service_arguments,
@@ -56,6 +56,7 @@ def create_public_app(
     git_url: Optional[str] = None,
     minified: bool = False,
     redis=None,
+    site_title: str = DEFAULT_SITE_TITLE,
 ) -> web.Application:
     app = create_app(
         config=config,
@@ -64,7 +65,7 @@ def create_public_app(
         differ_url=differ_url,
         git_url=git_url,
     )
-    aiohttp_jinja2.get_env(app).globals.update(TEMPLATE_ENV)
+    aiohttp_jinja2.get_env(app).globals.update(TEMPLATE_ENV, site_title=site_title)
     app.middlewares.insert(0, metrics_middleware)
     app.middlewares.insert(0, openid_middleware)
     app.middlewares.append(state.asyncpg_error_middleware)
@@ -116,6 +117,7 @@ async def main_async(argv=None):
         external_url=args.external_url,
         git_url=args.git_url,
         minified=args.debug,
+        site_title=args.site_title,
     )
     await serve(args, create_private_app(), app)
 

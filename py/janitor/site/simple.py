@@ -36,7 +36,7 @@ from jinja2 import select_autoescape
 from .. import CODEBASE_REGEX, state, tracing
 from ..config import Config
 from ..vcs import VcsManager, get_vcs_managers_from_config
-from . import TEMPLATE_ENV, read_run_log, template_loader
+from . import DEFAULT_SITE_TITLE, TEMPLATE_ENV, read_run_log, template_loader
 from .api_tokens import setup_api_tokens
 from .common import html_template, log_response, render_template_for_request
 from .openid import setup_openid
@@ -466,6 +466,7 @@ async def create_app(
     minified: bool = False,
     external_url: Optional[str] = None,
     git_url: Optional[str] = None,
+    site_title: str = DEFAULT_SITE_TITLE,
     debugtoolbar=None,
     runner_url: Optional[str] = None,
     publisher_url: Optional[str] = None,
@@ -493,7 +494,7 @@ async def create_app(
         autoescape=select_autoescape(["html", "xml"]),
     )
     jinja_env = aiohttp_jinja2.get_env(app)
-    jinja_env.globals.update(TEMPLATE_ENV)
+    jinja_env.globals.update(TEMPLATE_ENV, site_title=site_title)
     app.router.add_routes(routes)
 
     app["topic_notifications"] = Topic("notifications")
@@ -698,6 +699,7 @@ async def main_async(argv=None):
         minified=args.debug,
         external_url=args.external_url,
         git_url=args.git_url,
+        site_title=args.site_title,
         debugtoolbar=args.debugtoolbar,
         runner_url=args.runner_url,
         archiver_url=args.archiver_url,

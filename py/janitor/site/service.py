@@ -30,6 +30,7 @@ from aiohttp_openmetrics import metrics, metrics_middleware
 
 from .. import state
 from ..config import Config, read_config
+from . import DEFAULT_SITE_TITLE
 
 private_routes = web.RouteTableDef()
 
@@ -124,6 +125,12 @@ def add_service_arguments(
         help="URL for differ",
     )
     parser.add_argument("--external-url", type=str, default=None, help="External URL")
+    parser.add_argument(
+        "--site-title",
+        type=str,
+        default=DEFAULT_SITE_TITLE,
+        help="Name of this instance, as shown in page titles and navigation",
+    )
     parser.add_argument(
         "--git-url",
         type=str,
