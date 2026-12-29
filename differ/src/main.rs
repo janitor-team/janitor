@@ -455,9 +455,6 @@ struct DiffoscopeQuery {
     /// the two builds, such as version numbers.
     #[serde(default)]
     filter_boring: Option<String>,
-    /// Stylesheet to link from the HTML output.
-    #[serde(default)]
-    css_url: Option<String>,
 }
 
 #[utoipa::path(
@@ -624,7 +621,7 @@ async fn handle_diffoscope_inner(
 
     let body = {
         let _span = info_span!("format-diffoscope", content_type).entered();
-        diffoscope::format_diffoscope(&diff, content_type, &title, query.css_url.as_deref())?
+        diffoscope::format_diffoscope(&diff, content_type, &title)?
     };
     // Python uses `web.Response(text=..., content_type=...)` for all
     // diffoscope responses, which adds `; charset=utf-8`.

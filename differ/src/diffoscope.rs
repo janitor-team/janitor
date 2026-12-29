@@ -290,7 +290,6 @@ pub fn format_diffoscope(
     diff: &DiffoscopeOutput,
     content_type: &str,
     title: &str,
-    css_url: Option<&str>,
 ) -> Result<String, DiffoscopeError> {
     if content_type == "application/json" {
         return Ok(serde_json::to_string(diff)?);
@@ -322,9 +321,7 @@ pub fn format_diffoscope(
                     "argv",
                     title.split(' ').map(String::from).collect::<Vec<_>>(),
                 )?;
-                let kwargs = pyo3::types::PyDict::new(py);
-                kwargs.set_item("css_url", css_url)?;
-                let result = presenter.call_method("output_html", ("-", root), Some(&kwargs));
+                let result = presenter.call_method1("output_html", ("-", root));
                 sys.setattr("stdout", old_stdout)?;
                 sys.setattr("argv", old_argv)?;
                 result?;
@@ -489,7 +486,7 @@ mod tests {
 
     #[test]
     fn format_markdown_matches_snapshot() {
-        let md = format_diffoscope(&sample_diff(), "text/markdown", "title", None).unwrap();
+        let md = format_diffoscope(&sample_diff(), "text/markdown", "title").unwrap();
         assert_eq!(
             md,
             "# Comparing `old version` & `new version`\n\n## Comparing `old` & `new`\n\n```diff\n@@ -1,3 +1,3 @@\n {\n-    \"foo\": \"bar\"\n+    \"foo\": \"baz\"\n }\n```\n\n### Pretty-printed\n\n * *Similarity: 0.5%*\n\n * *Differences: {\"'foo'\": \"'baz'\"}*\n\n```diff\n@@ -1,3 +1,3 @@\n {\n-    \"foo\": \"bar\"\n+    \"foo\": \"baz\"\n }\n```\n\n"
@@ -498,13 +495,13 @@ mod tests {
 
     #[test]
     fn format_html_starts_with_doctype() {
-        let html = format_diffoscope(&sample_diff(), "text/html", "title", None).unwrap();
+        let html = format_diffoscope(&sample_diff(), "text/html", "title").unwrap();
         assert!(html.starts_with("<!DOCTYPE html>"));
     }
 
     #[test]
     fn format_json_is_json() {
-        let json = format_diffoscope(&sample_diff(), "application/json", "title", None).unwrap();
+        let json = format_diffoscope(&sample_diff(), "application/json", "title").unwrap();
         assert_eq!(
             json,
             "{\"diffoscope-json-version\":1,\"source1\":\"old version\",\"source2\":\"new version\",\"unified_diff\":null,\"details\":[{\"source1\":\"old\",\"source2\":\"new\",\"unified_diff\":\"@@ -1,3 +1,3 @@\\n {\\n-    \\\"foo\\\": \\\"bar\\\"\\n+    \\\"foo\\\": \\\"baz\\\"\\n }\\n\",\"details\":[{\"source1\":\"Pretty-printed\",\"source2\":\"Pretty-printed\",\"comments\":[\"Similarity: 0.5%\",\"Differences: {\\\"'foo'\\\": \\\"'baz'\\\"}\"],\"unified_diff\":\"@@ -1,3 +1,3 @@\\n {\\n-    \\\"foo\\\": \\\"bar\\\"\\n+    \\\"foo\\\": \\\"baz\\\"\\n }\\n\"}]}]}"
@@ -513,7 +510,7 @@ mod tests {
 
     #[test]
     fn format_text_matches_snapshot() {
-        let text = format_diffoscope(&sample_diff(), "text/plain", "title", None).unwrap();
+        let text = format_diffoscope(&sample_diff(), "text/plain", "title").unwrap();
         assert_eq!(
             text,
             "--- old version\n+++ new version\n│   --- old\n├── +++ new\n│ @@ -1,3 +1,3 @@\n│  {\n│ -    \"foo\": \"bar\"\n│ +    \"foo\": \"baz\"\n│  }\n│ ├── Pretty-printed\n│ │┄ Similarity: 0.5%\n│ │┄ Differences: {\"'foo'\": \"'baz'\"}\n│ │ @@ -1,3 +1,3 @@\n│ │  {\n│ │ -    \"foo\": \"bar\"\n│ │ +    \"foo\": \"baz\"\n│ │  }\n"
