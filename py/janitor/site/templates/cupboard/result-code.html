@@ -2,7 +2,7 @@
 {% block sidebar %}
     {% include "cupboard/sidebar.html" %}
 {% endblock sidebar %}
-{% from "run_util.html" import result_code_explanation %}
+{% from "run_util.html" import result_code_explanation with context %}
 {% block page_title %}
     Cupboard - Result code {{ code }}
     {% if campaign %}- for {{ campaign }}{% endif %}

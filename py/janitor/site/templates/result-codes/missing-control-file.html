@@ -1,6 +1,6 @@
 <p>
     The packaging branch
-    {% if run %}({{ run.branch_url }}){% endif %}
+    {% if run %}({{ public_vcs_url(run.branch_url) }}){% endif %}
     is accessible, but does not contain
     a <i>debian/control</i> file.
 </p>

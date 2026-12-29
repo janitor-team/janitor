@@ -252,7 +252,7 @@ cd {{ codebase }}
         </blockquote>
     {% endif %}
 {% endmacro %}
-{% macro display_branch_url(vcs_browse, vcs_url) %}
+{% macro display_branch_url(vcs_browse, vcs_url) %}{% set vcs_url = public_vcs_url(vcs_url) %}
     {% if vcs_browse %}
         <a href="{{ vcs_browse }}">{{ vcs_url }}</a>
     {% else %}

@@ -138,6 +138,11 @@ the `/api/` calls its pages make.
 If there is no publisher, pass an empty `--publisher-url` to `janitor-cupboard`
 to leave out the pages about publishing.
 
+If the git store has a host name of its own, run it with `--path-prefix=/` and
+pass its URL to both as `--git-url`. If the codebases use another URL for it,
+e.g. one on an internal network, pass that as `--internal-git-url` and the
+public one is shown instead.
+
 ## Web UI login
 
 The web UI supports OAuth2 login, configured via `oauth2_provider` in
