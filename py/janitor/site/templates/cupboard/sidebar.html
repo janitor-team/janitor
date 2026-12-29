@@ -31,12 +31,14 @@
             <li class="toctree-l1">
                 <a class="reference internal" href="/cupboard/failure-stages/">Failure stages</a>
             </li>
-            <li class="toctree-l1">
-                <a class="reference internal" href="/cupboard/ready">Ready changes</a>
-            </li>
-            <li class="toctree-l1">
-                <a class="reference internal" href="/cupboard/done">Merged or pushed changes</a>
-            </li>
+            {% if has_publisher %}
+                <li class="toctree-l1">
+                    <a class="reference internal" href="/cupboard/ready">Ready changes</a>
+                </li>
+                <li class="toctree-l1">
+                    <a class="reference internal" href="/cupboard/done">Merged or pushed changes</a>
+                </li>
+            {% endif %}
             <li class="toctree-l1">
                 <a class="reference internal" href="/cupboard/workers">Workers</a>
             </li>
@@ -46,15 +48,17 @@
             <li class="toctree-l1">
                 <a class="reference internal" href="/cupboard/rejected">Rejected runs during review</a>
             </li>
-            <li class="toctree-l1">
-                <a class="reference internal" href="/cupboard/publish/">Publish history</a>
-            </li>
-            <li class="toctree-l1">
-                <a class="reference internal" href="/cupboard/merge-proposals">Merge proposals</a>
-            </li>
-            <li class="toctree-l1">
-                <a class="reference internal" href="/cupboard/broken-merge-proposals">Merge proposals with broken runs</a>
-            </li>
+            {% if has_publisher %}
+                <li class="toctree-l1">
+                    <a class="reference internal" href="/cupboard/publish/">Publish history</a>
+                </li>
+                <li class="toctree-l1">
+                    <a class="reference internal" href="/cupboard/merge-proposals">Merge proposals</a>
+                </li>
+                <li class="toctree-l1">
+                    <a class="reference internal" href="/cupboard/broken-merge-proposals">Merge proposals with broken runs</a>
+                </li>
+            {% endif %}
             <li class="toctree-l1">
                 <a class="reference internal" href="/cupboard/cs/">Changesets</a>
             </li>

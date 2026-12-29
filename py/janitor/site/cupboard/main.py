@@ -49,7 +49,7 @@ from . import create_app
 def create_public_app(
     config: Config,
     *,
-    publisher_url: str,
+    publisher_url: Optional[str],
     runner_url: str,
     differ_url: str,
     external_url: Optional[str] = None,
@@ -108,7 +108,7 @@ async def main_async(argv=None):
     )
     app = create_public_app(
         config,
-        publisher_url=args.publisher_url,
+        publisher_url=args.publisher_url or None,
         runner_url=args.runner_url,
         differ_url=args.differ_url,
         external_url=args.external_url,

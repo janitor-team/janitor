@@ -135,6 +135,9 @@ are not running. Pass the same `--external-url` to `janitor-site` and
 `janitor-cupboard`: the cupboard relies on the site for logging in and for
 the `/api/` calls its pages make.
 
+If there is no publisher, pass an empty `--publisher-url` to `janitor-cupboard`
+to leave out the pages about publishing.
+
 ## Web UI login
 
 The web UI supports OAuth2 login, configured via `oauth2_provider` in

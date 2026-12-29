@@ -128,7 +128,7 @@ def add_service_arguments(
         "--publisher-url",
         type=str,
         default="http://localhost:9912/",
-        help="URL for publisher",
+        help="URL for publisher; empty if there is none",
     )
     parser.add_argument(
         "--runner-url",
