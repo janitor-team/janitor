@@ -523,6 +523,19 @@ async def test_review_without_oauth2_provider_is_not_qa_review(aiohttp_client, d
     assert [tuple(row) for row in rows] == [("r1", "alice@example.com", "approved")]
 
 
+async def test_qa_review_of_unknown_run(aiohttp_client, db):
+    # runner_url is None: telling the runner about the review would fail.
+    client = await create_client(
+        aiohttp_client,
+        db,
+        user={"email": "alice@example.com", "groups": []},
+        config='oauth2_provider { client_id: "site" }',
+    )
+    for verdict in ("approved", "reschedule"):
+        resp = await client.post("/cupboard/api/run/r1", data={"verdict": verdict})
+        assert (resp.status, await resp.text()) == (404, "no run r1")
+
+
 async def test_run(aiohttp_client, db):
     async def handle_run(request):
         if request.match_info["run_id"] != "r1":

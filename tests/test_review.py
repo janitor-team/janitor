@@ -1,6 +1,7 @@
 from datetime import timedelta
 
 import aiohttp_jinja2
+import pytest
 from aiohttp import web
 from aiohttp.test_utils import unused_port
 from bs4 import BeautifulSoup
@@ -298,6 +299,17 @@ async def test_review_post_publishable_only_unchecked(aiohttp_client, db):
     assert await resp.json() == {
         "verdict": ["Must be one of: Approve, Reject, Reschedule, Abstain."]
     }
+
+
+@pytest.mark.parametrize("verdict", ["Approve", "Reject", "Reschedule", "Abstain"])
+async def test_review_post_unknown_run(aiohttp_client, db, verdict):
+    client = await create_publishable_client(aiohttp_client, db)
+    resp = await client.post("/cupboard/review", data={"verdict": verdict})
+    assert (resp.status, await resp.text()) == (400, "no run_id in the form")
+    resp = await client.post(
+        "/cupboard/review", data={"run_id": "missing", "verdict": verdict}
+    )
+    assert (resp.status, await resp.text()) == (404, "no run missing")
 
 
 async def test_reviewed_run(db):
