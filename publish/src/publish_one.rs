@@ -802,6 +802,12 @@ pub fn publish(
             ),
             code: "forking-disabled".to_string(),
         }),
+        Err(SvpPublishError::Other(BrzError::MergeRequestsDisabled(project))) => {
+            Err(PublishError::Failure {
+                description: format!("Merge requests are disabled for {}.", project),
+                code: "merge-requests-disabled".to_string(),
+            })
+        }
         Err(SvpPublishError::PermissionDenied(reason)) => Err(PublishError::Failure {
             description: reason.unwrap_or_else(|| "Permission denied.".to_string()),
             code: "permission-denied".to_string(),

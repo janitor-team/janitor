@@ -126,6 +126,12 @@ def add_service_arguments(
     )
     parser.add_argument("--external-url", type=str, default=None, help="External URL")
     parser.add_argument(
+        "--site-title",
+        type=str,
+        default=DEFAULT_SITE_TITLE,
+        help="Name of this instance, as shown in page titles and navigation",
+    )
+    parser.add_argument(
         "--git-url",
         type=str,
         default=None,
