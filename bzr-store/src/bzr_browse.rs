@@ -23,7 +23,7 @@ use tower::ServiceExt;
 
 use crate::error::{BzrError, Result};
 use crate::web::AppState;
-use crate::web_utils::MetricsPath;
+use janitor::web::MetricsPath;
 use janitor_types::CodebaseName;
 
 /// The URL path that loggerhead's assets are served under.
