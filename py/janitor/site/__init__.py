@@ -378,7 +378,10 @@ def worker_link_is_global(url):
         return True
 
 
+DEFAULT_SITE_TITLE = "Janitor"
+
 TEMPLATE_ENV = {
+    "site_title": DEFAULT_SITE_TITLE,
     "utcnow": utcnow,
     "enumerate": enumerate,
     "format_duration": format_duration,
