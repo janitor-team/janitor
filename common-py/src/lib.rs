@@ -33,12 +33,24 @@ fn is_alioth_url(url: &str) -> PyResult<bool> {
     )?))
 }
 
+#[pyfunction]
+fn get_core_schema() -> &'static str {
+    janitor::schema::CORE_SCHEMA
+}
+
+#[pyfunction]
+fn get_debian_schema() -> &'static str {
+    janitor::schema::DEBIAN_SCHEMA
+}
+
 #[pymodule]
 pub fn _common(py: Python, m: &Bound<PyModule>) -> PyResult<()> {
     pyo3_log::init();
     m.add_function(wrap_pyfunction!(is_authenticated_url, m)?)?;
     m.add_function(wrap_pyfunction!(is_alioth_url, m)?)?;
     m.add_function(wrap_pyfunction!(get_branch_vcs_type, m)?)?;
+    m.add_function(wrap_pyfunction!(get_core_schema, m)?)?;
+    m.add_function(wrap_pyfunction!(get_debian_schema, m)?)?;
 
     let artifactsm = pyo3::types::PyModule::new(py, "artifacts")?;
     crate::artifacts::init(py, &artifactsm)?;
