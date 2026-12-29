@@ -129,7 +129,7 @@ dependencies = [
  "sha1 0.10.7",
  "sha2 0.10.9",
  "tempfile",
- "thiserror 2.0.20",
+ "thiserror 1.0.69",
  "tokio",
 ]
 
@@ -904,7 +904,7 @@ dependencies = [
 [[package]]
 name = "buildlog-consultant"
 version = "0.2.4"
-source = "git+http://[2a01:348:125:8::5]:8085/git/buildlog-consultant.git?branch=freshdebs#a46caab434bcc5a054ee469e7fa2cc10ce141b98"
+source = "git+https://github.com/jelmer/buildlog-consultant.git#7594a5cca78e5005f851616ca4b38e38c355249f"
 dependencies = [
  "chrono",
  "clap",
@@ -1208,6 +1208,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "const-oid"
+version = "0.10.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
+
+[[package]]
 name = "core-foundation"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1503,7 +1509,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
- "sha1 0.10.7",
+ "sha1 0.11.0",
  "tempfile",
  "toml_edit 0.25.15+spec-1.1.0",
  "url",
@@ -1648,6 +1654,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
  "block-buffer 0.12.1",
+ "const-oid",
  "crypto-common 0.2.2",
  "ctutils",
 ]
@@ -4332,7 +4339,7 @@ dependencies = [
  "getrandom 0.4.3",
  "libc",
  "nettle-sys",
- "thiserror 2.0.20",
+ "thiserror 1.0.69",
  "typenum",
 ]
 
@@ -6316,7 +6323,7 @@ dependencies = [
  "regex",
  "regex-syntax",
  "sha1collisiondetection",
- "thiserror 2.0.20",
+ "thiserror 1.0.69",
  "xxhash-rust",
 ]
 
@@ -6615,8 +6622,7 @@ dependencies = [
 [[package]]
 name = "silver-platter"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7fbe40ac3fdd2992bd9f28b581288f173f9836560b72d73e0ff6d84d6285f1ce"
+source = "git+http://[2a01:348:125:8::5]:8085/git/silver-platter.git?branch=freshdebs#71ca0ec6dc29579734544e283e4543d0a20de982"
 dependencies = [
  "breezyshim",
  "chrono",
