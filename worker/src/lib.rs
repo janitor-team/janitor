@@ -967,6 +967,7 @@ fn derive_branch_name(url: &url::Url) -> String {
         .unwrap_or_else(|| url_str)
 }
 
+#[derive(Debug)]
 pub enum SingleItemError {
     AssignmentFailure(String),
     EmptyQueue,
@@ -1012,11 +1013,10 @@ pub async fn process_single_item(
         .get_assignment(my_url, node_name, jenkins_build_url, codebase, campaign)
         .await?;
 
-    {
-        let mut state = state.write().unwrap();
-        state.assignment = Some(assignment.clone());
-        state.killed = false;
-    }
+    *state.write().unwrap() = AppState {
+        assignment: Some(assignment.clone()),
+        ..AppState::default()
+    };
 
     log::debug!("Got back assignment: {:?}", &assignment);
 
@@ -1066,6 +1066,8 @@ pub async fn process_single_item(
     let assignment_ = assignment.clone();
 
     let output_directory_ = output_directory.path().to_path_buf();
+    // Serve the logs while the run is in progress.
+    state.write().unwrap().output_directory = Some(output_directory_.clone());
 
     let metadata = match tokio::task::spawn_blocking(move || {
         let mut metadata = Metadata {
@@ -1783,4 +1785,79 @@ check:
         }
     }
     */
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn test_logs_while_running() {
+        use axum::{http::StatusCode, routing::post, Json, Router};
+        use std::sync::{Arc, Mutex, RwLock};
+
+        let state = Arc::new(RwLock::new(AppState::default()));
+        let logs = Arc::new(Mutex::new(Vec::new()));
+
+        // What the worker lists just before the run ends, in the runner's place.
+        let (worker_state, seen) = (state.clone(), logs.clone());
+        let finish = move || async move {
+            let directory = worker_state.read().unwrap().output_directory.clone();
+            for entry in std::fs::read_dir(directory.unwrap()).unwrap() {
+                seen.lock().unwrap().push(entry.unwrap().file_name());
+            }
+            StatusCode::NOT_FOUND
+        };
+        let assignment = serde_json::json!({
+            "id": "some-run",
+            "queue_id": 1,
+            "campaign": "campaign",
+            "codebase": "foo",
+            "force-build": false,
+            "skip-setup-validation": false,
+            "branch": {
+                "cached_url": null,
+                "vcs_type": "git",
+                "url": "file:///nonexistent",
+                "subpath": "",
+                "additional_colocated_branches": [],
+                "default-empty": false,
+            },
+            "resume": null,
+            "target_repository": {"url": "https://example.com/"},
+            "codemod": {"command": "true", "environment": {}},
+            "env": {},
+            "build": {"target": "generic", "config": {}, "environment": {}},
+        });
+        let app = Router::new()
+            .route(
+                "/active-runs",
+                post(move || async move { (StatusCode::CREATED, Json(assignment)) }),
+            )
+            .route("/active-runs/some-run/finish", post(finish));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let client = crate::client::Client::new(
+            url.parse().unwrap(),
+            crate::client::Credentials::None,
+            "test",
+        )
+        .unwrap();
+        let td = tempfile::tempdir().unwrap();
+        let result = process_single_item(
+            &client,
+            None,
+            "node",
+            None,
+            None,
+            None,
+            false,
+            Some(td.path()),
+            state,
+        )
+        .await;
+        assert!(
+            matches!(result, Err(SingleItemError::ResultUploadFailure(_))),
+            "{result:?}"
+        );
+        assert_eq!(*logs.lock().unwrap(), ["worker.log"]);
+    }
 }
