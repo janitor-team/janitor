@@ -904,7 +904,7 @@ dependencies = [
 [[package]]
 name = "buildlog-consultant"
 version = "0.2.4"
-source = "git+http://[2a01:348:125:8::5]:8085/git/buildlog-consultant.git?branch=pytest-as-module#a46caab434bcc5a054ee469e7fa2cc10ce141b98"
+source = "git+http://[2a01:348:125:8::5]:8085/git/buildlog-consultant.git?branch=freshdebs#a46caab434bcc5a054ee469e7fa2cc10ce141b98"
 dependencies = [
  "chrono",
  "clap",
@@ -1474,7 +1474,7 @@ dependencies = [
 [[package]]
 name = "debian-analyzer"
 version = "0.160.23"
-source = "git+http://[2a01:348:125:8::5]:8085/git/debian-analyzer.git?branch=debcargo-toplevel-fields#3a9c179d9052f0eba666eb46c43054e313152fab"
+source = "git+http://[2a01:348:125:8::5]:8085/git/debian-analyzer.git?branch=freshdebs#c91f07495303c56fa43cc4ba7120b8b2448c7276"
 dependencies = [
  "breezyshim",
  "chrono",
@@ -4576,7 +4576,7 @@ dependencies = [
 [[package]]
 name = "ognibuild"
 version = "0.2.25"
-source = "git+http://[2a01:348:125:8::5]:8085/git/ognibuild.git?branch=fixers-debcargo#5270f19cfe25d52d48b9d2a817d12a84514ba2a0"
+source = "git+http://[2a01:348:125:8::5]:8085/git/ognibuild.git?branch=freshdebs-janitor#5270f19cfe25d52d48b9d2a817d12a84514ba2a0"
 dependencies = [
  "apt-sources",
  "axum",

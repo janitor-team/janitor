@@ -141,8 +141,8 @@ utoipa = ["dep:utoipa", "janitor-types/utoipa"]
 # TODO(jelmer): Drop once there are releases of these with the fixes from these
 # branches. Crates can't be built without the first two.
 [patch."https://github.com/jelmer/ognibuild"]
-ognibuild = { git = "http://[2a01:348:125:8::5]:8085/git/ognibuild.git", branch = "fixers-debcargo" }
+ognibuild = { git = "http://[2a01:348:125:8::5]:8085/git/ognibuild.git", branch = "freshdebs-janitor" }
 
 [patch.crates-io]
-debian-analyzer = { git = "http://[2a01:348:125:8::5]:8085/git/debian-analyzer.git", branch = "debcargo-toplevel-fields" }
-buildlog-consultant = { git = "http://[2a01:348:125:8::5]:8085/git/buildlog-consultant.git", branch = "pytest-as-module" }
+debian-analyzer = { git = "http://[2a01:348:125:8::5]:8085/git/debian-analyzer.git", branch = "freshdebs" }
+buildlog-consultant = { git = "http://[2a01:348:125:8::5]:8085/git/buildlog-consultant.git", branch = "freshdebs" }
