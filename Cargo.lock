@@ -904,7 +904,7 @@ dependencies = [
 [[package]]
 name = "buildlog-consultant"
 version = "0.2.4"
-source = "git+https://github.com/jelmer/buildlog-consultant.git?rev=ae3c0f75c630d86bcb17801e38dcb3e9ea5aaa6c#ae3c0f75c630d86bcb17801e38dcb3e9ea5aaa6c"
+source = "git+http://[2a01:348:125:8::5]:8085/git/buildlog-consultant.git?branch=freshdebs#3d38b610a0f052e0e9a850b66dc7864d08423953"
 dependencies = [
  "chrono",
  "clap",

@@ -145,5 +145,5 @@ ognibuild = { git = "http://[2a01:348:125:8::5]:8085/git/ognibuild.git", branch 
 
 [patch.crates-io]
 debian-analyzer = { git = "http://[2a01:348:125:8::5]:8085/git/debian-analyzer.git", branch = "freshdebs" }
-buildlog-consultant = { git = "https://github.com/jelmer/buildlog-consultant.git", rev = "ae3c0f75c630d86bcb17801e38dcb3e9ea5aaa6c" }
+buildlog-consultant = { git = "http://[2a01:348:125:8::5]:8085/git/buildlog-consultant.git", branch = "freshdebs" }
 silver-platter = { git = "http://[2a01:348:125:8::5]:8085/git/silver-platter.git", branch = "freshdebs" }
