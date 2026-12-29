@@ -38,6 +38,7 @@ const CACHE_HITS_TOTAL: &str = "differ_cache_hits_total";
 const ERRORS_TOTAL: &str = "differ_errors_total";
 const CACHE_WRITE_ERRORS_TOTAL: &str = "differ_cache_write_errors_total";
 const PRECACHE_STARTED_TOTAL: &str = "differ_precache_started_total";
+const PRECACHE_ERRORS_TOTAL: &str = "differ_precache_errors_total";
 
 fn describe_metrics() {
     metrics::describe_counter!(REQUESTS_TOTAL, "Number of requests served, by op");
@@ -50,6 +51,10 @@ fn describe_metrics() {
     metrics::describe_counter!(
         PRECACHE_STARTED_TOTAL,
         "Number of precache jobs spawned, by trigger"
+    );
+    metrics::describe_counter!(
+        PRECACHE_ERRORS_TOTAL,
+        "Number of precache jobs that failed, by trigger"
     );
 }
 
@@ -71,6 +76,10 @@ fn record_cache_write_error(op: &'static str) {
 
 fn record_precache_started(trigger: &'static str) {
     metrics::counter!(PRECACHE_STARTED_TOTAL, "trigger" => trigger).increment(1);
+}
+
+fn record_precache_error(trigger: &'static str) {
+    metrics::counter!(PRECACHE_ERRORS_TOTAL, "trigger" => trigger).increment(1);
 }
 
 /// Coordinates concurrent generation of the same cache entry. When one
@@ -1182,8 +1191,9 @@ fn spawn_precache(state: &Arc<AppState>, old_id: RunId, new_id: RunId, trigger: 
     record_precache_started(trigger);
     let state = state.clone();
     state.clone().background_tasks.spawn(async move {
-        if let Err(e) = precache(&state, old_id, new_id).await {
-            info!("Error precaching diff: {e}");
+        if let Err(e) = precache(&state, old_id.clone(), new_id.clone()).await {
+            record_precache_error(trigger);
+            error!("failed to precache diff between {old_id} and {new_id}: {e}");
         }
     });
 }
