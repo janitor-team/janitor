@@ -397,6 +397,10 @@ pub async fn git_log(
 
     let commits = run_blocking(state.config.git.git_timeout, move || {
         let repo = git2::Repository::open(&repo_path)?;
+        ensure_revision_present(&repo, &codebase, new)?;
+        if let Some(old) = old {
+            ensure_revision_present(&repo, &codebase, old)?;
+        }
         let commits = walk_range(
             &repo,
             old,
