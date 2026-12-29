@@ -23,8 +23,9 @@ flowchart TD
 The runner puts each candidate in the queue, as
 [scheduling.md](scheduling.md) describes, and hands the next one to a
 worker that asks for work. After each run, the candidate goes back in the
-queue for a later run. A successful run also queues a control run: the
-same codebase built without the change, so the two builds can be compared.
+queue for a later run. If a `control` campaign is configured, a successful
+run also queues a control run: the same codebase built without the change,
+so the two builds can be compared.
 
 ## Stages
 
@@ -105,4 +106,5 @@ If a merge proposal from an earlier run of the candidate is still open, the
 publisher updates it with the candidate's latest run if that run succeeded,
 whatever its publish status. A logged-in user can also press "Publish now"
 on the codebase page, which publishes the latest run straight away, as the
-candidate's publish policy says.
+candidate's publish policy says. If `publisher_group` is set, only its
+members can.
