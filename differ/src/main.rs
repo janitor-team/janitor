@@ -1664,6 +1664,12 @@ mod tests {
                 None,
             ),
             (
+                Error::Diffoscope(diffoscope::DiffoscopeError::OutOfMemory),
+                StatusCode::INSUFFICIENT_STORAGE,
+                "diff-command-memory-error",
+                None,
+            ),
+            (
                 Error::DiffCommandMemoryError("diffoscope"),
                 StatusCode::INSUFFICIENT_STORAGE,
                 "diff-command-memory-error",

@@ -106,6 +106,9 @@ impl Error {
             Error::ContentNegotiationFailed { .. } => "not-acceptable",
             Error::InvalidRunId(_) => "invalid-run-id",
             Error::Database(_) | Error::DatabaseUnavailable(_) => "database-error",
+            Error::Diffoscope(crate::diffoscope::DiffoscopeError::OutOfMemory) => {
+                "diff-command-memory-error"
+            }
             Error::Diffoscope(_) => "diffoscope-error",
             Error::Artifacts(_) => "artifact-error",
             Error::Io(_) => "internal-error",
@@ -142,6 +145,7 @@ impl Error {
             Error::DatabaseUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             Error::Diffoscope(e) => match e {
                 crate::diffoscope::DiffoscopeError::Timeout => StatusCode::GATEWAY_TIMEOUT,
+                crate::diffoscope::DiffoscopeError::OutOfMemory => StatusCode::INSUFFICIENT_STORAGE,
                 crate::diffoscope::DiffoscopeError::Io(io)
                     if io.kind() == std::io::ErrorKind::OutOfMemory =>
                 {
