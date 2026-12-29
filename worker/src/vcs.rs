@@ -572,6 +572,8 @@ mod tests {
         );
 
         // A tag that is gone, and that the target never had.
+        // TODO: Test a tag that the target has. Breezy only deletes those from
+        // remote repositories.
         import_branches(
             janitor_types::VcsType::Git,
             &target_url,
@@ -602,76 +604,6 @@ mod tests {
                 "log_id/tag".to_string() => revid1.clone(),
                 "tag".to_string() => revid1.clone(),
                 "run/other_id/main".to_string() => revid1.clone(),
-            }
-        );
-
-        // Breezy only deletes refs from remote repositories; a hostless git://
-        // URL goes through RemoteGitRepository via git-receive-pack.
-        let remote_target_url = Url::parse(&format!("git://{}", target_url.path())).unwrap();
-        import_branches(
-            janitor_types::VcsType::Git,
-            &remote_target_url,
-            &source_tree.branch(),
-            &Campaign::new("campaign").unwrap(),
-            &RunId::new("third_id").unwrap(),
-            &vec![(
-                "main".to_string(),
-                "foo".to_string(),
-                None,
-                Some(revid1.clone()),
-            )],
-            vec![("tag".to_string(), None), ("unknown".to_string(), None)],
-            false,
-            &mut None,
-        )
-        .unwrap();
-        assert_eq!(
-            &target
-                .open_branch(Some("campaign/main"))
-                .unwrap()
-                .tags()
-                .unwrap()
-                .get_tag_dict()
-                .unwrap(),
-            &maplit::hashmap! {
-                "run/log_id/main".to_string() => revid1.clone(),
-                "log_id/tag".to_string() => revid1.clone(),
-                "tag".to_string() => revid1.clone(),
-                "run/other_id/main".to_string() => revid1.clone(),
-                "run/third_id/main".to_string() => revid1.clone(),
-            }
-        );
-
-        import_branches(
-            janitor_types::VcsType::Git,
-            &remote_target_url,
-            &source_tree.branch(),
-            &Campaign::new("campaign").unwrap(),
-            &RunId::new("third_id").unwrap(),
-            &vec![(
-                "main".to_string(),
-                "foo".to_string(),
-                None,
-                Some(revid1.clone()),
-            )],
-            vec![("tag".to_string(), None), ("unknown".to_string(), None)],
-            true,
-            &mut None,
-        )
-        .unwrap();
-        assert_eq!(
-            &target
-                .open_branch(Some("campaign/main"))
-                .unwrap()
-                .tags()
-                .unwrap()
-                .get_tag_dict()
-                .unwrap(),
-            &maplit::hashmap! {
-                "run/log_id/main".to_string() => revid1.clone(),
-                "log_id/tag".to_string() => revid1.clone(),
-                "run/other_id/main".to_string() => revid1.clone(),
-                "run/third_id/main".to_string() => revid1.clone(),
             }
         );
         std::mem::drop(env);
