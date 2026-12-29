@@ -783,6 +783,7 @@ def register_cupboard_endpoints(
     runner_url,
     db=None,
     evaluate_url=None,
+    git_url: Optional[str] = None,
 ):
     app.router.add_routes(routes)
     if publisher_url:
@@ -796,6 +797,7 @@ def register_cupboard_endpoints(
             publisher_url=publisher_url,
             runner_url=runner_url,
             db=db,
+            git_url=git_url,
         ),
     )
     if evaluate_url is None:
@@ -936,6 +938,7 @@ def create_app(
         runner_url=runner_url,
         db=db,
         evaluate_url=evaluate_url,
+        git_url=git_url,
     )
 
     aiohttp_jinja2.setup(
