@@ -359,8 +359,9 @@ async def serve_run_diff(request, run_id):
                 text="unsupported vcs {}".format(run["vcs_type"])
             ) from e
 
+        # On a tie, e.g. for */*, mimeparse picks the last type.
         best_match = mimeparse.best_match(
-            ["text/x-diff", "text/plain", "text/html"],
+            ["text/html", "text/plain", "text/x-diff"],
             request.headers.get("Accept", "*/*"),
         )
         if best_match in ("text/x-diff", "text/plain"):
