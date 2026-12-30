@@ -9,12 +9,14 @@ use reqwest::blocking::Client;
 
 #[derive(Parser)]
 struct Args {
+    /// URL to post the merge proposal URL to.
     #[clap(
         short,
         long,
         default_value = "https://janitor.debian.net/cupboard/api/refresh-proposal-status"
     )]
     refresh_url: String,
+    /// File to read the e-mail from.
     #[clap(short, long, default_value = "/dev/stdin")]
     input: String,
 }

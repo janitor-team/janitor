@@ -4,9 +4,11 @@ use std::path::PathBuf;
 
 #[derive(Parser)]
 struct Args {
+    /// Listen address.
     #[clap(long, default_value = "127.0.0.1")]
     listen_address: std::net::IpAddr,
 
+    /// Listen port.
     #[clap(long, default_value = "9911")]
     port: u16,
 

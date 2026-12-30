@@ -137,24 +137,31 @@ impl Drop for GenerateGuard<'_> {
 
 #[derive(Parser)]
 struct Args {
+    /// Listen address.
     #[clap(long, default_value = "127.0.0.1")]
     listen_address: std::net::IpAddr,
 
+    /// Listen port.
     #[clap(long, default_value_t = 9920)]
     port: u16,
 
+    /// Path to configuration.
     #[clap(long, default_value = "janitor.conf")]
     config: PathBuf,
 
+    /// Directory to cache diffs in; without it, nothing is cached.
     #[clap(long)]
     cache_path: Option<PathBuf>,
 
+    /// Memory limit for diffoscope, in MB.
     #[clap(long, default_value_t = 1500)]
     task_memory_limit: u64,
 
+    /// Time limit for debdiff and diffoscope, in seconds.
     #[clap(long, default_value_t = 60)]
     task_timeout: u64,
 
+    /// Command to run as diffoscope.
     #[clap(long, default_value = "diffoscope")]
     diffoscope_command: String,
 

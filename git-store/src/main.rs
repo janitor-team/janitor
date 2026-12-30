@@ -25,6 +25,7 @@ struct Cli {
     #[arg(long, default_value_t = 9924)]
     public_port: u16,
 
+    /// Listen address.
     #[arg(long, default_value = "127.0.0.1")]
     listen_address: std::net::IpAddr,
 
@@ -32,6 +33,7 @@ struct Cli {
     #[arg(long)]
     public_listen_address: Option<std::net::IpAddr>,
 
+    /// Path to configuration.
     #[arg(long, default_value = "janitor.conf")]
     config: PathBuf,
 
@@ -52,6 +54,7 @@ struct Cli {
     #[arg(long)]
     gcp_logging: bool,
 
+    /// Enable debug logging.
     #[arg(long)]
     debug: bool,
 

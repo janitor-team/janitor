@@ -40,9 +40,11 @@ struct Args {
     require_declared: bool,
 
     #[clap(long)]
+    /// Run apt update in the session first
     apt_update: bool,
 
     #[clap(long)]
+    /// Run apt dist-upgrade in the session first
     apt_dist_upgrade: bool,
 
     #[command(flatten)]
