@@ -29,6 +29,8 @@ utoipa.workspace = true
 utoipa-axum.workspace = true
 
 [dev-dependencies]
+janitor = { path = "..", features = ["testing"] }
 janitor-service = { workspace = true, features = ["testing"] }
 tower = { workspace = true, features = ["util"] }
 http-body-util = "0.1"
+serial_test = "3"

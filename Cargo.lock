@@ -3166,6 +3166,7 @@ dependencies = [
  "redis 1.7.0",
  "serde",
  "serde_json",
+ "serial_test 3.5.0",
  "silver-platter",
  "sqlx",
  "tempfile",
