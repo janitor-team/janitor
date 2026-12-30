@@ -321,6 +321,28 @@ async fn post_codebases_with_a_bad_entry_stores_none() {
 }
 
 #[tokio::test]
+async fn post_codebases_rejects_branch_of_other_codebase() {
+    let Some((app, state)) = setup().await else {
+        eprintln!("skipping: no test resources");
+        return;
+    };
+    let other = CodebaseUpload {
+        name: Some(CodebaseName::new("other").unwrap()),
+        ..full_upload()
+    };
+    assert_eq!(
+        post_codebases(&app, &[full_upload(), other]).await,
+        (
+            StatusCode::CONFLICT,
+            json!({
+                "reason": "codebase other has the same branch URL and subpath as another codebase"
+            })
+        )
+    );
+    assert_eq!(state.database.get_codebases().await.unwrap(), vec![]);
+}
+
+#[tokio::test]
 async fn post_codebases_rejects_javascript_web_url() {
     let Some((app, state)) = setup().await else {
         eprintln!("skipping: no test resources");

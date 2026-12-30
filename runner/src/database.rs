@@ -13,6 +13,17 @@ use sqlx::postgres::types::PgInterval;
 use sqlx::PgPool;
 use std::collections::HashMap;
 
+/// Error storing uploaded codebases.
+#[derive(Debug, thiserror::Error)]
+pub enum UploadCodebasesError {
+    /// Another codebase has the same branch URL and subpath.
+    #[error("codebase {} has the same branch URL and subpath as another codebase", .0.as_ref().map_or("without a name", |n| n.as_str()))]
+    DuplicateBranch(Option<CodebaseName>),
+    /// The database query failed.
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+}
+
 /// Wire-shape of a queue row joined against `codebase`, used by both
 /// scoring lookups and single-item fetches. Kept next to those
 /// callers so column drift is a single compile-time fix.
@@ -1364,7 +1375,10 @@ INSERT INTO run (
 
     /// Upload/update codebases, then queue the candidates of existing ones whose
     /// branch URL or subpath changed.
-    pub async fn upload_codebases(&self, codebases: &[CodebaseUpload]) -> Result<(), sqlx::Error> {
+    pub async fn upload_codebases(
+        &self,
+        codebases: &[CodebaseUpload],
+    ) -> Result<(), UploadCodebasesError> {
         let mut tx = self.pool().begin().await?;
         let mut changed = Vec::new();
 
@@ -1406,7 +1420,15 @@ INSERT INTO run (
             .bind(codebase.value)
             .bind(&codebase.web_url)
             .fetch_one(&mut *tx)
-            .await?;
+            .await
+            .map_err(|e| match e {
+                sqlx::Error::Database(db)
+                    if db.constraint() == Some("codebase_branch_url_subpath_key") =>
+                {
+                    UploadCodebasesError::DuplicateBranch(codebase.name.clone())
+                }
+                e => e.into(),
+            })?;
             if let (Some(name), Some(true)) = row {
                 if !changed.contains(&name) {
                     changed.push(name);

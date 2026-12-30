@@ -1,6 +1,6 @@
 use crate::{
-    get_builder, metrics::MetricsCollector, ActiveRun, AppState, Backchannel, BuilderResult,
-    CampaignConfig, QueueItem,
+    database::UploadCodebasesError, get_builder, metrics::MetricsCollector, ActiveRun, AppState,
+    Backchannel, BuilderResult, CampaignConfig, QueueItem,
 };
 use axum::{
     extract::{DefaultBodyLimit, Multipart, Path, Query, State},
@@ -907,7 +907,8 @@ fn is_linkable_url(url: &url::Url) -> bool {
 }
 
 /// `POST /codebases` -- bulk upsert codebases. Returns 200 with an
-/// empty object on success, or 400 for a `web_url` the site cannot link to.
+/// empty object on success, 400 for a `web_url` the site cannot link to, or
+/// 409 for a branch that another codebase already has.
 #[utoipa::path(
     post,
     path = "/codebases",
@@ -915,6 +916,7 @@ fn is_linkable_url(url: &url::Url) -> bool {
     responses(
         (status = 200, description = "Codebases were stored", body = EmptyResponse),
         (status = 400, description = "A `web_url` the site cannot link to", body = ReasonResponse),
+        (status = 409, description = "Another codebase has the same branch URL and subpath", body = ReasonResponse),
         (status = 500, description = "Database error", body = ErrorResponse),
     )
 )]
@@ -935,6 +937,9 @@ async fn update_codebases(
 
     match state.database.upload_codebases(&codebases).await {
         Ok(()) => Json(EmptyResponse {}).into_response(),
+        Err(e @ UploadCodebasesError::DuplicateBranch(_)) => {
+            reason(StatusCode::CONFLICT, e.to_string())
+        }
         Err(e) => {
             log::error!("Failed to upload codebases: {}", e);
             db_error()
