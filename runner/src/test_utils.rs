@@ -12,6 +12,7 @@ use crate::{
     AppState,
 };
 use janitor::database::Database;
+use janitor::redis::{RedisConfig, RedisManager};
 pub use janitor::test_utils::{TestDatabase, TestDatabaseConfig, TestSchema};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -188,22 +189,14 @@ pub async fn create_test_app_state_with_config(
 
     let redis_url =
         std::env::var("TEST_REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_string());
-    let redis_client = redis::Client::open(redis_url.clone())
+    let redis = RedisManager::new(RedisConfig::new(redis_url.clone()))
         .map_err(|e| format!("Failed to open test redis at {}: {}", redis_url, e))?;
-    let mut conn = redis_client
-        .get_multiplexed_async_connection()
+    redis
+        .health_check()
         .await
         .map_err(|e| format!("Test redis at {} not reachable: {}", redis_url, e))?;
-    let _: String = redis::cmd("PING")
-        .query_async(&mut conn)
-        .await
-        .map_err(|e| format!("Test redis PING failed: {}", e))?;
 
-    Ok(assemble_app_state(
-        runner_db_arc,
-        redis_client,
-        config_builder,
-    ))
+    Ok(assemble_app_state(runner_db_arc, redis, config_builder))
 }
 
 /// Build an `AppState` whose database and Redis are never connected.
@@ -222,25 +215,23 @@ pub fn create_offline_test_app_state_with_config(
 ) -> Arc<AppState> {
     let pool = PgPool::connect_lazy("postgresql://localhost:1/unused")
         .expect("static database URL parses");
-    let redis_client = redis::Client::open("redis://127.0.0.1:1").expect("static redis URL parses");
-    assemble_app_state(
-        Arc::new(RunnerDatabase::new(pool)),
-        redis_client,
-        config_builder,
-    )
+    let redis = RedisManager::new(RedisConfig::new("redis://127.0.0.1:1"))
+        .expect("static redis URL parses");
+    assemble_app_state(Arc::new(RunnerDatabase::new(pool)), redis, config_builder)
 }
 
 /// Build a test `AppState` around `test_db` whose Redis is never
 /// reachable, so no run is ever active.
 pub fn create_test_app_state_without_redis(test_db: TestDatabase) -> Arc<AppState> {
     let runner_db = RunnerDatabase::from_database(into_janitor_database(test_db));
-    let redis_client = redis::Client::open("redis://127.0.0.1:1").expect("static redis URL parses");
-    assemble_app_state(Arc::new(runner_db), redis_client, TestConfigBuilder::new())
+    let redis = RedisManager::new(RedisConfig::new("redis://127.0.0.1:1"))
+        .expect("static redis URL parses");
+    assemble_app_state(Arc::new(runner_db), redis, TestConfigBuilder::new())
 }
 
 fn assemble_app_state(
     runner_db_arc: Arc<RunnerDatabase>,
-    redis_client: redis::Client,
+    redis: RedisManager,
     mut config_builder: TestConfigBuilder,
 ) -> Arc<AppState> {
     let log_manager = Arc::new(janitor::logs::LogFileManager::in_memory());
@@ -264,7 +255,7 @@ fn assemble_app_state(
     let auth_service = Arc::new(WorkerAuthService::new(runner_db_arc.clone()));
 
     let active_runs = crate::active_runs::ActiveRunStore::with_key(
-        redis_client,
+        redis,
         format!("runner:active-runs:test:{}", uuid::Uuid::new_v4().simple()),
     );
 

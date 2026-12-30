@@ -937,7 +937,10 @@ mod tests {
             .connect_lazy("postgresql://localhost/unused")
             .unwrap();
         let store = crate::active_runs::ActiveRunStore::with_key(
-            redis::Client::open("redis://127.0.0.1:1").unwrap(),
+            janitor::redis::RedisManager::new(janitor::redis::RedisConfig::new(
+                "redis://127.0.0.1:1",
+            ))
+            .unwrap(),
             "unused".to_string(),
         );
         let mut watchdog = Watchdog::new(

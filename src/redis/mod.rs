@@ -48,7 +48,7 @@ impl RedisConfig {
 
 /// Redis manager holding a single, self-reconnecting connection that is
 /// shared by every clone.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct RedisManager {
     client: Arc<Client>,
     config: Arc<RedisConfig>,

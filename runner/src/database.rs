@@ -3,6 +3,7 @@
 use crate::{BuilderResult, JanitorResult};
 use breezyshim::RevisionId;
 use chrono::{DateTime, Duration, Utc};
+use janitor::redis::{RedisConfig, RedisManager};
 use janitor::state::ResultTag;
 use janitor_types::api::runner::CodebaseUpload;
 use janitor_types::VcsType;
@@ -215,7 +216,7 @@ impl RunnerDatabase {
     }
 
     /// Create a new database manager with Redis support.
-    pub fn new_with_redis(pool: PgPool, redis: redis::Client) -> Self {
+    pub fn new_with_redis(pool: PgPool, redis: RedisManager) -> Self {
         Self {
             shared_db: janitor::database::Database::from_pool_with_redis(pool, redis),
         }
@@ -227,11 +228,8 @@ impl RunnerDatabase {
         redis_url: Option<String>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let shared_db = if let Some(url) = redis_url {
-            // Use shared RedisManager instead of direct Redis client
-            let redis_config = janitor::redis::RedisConfig::new(url);
-            let redis_manager = janitor::redis::RedisManager::new(redis_config)?;
-            let redis_client = redis_manager.client().as_ref().clone();
-            janitor::database::Database::from_pool_with_redis(pool, redis_client)
+            let redis = RedisManager::new(RedisConfig::new(url))?;
+            janitor::database::Database::from_pool_with_redis(pool, redis)
         } else {
             janitor::database::Database::from_pool(pool)
         };
@@ -252,8 +250,8 @@ impl RunnerDatabase {
         self.shared_db.pool()
     }
 
-    /// Get a reference to the Redis client if available.
-    pub fn redis(&self) -> Option<&redis::Client> {
+    /// Get a reference to the Redis manager if available.
+    pub fn redis(&self) -> Option<&RedisManager> {
         self.shared_db.redis()
     }
 
@@ -967,8 +965,8 @@ INSERT INTO run (
         host: &str,
         retry_after: DateTime<Utc>,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        if let Some(redis_client) = self.redis() {
-            let mut conn = redis_client.get_multiplexed_async_connection().await?;
+        if let Some(redis) = self.redis() {
+            let mut conn = redis.get_connection_manager().await?;
             let _: () = conn
                 .hset("rate-limit-hosts", host, retry_after.to_rfc3339())
                 .await?;
@@ -982,8 +980,8 @@ INSERT INTO run (
     ) -> Result<HashMap<String, DateTime<Utc>>, Box<dyn std::error::Error + Send + Sync>> {
         let mut result = HashMap::new();
 
-        if let Some(redis_client) = self.redis() {
-            let mut conn = redis_client.get_multiplexed_async_connection().await?;
+        if let Some(redis) = self.redis() {
+            let mut conn = redis.get_connection_manager().await?;
             let hosts: HashMap<String, String> = conn.hgetall("rate-limit-hosts").await?;
 
             let now = Utc::now();
@@ -1006,8 +1004,8 @@ INSERT INTO run (
     ) -> Result<Vec<i64>, Box<dyn std::error::Error + Send + Sync>> {
         let mut result = Vec::new();
 
-        if let Some(redis_client) = self.redis() {
-            let mut conn = redis_client.get_multiplexed_async_connection().await?;
+        if let Some(redis) = self.redis() {
+            let mut conn = redis.get_connection_manager().await?;
             let items: Vec<String> = conn.hkeys("assigned-queue-items").await?;
 
             for item in items {
@@ -1027,8 +1025,8 @@ INSERT INTO run (
         worker_name: &str,
         log_id: &RunId,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        if let Some(redis_client) = self.redis() {
-            let mut conn = redis_client.get_multiplexed_async_connection().await?;
+        if let Some(redis) = self.redis() {
+            let mut conn = redis.get_connection_manager().await?;
 
             // Store assignment with worker info and timestamp
             let assignment_info = AssignmentInfo {
@@ -1075,8 +1073,8 @@ INSERT INTO run (
         channel: &str,
         payload: &serde_json::Value,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        if let Some(redis_client) = self.redis() {
-            let mut conn = redis_client.get_multiplexed_async_connection().await?;
+        if let Some(redis) = self.redis() {
+            let mut conn = redis.get_connection_manager().await?;
             let body = serde_json::to_string(payload)?;
             let _: () = conn.publish(channel, body).await?;
         }
@@ -1088,8 +1086,8 @@ INSERT INTO run (
         &self,
         queue_id: i64,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        if let Some(redis_client) = self.redis() {
-            let mut conn = redis_client.get_multiplexed_async_connection().await?;
+        if let Some(redis) = self.redis() {
+            let mut conn = redis.get_connection_manager().await?;
 
             if let Ok(assignment_info_str) = conn
                 .hget::<&str, String, String>("assigned-queue-items", queue_id.to_string())
@@ -1253,8 +1251,8 @@ INSERT INTO run (
         // "relation 'active_run' does not exist"; removed.
 
         // Clean up old rate limit entries from Redis
-        if let Some(redis_client) = self.redis() {
-            if let Ok(mut conn) = redis_client.get_multiplexed_async_connection().await {
+        if let Some(redis) = self.redis() {
+            if let Ok(mut conn) = redis.get_connection_manager().await {
                 let hosts: HashMap<String, String> =
                     conn.hgetall("rate-limit-hosts").await.unwrap_or_default();
                 let now = Utc::now();
@@ -1742,7 +1740,7 @@ impl RunnerDatabase {
         worker_name: &str,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         if let Some(redis) = self.redis() {
-            let mut conn = redis.get_multiplexed_async_connection().await?;
+            let mut conn = redis.get_connection_manager().await?;
             let key = format!("worker:last_seen:{}", worker_name);
             let timestamp = chrono::Utc::now().timestamp();
             let _: () = redis::cmd("SET")
@@ -1781,7 +1779,7 @@ impl RunnerDatabase {
         let mut last_seen_map = HashMap::new();
 
         if let Some(redis) = self.redis() {
-            let mut conn = redis.get_multiplexed_async_connection().await?;
+            let mut conn = redis.get_connection_manager().await?;
 
             let keys: Vec<String> = redis::cmd("KEYS")
                 .arg("worker:last_seen:*")
