@@ -38,7 +38,13 @@ from breezy.revision import NULL_REVISION
 from marshmallow import Schema, ValidationError, fields, validate
 from yarl import URL
 
-from janitor import version_string
+from janitor import (
+    CAMPAIGN_REGEX,
+    CODEBASE_REGEX,
+    FILENAME_REGEX,
+    RUN_ID_REGEX,
+    version_string,
+)
 from janitor.config import Config
 
 from .. import tracing
@@ -108,7 +114,10 @@ def _requester(request):
 @form_schema(PublishRequestSchema())
 @response_schema(PublishResultSchema(), 202, description="publish started")
 @response_schema(PublishResultSchema(), 200, description="nothing to publish")
-@routes.post("/{campaign}/c/{codebase}/publish", name="codebase-publish")
+@routes.post(
+    f"/{{campaign:{CAMPAIGN_REGEX}}}/c/{{codebase:{CODEBASE_REGEX}}}/publish",
+    name="codebase-publish",
+)
 async def handle_publish(request):
     check_logged_in(request)
     if not is_publisher(request):
@@ -221,7 +230,10 @@ async def schedule_answer(request, resp, what, default_page):
 @docs(summary="Schedule a codebase")
 @form_schema(ScheduleRequestSchema())
 @response_schema(ScheduleResultSchema())
-@routes.post("/{campaign}/c/{codebase}/schedule", name="codebase-schedule")
+@routes.post(
+    f"/{{campaign:{CAMPAIGN_REGEX}}}/c/{{codebase:{CODEBASE_REGEX}}}/schedule",
+    name="codebase-schedule",
+)
 async def handle_codebase_schedule(request):
     check_logged_in(request)
     codebase = request.match_info["codebase"]
@@ -244,7 +256,9 @@ class MergeProposalSchema(Schema):
 
 @docs(summary="List merge proposals for a campaign")
 @response_schema(MergeProposalSchema(many=True))
-@routes.get("/{campaign}/merge-proposals", name="campaign-merge-proposals")
+@routes.get(
+    f"/{{campaign:{CAMPAIGN_REGEX}}}/merge-proposals", name="campaign-merge-proposals"
+)
 async def handle_campaign_merge_proposal_list(request):
     campaign = request.match_info["campaign"]
 
@@ -257,7 +271,9 @@ async def handle_campaign_merge_proposal_list(request):
 
 @docs(summary="List merge proposals for a codebase")
 @response_schema(MergeProposalSchema(many=True))
-@routes.get("/c/{codebase}/merge-proposals", name="codebase-merge-proposals")
+@routes.get(
+    f"/c/{{codebase:{CODEBASE_REGEX}}}/merge-proposals", name="codebase-merge-proposals"
+)
 async def handle_codebase_merge_proposal_list(request):
     codebase = request.match_info["codebase"]
     url = URL(request.app["publisher_url"]) / "c" / codebase / "merge-proposals"
@@ -313,7 +329,7 @@ class RunDiffQuerySchema(Schema):
     responses={"200": {"description": "the diff"}},
 )
 @querystring_schema(RunDiffQuerySchema())
-@routes.get("/run/{run_id}/diff", name="run-diff")
+@routes.get(f"/run/{{run_id:{RUN_ID_REGEX}}}/diff", name="run-diff")
 async def handle_diff(request):
     return await serve_run_diff(request, request.match_info["run_id"])
 
@@ -403,7 +419,10 @@ class ArchiveDiffUnavailableSchema(Schema):
 )
 @querystring_schema(ArchiveDiffQuerySchema())
 @response_schema(ArchiveDiffUnavailableSchema(), 404, description="diff unavailable")
-@routes.get("/run/{run_id}/{kind:debdiff|diffoscope}", name="run-archive-diff")
+@routes.get(
+    f"/run/{{run_id:{RUN_ID_REGEX}}}/{{kind:debdiff|diffoscope}}",
+    name="run-archive-diff",
+)
 async def handle_archive_diff(request):
     run_id = request.match_info["run_id"]
     kind = request.match_info["kind"]
@@ -452,7 +471,7 @@ async def handle_archive_diff(request):
     summary="List the log files of a run",
     responses={"200": {"description": "array of log file names"}},
 )
-@routes.get("/run/{run_id}/logs", name="run-logs")
+@routes.get(f"/run/{{run_id:{RUN_ID_REGEX}}}/logs", name="run-logs")
 async def handle_run_logs(request):
     run_id = request.match_info["run_id"]
     url = URL(request.app["runner_url"]) / "log" / run_id
@@ -479,7 +498,10 @@ async def handle_run_logs(request):
     produces=["text/plain"],
     responses={"200": {"description": "the log file"}},
 )
-@routes.get("/run/{run_id}/logs/{filename}", name="run-log-file")
+@routes.get(
+    f"/run/{{run_id:{RUN_ID_REGEX}}}/logs/{{filename:{FILENAME_REGEX}}}",
+    name="run-log-file",
+)
 async def handle_run_log_file(request):
     return await serve_run_log(
         request, request.match_info["run_id"], request.match_info["filename"]
@@ -506,7 +528,7 @@ class RunSchema(Schema):
 
 @docs()
 @response_schema(RunSchema())
-@routes.get("/run/{run_id}", name="run")
+@routes.get(f"/run/{{run_id:{RUN_ID_REGEX}}}", name="run")
 async def handle_run(request):
     run_id = request.match_info["run_id"]
     span = tracing.request_span(request)

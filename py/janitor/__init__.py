@@ -46,6 +46,10 @@ def set_user_agent(user_agent):
 
 CAMPAIGN_REGEX = "[a-z0-9-]+"
 CODEBASE_REGEX = "[a-z0-9][a-z0-9+.-]+"
+RUN_ID_REGEX = "[a-zA-Z0-9_-]+"
+PUBLISH_ID_REGEX = "[a-zA-Z0-9_-]+"
+CHANGE_SET_REGEX = "[a-zA-Z0-9_-]+"
+FILENAME_REGEX = r"(?!\.\.?(?:/|$))[^/%\x00-\x1f\x7f]+"
 
 
 def splitout_env(command):

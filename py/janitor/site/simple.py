@@ -33,7 +33,7 @@ from aiohttp.web_urldispatcher import URL
 from aiohttp_openmetrics import metrics_middleware
 from jinja2 import select_autoescape
 
-from .. import CODEBASE_REGEX, state, tracing
+from .. import CODEBASE_REGEX, FILENAME_REGEX, RUN_ID_REGEX, state, tracing
 from ..config import Config
 from ..vcs import VcsManager, get_vcs_managers_from_config
 from . import DEFAULT_SITE_TITLE, TEMPLATE_ENV, read_run_log, template_loader
@@ -561,11 +561,8 @@ async def create_app(
     )
 
     app.router.add_get(
-        "/{campaign:"
-        + CAMPAIGN_REGEX
-        + "}/pkg/{pkg:"
-        + CODEBASE_REGEX
-        + "}/{run_id}/{filename:.+}",
+        f"/{{campaign:{CAMPAIGN_REGEX}}}/pkg/{{pkg:{CODEBASE_REGEX}}}"
+        f"/{{run_id:{RUN_ID_REGEX}}}/{{filename:{FILENAME_REGEX}}}",
         handle_result_file,
         name="result-file",
     )
@@ -585,12 +582,12 @@ async def create_app(
         name="generic-codebase-query-redirect",
     )
     app.router.add_get(
-        "/{campaign:" + CAMPAIGN_REGEX + "}/c/{codebase}/",
+        f"/{{campaign:{CAMPAIGN_REGEX}}}/c/{{codebase:{CODEBASE_REGEX}}}/",
         handle_generic_codebase,
         name="generic-codebase",
     )
     app.router.add_get(
-        "/{campaign:" + CAMPAIGN_REGEX + "}/c/{codebase}/{run_id}",
+        f"/{{campaign:{CAMPAIGN_REGEX}}}/c/{{codebase:{CODEBASE_REGEX}}}/{{run_id:{RUN_ID_REGEX}}}",
         handle_generic_codebase,
         name="generic-run",
     )

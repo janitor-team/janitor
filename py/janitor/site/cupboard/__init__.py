@@ -31,7 +31,15 @@ from marshmallow import Schema, fields, validate
 from webargs.aiohttpparser import use_kwargs
 from yarl import URL
 
-from janitor import CODEBASE_REGEX, tracing
+from janitor import (
+    CAMPAIGN_REGEX,
+    CHANGE_SET_REGEX,
+    CODEBASE_REGEX,
+    FILENAME_REGEX,
+    PUBLISH_ID_REGEX,
+    RUN_ID_REGEX,
+    tracing,
+)
 from janitor.artifacts import ArtifactsMissing
 from janitor.logs import LogRetrievalError
 from janitor.site import template_loader
@@ -259,7 +267,7 @@ async def handle_failure_stages(request):
         }
 
 
-@routes.get("/cupboard/result-codes/{code}", name="result-code")
+@routes.get("/cupboard/result-codes/{code:[a-z0-9][a-z0-9._-]*}", name="result-code")
 @html_template("cupboard/result-code.html", headers={"Vary": "Cookie"})
 async def handle_result_code(request):
     campaign = request.query.get("campaign")
@@ -301,7 +309,7 @@ async def handle_result_code(request):
         }
 
 
-@publisher_routes.get("/cupboard/publish/{id}", name="publish")
+@publisher_routes.get(f"/cupboard/publish/{{id:{PUBLISH_ID_REGEX}}}", name="publish")
 @html_template("cupboard/publish.html")
 async def handle_publish(request):
     id = request.match_info["id"]
@@ -372,6 +380,8 @@ async def handle_review_post(request, limit, required_only, publishable_only, **
     async with request.app["pool"].acquire() as conn:
         if "verdict" in form:
             verdict, review_comment = parse_review_form(form)
+            if not re.fullmatch(RUN_ID_REGEX, post["run_id"]):
+                raise web.HTTPNotFound(text=f"no run {post['run_id']}")
             try:
                 user = request["user"]["email"]
             except KeyError:
@@ -430,7 +440,10 @@ async def handle_review(request, limit, publishable_only, required_only):
     )
 
 
-@routes.get("/cupboard/c/{codebase}/{run_id}/", name="cupboard-run")
+@routes.get(
+    f"/cupboard/c/{{codebase:{CODEBASE_REGEX}}}/{{run_id:{RUN_ID_REGEX}}}/",
+    name="cupboard-run",
+)
 @html_template("cupboard/run.html", headers={"Vary": "Cookie"})
 async def handle_run(request):
     from ..common import get_run
@@ -508,7 +521,7 @@ async def handle_cupboard_start(request):
     return {"extra_cupboard_links": _extra_cupboard_links}
 
 
-@routes.get("/cupboard/cs/{id}/", name="cupboard-changeset")
+@routes.get(f"/cupboard/cs/{{id:{CHANGE_SET_REGEX}}}/", name="cupboard-changeset")
 @html_template("cupboard/changeset.html", headers={"Vary": "Cookie"})
 async def handle_changeset(request):
     span = tracing.request_span(request)
@@ -545,7 +558,7 @@ select * from change_set where exists (
     return {"changesets": cs}
 
 
-@routes.get("/cupboard/run/{run_id}/", name="cupboard-run-redirect")
+@routes.get(f"/cupboard/run/{{run_id:{RUN_ID_REGEX}}}/", name="cupboard-run-redirect")
 async def handle_run_redirect(request):
     run_id = request.match_info["run_id"]
 
@@ -593,7 +606,7 @@ async def handle_codebase_query_redirect(request):
     )
 
 
-@routes.get("/cupboard/c/{codebase}/", name="cupboard-codebase")
+@routes.get(f"/cupboard/c/{{codebase:{CODEBASE_REGEX}}}/", name="cupboard-codebase")
 @html_template("cupboard/codebase.html", headers={"Vary": "Cookie"})
 async def handle_codebase(request):
     async with request.app["pool"].acquire() as conn:
@@ -606,7 +619,9 @@ async def handle_campaign_list(request):
     return {"campaigns": request.app["config"].campaign}
 
 
-@routes.get("/cupboard/campaign/{campaign}/", name="cupboard-campaign")
+@routes.get(
+    f"/cupboard/campaign/{{campaign:{CAMPAIGN_REGEX}}}/", name="cupboard-campaign"
+)
 @html_template("cupboard/campaign.html", headers={"Vary": "Cookie"})
 async def handle_campaign(request):
     name = request.match_info["campaign"]
@@ -650,7 +665,7 @@ async def handle_merge_proposal(request):
 
 
 @routes.get(
-    "/cupboard/c/{codebase:" + CODEBASE_REGEX + "}/{run_id}/{filename:.+}",
+    f"/cupboard/c/{{codebase:{CODEBASE_REGEX}}}/{{run_id:{RUN_ID_REGEX}}}/{{filename:{FILENAME_REGEX}}}",
     name="cupboard-result-file",
 )
 async def handle_result_file(request):
@@ -757,7 +772,9 @@ def register_cupboard_link(title: str, shortlink: str) -> None:
     _extra_cupboard_links.append((title, shortlink))
 
 
-@routes.get("/cupboard/evaluate/{run_id}", name="cupboard-default-evaluate")
+@routes.get(
+    f"/cupboard/evaluate/{{run_id:{RUN_ID_REGEX}}}", name="cupboard-default-evaluate"
+)
 @html_template("cupboard/default-evaluate.html")
 async def handle_cupboard_evaluate(request):
     run_id = request.match_info["run_id"]

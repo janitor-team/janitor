@@ -44,7 +44,15 @@ from marshmallow import Schema, ValidationError, fields, validate
 from webargs.aiohttpparser import use_kwargs
 from yarl import URL
 
-from janitor import CAMPAIGN_REGEX, utcnow, version_string
+from janitor import (
+    CAMPAIGN_REGEX,
+    CODEBASE_REGEX,
+    FILENAME_REGEX,
+    PUBLISH_ID_REGEX,
+    RUN_ID_REGEX,
+    utcnow,
+    version_string,
+)
 
 from ... import tracing
 from .. import (
@@ -297,7 +305,9 @@ class ReprocessResultSchema(Schema):
 @docs(summary="Reprocess the logs of a run")
 @form_schema(ReprocessOptionsSchema())
 @response_schema(ReprocessResultSchema())
-@routes.post("/run/{run_id}/reprocess-logs", name="admin-reprocess-logs-run")
+@routes.post(
+    f"/run/{{run_id:{RUN_ID_REGEX}}}/reprocess-logs", name="admin-reprocess-logs-run"
+)
 async def handle_run_reprocess_logs(request):
     post = await request.post()
     run_id = request.match_info["run_id"]
@@ -461,7 +471,7 @@ class WorkerNameSchema(Schema):
 
 @docs(summary="Remove a worker")
 @response_schema(WorkerNameSchema())
-@routes.delete("/workers/{name}", name="admin-workers-delete")
+@routes.delete(r"/workers/{name:(?!\.\.?(?:/|$))[^/%]+}", name="admin-workers-delete")
 async def handle_workers_delete(request):
     check_admin(request)
     name = request.match_info["name"]
@@ -484,7 +494,7 @@ class ErrorSchema(Schema):
 @docs(summary="Reschedule a run")
 @form_schema(ScheduleRequestSchema())
 @response_schema(ScheduleResultSchema())
-@routes.post("/run/{run_id}/reschedule", name="run-reschedule")
+@routes.post(f"/run/{{run_id:{RUN_ID_REGEX}}}/reschedule", name="run-reschedule")
 async def handle_run_reschedule(request):
     check_logged_in(request)
     run_id = request.match_info["run_id"]
@@ -502,7 +512,9 @@ async def handle_run_reschedule(request):
 @docs(summary="Schedule a control run for a run")
 @form_schema(ScheduleRequestSchema())
 @response_schema(ScheduleResultSchema())
-@routes.post("/run/{run_id}/schedule-control", name="run-schedule-control")
+@routes.post(
+    f"/run/{{run_id:{RUN_ID_REGEX}}}/schedule-control", name="run-schedule-control"
+)
 async def handle_schedule_control(request):
     check_logged_in(request)
     run_id = request.match_info["run_id"]
@@ -631,7 +643,7 @@ class ReviewSchema(Schema):
 @docs(summary="Review a run")
 @form_schema(ReviewSchema())
 @response_schema(ReviewSchema())
-@routes.post("/run/{run_id}", name="run-update")
+@routes.post(f"/run/{{run_id:{RUN_ID_REGEX}}}", name="run-update")
 @use_kwargs(ReviewSchema(), locations=("form",))
 async def handle_run_post(request, verdict=None, review_comment=None):
     from ...review import store_review
@@ -673,7 +685,10 @@ async def handle_run_post(request, verdict=None, review_comment=None):
 @docs(summary="Review a run")
 @form_schema(ReviewSchema())
 @response_schema(ReviewSchema())
-@routes.post("/c/{codebase}/run/{run_id}", name="codebase-run-update")
+@routes.post(
+    f"/c/{{codebase:{CODEBASE_REGEX}}}/run/{{run_id:{RUN_ID_REGEX}}}",
+    name="codebase-run-update",
+)
 async def handle_codebase_run_post(request):
     return await handle_run_post(request)
 
@@ -740,7 +755,7 @@ async def handle_runner_status(request):
     produces=["application/json", "text/plain", "text/html"],
     responses={"200": {"description": "array of log file names"}},
 )
-@routes.get("/active-runs/{run_id}/log/", name="run-log-list")
+@routes.get(f"/active-runs/{{run_id:{RUN_ID_REGEX}}}/log/", name="run-log-list")
 async def handle_runner_log_index(request):
     run_id = request.match_info["run_id"]
     url = URL(request.app["runner_url"]) / "log" / run_id
@@ -775,7 +790,7 @@ async def handle_runner_log_index(request):
 @response_schema(ReasonSchema(), 404, description="run is not active")
 @response_schema(ErrorSchema(), 410, description="worker has no active run")
 @response_schema(ErrorSchema(), 501, description="kill not supported")
-@routes.post("/active-runs/{run_id}/kill", name="run-kill")
+@routes.post(f"/active-runs/{{run_id:{RUN_ID_REGEX}}}/kill", name="run-kill")
 async def handle_runner_kill(request):
     span = tracing.request_span(request)
     with span.new_child("check-admin"):
@@ -791,7 +806,10 @@ async def handle_runner_kill(request):
     produces=["text/plain"],
     responses={"200": {"description": "the log file"}},
 )
-@routes.get("/active-runs/{run_id}/log/{filename}", name="run-log")
+@routes.get(
+    f"/active-runs/{{run_id:{RUN_ID_REGEX}}}/log/{{filename:{FILENAME_REGEX}}}",
+    name="run-log",
+)
 async def handle_runner_log(request):
     run_id = request.match_info["run_id"]
     filename = request.match_info["filename"]
@@ -826,7 +844,7 @@ class PublishDetailsSchema(Schema):
 
 @docs(summary="Retrieve details of a publish attempt")
 @response_schema(PublishDetailsSchema())
-@routes.get("/publish/{publish_id}", name="publish-details")
+@routes.get(f"/publish/{{publish_id:{PUBLISH_ID_REGEX}}}", name="publish-details")
 async def handle_publish_id(request):
     publish_id = request.match_info["publish_id"]
     span = tracing.request_span(request)
@@ -908,7 +926,7 @@ async def handle_list_active_runs(request):
 
 @docs(summary="Retrieve an active run")
 @response_schema(ActiveRunSchema())
-@routes.get("/active-runs/{run_id}", name="active-run-get")
+@routes.get(f"/active-runs/{{run_id:{RUN_ID_REGEX}}}", name="active-run-get")
 async def handle_get_active_run(request):
     run_id = request.match_info["run_id"]
     span = tracing.request_span(request)

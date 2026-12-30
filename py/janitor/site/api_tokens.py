@@ -112,6 +112,6 @@ def setup_api_tokens(app):
     app.router.add_get("/api-tokens", handle_token_list, name="api-token-list")
     app.router.add_post("/api-tokens", handle_token_create, name="api-token-create")
     app.router.add_delete(
-        "/api-tokens/{hash}", handle_token_delete, name="api-token-delete"
+        "/api-tokens/{hash:[0-9a-f]+}", handle_token_delete, name="api-token-delete"
     )
-    app.router.add_post("/api-tokens/{hash}/delete", handle_token_delete)
+    app.router.add_post("/api-tokens/{hash:[0-9a-f]+}/delete", handle_token_delete)
