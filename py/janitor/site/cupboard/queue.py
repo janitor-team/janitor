@@ -24,6 +24,17 @@ import asyncpg
 from ... import utcnow
 from ...queue import Queue, QueueItem
 
+BUCKET_DESCRIPTIONS = {
+    "update-existing-mp": "Runs that update an open merge proposal",
+    "manual": "Runs that a user asked for",
+    "control": "Builds without changes, to compare other runs against",
+    "hook": "Runs for a push that a webhook reported",
+    "reschedule": "Runs that are repeated in bulk, such as after reprocessing logs",
+    "update-new-mp": "Runs to redo because publishing the previous one failed",
+    "missing-deps": "Runs that provide a dependency another run is missing",
+    "default": "Runs that the scheduler added",
+}
+
 
 def _naive_utc(ts: str) -> datetime:
     return datetime.fromisoformat(ts).astimezone(timezone.utc).replace(tzinfo=None)
@@ -113,6 +124,7 @@ async def write_queue(
         return {
             "queue": [x async for x in get_queue(db, queue, limit, offset)],
             "buckets": await queue.get_buckets(),
+            "bucket_descriptions": BUCKET_DESCRIPTIONS,
             "active_queue_ids": active_queue_ids,
             "processing": processing,
             "avoid_hosts": avoid_hosts,
