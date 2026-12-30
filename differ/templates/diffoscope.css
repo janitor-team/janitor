@@ -1,0 +1,195 @@
+body {
+  font-family: 'goudy old style', 'minion pro', 'bell mt', Georgia, 'Hiragino Mincho Pro', serif;
+  font-size: 17px;
+  background-color: #ffffff;
+  color: #000000;
+  margin: 0;
+  padding: 0;
+}
+
+div.plain-document {
+  width: 90%;
+  margin: 30px auto 0 auto;
+}
+
+div.body {
+  background-color: #ffffff;
+  color: #3e4349;
+  padding: 0 30px;
+}
+
+h1 {
+  font-family: 'Garamond', 'Georgia', serif;
+  font-weight: normal;
+  font-size: 200%;
+  color: #000000;
+  margin: 0 0 20px 0;
+}
+
+a {
+  color: #004b6b;
+  text-decoration: underline;
+}
+
+a:hover {
+  color: #6d4100;
+}
+
+a.headerlink {
+  color: #dddddd;
+  padding: 0 4px;
+  margin-left: 0.3em;
+  text-decoration: none;
+  visibility: hidden;
+}
+
+summary.diffheader:hover a.headerlink {
+  visibility: visible;
+}
+
+a.headerlink:hover {
+  color: #444444;
+  background-color: #eaeaea;
+}
+
+details.difference {
+  border: 1px solid #cccccc;
+  border-radius: 3px;
+  background-color: #ffffff;
+  padding: 0.5em 0.75em;
+  margin: 0.75em 0;
+}
+
+details.difference details.difference {
+  background-color: #fafafa;
+}
+
+summary.diffheader {
+  cursor: pointer;
+  padding: 0.2em 0;
+  font-family: 'Consolas', 'Menlo', 'Deja Vu Sans Mono', 'Bitstream Vera Sans Mono', monospace;
+  font-size: 0.9em;
+}
+
+summary.diffheader:target {
+  background-color: #faf3e8;
+}
+
+.source {
+  font-weight: bold;
+  color: #000000;
+}
+
+div.comment {
+  background-color: #eeeeee;
+  border: 1px solid #cccccc;
+  padding: 0.4em 0.6em;
+  margin: 0.5em 0;
+  font-style: italic;
+  font-size: 0.9em;
+}
+
+div.comment.multiline {
+  font-style: normal;
+  font-family: 'Consolas', 'Menlo', 'Deja Vu Sans Mono', 'Bitstream Vera Sans Mono', monospace;
+  white-space: pre-wrap;
+}
+
+div.diff-table-wrapper {
+  overflow-x: auto;
+  margin: 0.5em 0;
+}
+
+table.diff {
+  width: 100%;
+  border-collapse: collapse;
+  border: 1px solid #dddddd;
+  font-family: 'Consolas', 'Menlo', 'Deja Vu Sans Mono', 'Bitstream Vera Sans Mono', monospace;
+  font-size: 0.8em;
+  table-layout: fixed;
+}
+
+table.diff td {
+  padding: 1px 6px;
+  vertical-align: top;
+}
+
+.colines {
+  width: 3.5em;
+}
+
+.coldiff {
+  width: calc(50% - 3.5em);
+}
+
+td.diffline {
+  color: #757575;
+  text-align: right;
+  user-select: none;
+  border-right: 1px solid #e5e5e5;
+  background-color: #f8f8f8;
+}
+
+td.diffpresent {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+tr.diffhunk td {
+  background-color: #eef2f7;
+  color: #555555;
+  font-style: italic;
+  border-top: 1px solid #d8dee6;
+  border-bottom: 1px solid #d8dee6;
+}
+
+tr.diffunmodified td.diffpresent {
+  background-color: #ffffff;
+}
+
+tr.diffdeleted td.diffpresent {
+  background-color: #ffeef0;
+  color: #a00000;
+}
+
+tr.diffadded td.diffpresent {
+  background-color: #e6ffed;
+  color: #007e00;
+}
+
+tr.diffchanged td.diffpresent {
+  background-color: #fffbdd;
+}
+
+tr.diffchanged del {
+  background-color: #fdb8c0;
+  color: #a00000;
+  text-decoration: none;
+}
+
+tr.diffchanged ins {
+  background-color: #acf2bd;
+  color: #007e00;
+  text-decoration: none;
+}
+
+tr.diffcomment td {
+  background-color: #f5f5f5;
+  color: #555555;
+  font-style: italic;
+}
+
+div.diff-truncated,
+tr.diff-truncated td {
+  background-color: #ffee99;
+  border-left: 4px solid #a36900;
+  padding: 0.4em 0.6em;
+  color: #3e4349;
+}
+
+div.footer {
+  margin: 20px calc(5% + 30px) 30px;
+  font-size: 14px;
+  color: #757575;
+  text-align: right;
+}

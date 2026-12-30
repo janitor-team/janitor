@@ -1,0 +1,53 @@
+<details class="difference" open>
+  <summary class="diffheader" id="{{ anchor }}">
+    {% if same_source -%}
+    <span class="source">{{ source1 }}</span>
+    {%- else -%}
+    <span class="source">{{ source1 }}</span> vs. <span class="source">{{ source2 }}</span>
+    {%- endif -%}
+    <a class="headerlink" href="#{{ anchor }}" title="Permalink to this difference">&para;</a>
+  </summary>
+  {% if !comments.is_empty() -%}
+  <div class="comment{% if comments.len() > 1 %} multiline{% endif %}">{% for comment in comments %}{% if !loop.first %}
+{% endif %}{{ comment }}{% endfor %}</div>
+  {%- endif %}
+  {% if let Some(table) = diff -%}
+  <div class="diff-table-wrapper">
+    <table class="diff">
+      <colgroup>
+        <col class="colines" />
+        <col class="coldiff" />
+        <col class="colines" />
+        <col class="coldiff" />
+      </colgroup>
+      <tbody>
+        {% for row in table.rows -%}
+        {% match row -%}
+        {% when HtmlDiffRow::Hunk with { off1, len1, off2, len2 } -%}
+        <tr class="diffhunk"><td colspan="2">Offset {{ off1 }}, {{ len1 }} lines modified</td><td colspan="2">Offset {{ off2 }}, {{ len2 }} lines modified</td></tr>
+        {% when HtmlDiffRow::Unmodified with { line1, line2, text } -%}
+        <tr class="diffunmodified"><td class="diffline">{{ line1 }}</td><td class="diffpresent">{{ text }}</td><td class="diffline">{{ line2 }}</td><td class="diffpresent">{{ text }}</td></tr>
+        {% when HtmlDiffRow::Deleted with { line1, text } -%}
+        <tr class="diffdeleted"><td class="diffline">{{ line1 }}</td><td class="diffpresent">{{ text }}</td><td colspan="2">&nbsp;</td></tr>
+        {% when HtmlDiffRow::Added with { line2, text } -%}
+        <tr class="diffadded"><td colspan="2">&nbsp;</td><td class="diffline">{{ line2 }}</td><td class="diffpresent">{{ text }}</td></tr>
+        {% when HtmlDiffRow::Changed with { line1, left, line2, right } -%}
+        <tr class="diffchanged"><td class="diffline">{{ line1 }}</td><td class="diffpresent">{{ left.prefix }}{% if !left.changed.is_empty() %}<del>{{ left.changed }}</del>{% endif %}{{ left.suffix }}</td><td class="diffline">{{ line2 }}</td><td class="diffpresent">{{ right.prefix }}{% if !right.changed.is_empty() %}<ins>{{ right.changed }}</ins>{% endif %}{{ right.suffix }}</td></tr>
+        {% when HtmlDiffRow::Comment with (text) -%}
+        <tr class="diffcomment"><td colspan="4">{{ text }}</td></tr>
+        {% endmatch -%}
+        {% endfor -%}
+        {% if table.truncated -%}
+        <tr class="diff-truncated"><td colspan="4">Max diff block lines reached; remaining lines not shown.</td></tr>
+        {% endif -%}
+      </tbody>
+    </table>
+  </div>
+  {%- endif %}
+  {% for child in children -%}
+  {{ child }}
+  {% endfor -%}
+  {% if truncated_children -%}
+  <div class="diff-truncated">Max HTML report size reached.</div>
+  {% endif -%}
+</details>
