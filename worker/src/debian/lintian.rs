@@ -7,6 +7,7 @@ use std::str;
 #[derive(Debug)]
 pub enum Error {
     LintianFailed(std::io::Error),
+    LintianExited(std::process::ExitStatus, String),
     LintianOutputInvalid(String),
 }
 
@@ -14,6 +15,9 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match *self {
             Error::LintianFailed(ref e) => write!(f, "Lintian failed: {}", e),
+            Error::LintianExited(status, ref stderr) => {
+                write!(f, "Lintian failed with {}: {}", status, stderr)
+            }
             Error::LintianOutputInvalid(ref e) => write!(f, "Lintian output invalid: {}", e),
         }
     }
@@ -139,6 +143,20 @@ pub fn run_lintian(
         }
     };
 
+    parse_lintian_process_output(&lintian_output)
+}
+
+fn parse_lintian_process_output(lintian_output: &Output) -> Result<LintianResult, Error> {
+    // Lintian also fails if it found problems, but then it does print them.
+    if !lintian_output.status.success() && lintian_output.stdout.trim_ascii().is_empty() {
+        let stderr = str::from_utf8(&lintian_output.stderr)
+            .map_err(|e| Error::LintianOutputInvalid(e.to_string()))?;
+        return Err(Error::LintianExited(
+            lintian_output.status,
+            stderr.trim().to_string(),
+        ));
+    }
+
     let output_str = match str::from_utf8(&lintian_output.stdout) {
         Ok(s) => s,
         Err(e) => {
@@ -152,6 +170,32 @@ pub fn run_lintian(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_lintian_failure_without_output() {
+        let output = Command::new("sh")
+            .args(["-c", "echo 'No packages selected.' >&2; exit 1"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            parse_lintian_process_output(&output)
+                .unwrap_err()
+                .to_string(),
+            "Lintian failed with exit status: 1: No packages selected."
+        );
+    }
+
+    #[test]
+    fn test_lintian_failure_invalid_utf8_stderr() {
+        let mut output = Command::new("sh").args(["-c", "exit 1"]).output().unwrap();
+        output.stderr = vec![0xff];
+        assert_eq!(
+            parse_lintian_process_output(&output)
+                .unwrap_err()
+                .to_string(),
+            "Lintian output invalid: invalid utf-8 sequence of 1 bytes from index 0"
+        );
+    }
 
     #[test]
     fn test_parse_lintian_output() {
