@@ -96,6 +96,8 @@ on its own `--public-port`:
 - `/bzr/`: `janitor-bzr-store` (9930 by default), if using Bazaar
 - `/dists/`: `janitor-archive` (9915 by default), if serving the Debian apt
   archive
+- `/runner/`: `janitor-runner` (9919 by default), if workers connect through
+  the proxy
 - `/`: `janitor-site` (8090 by default), for everything else
 
 With nginx:
@@ -121,6 +123,11 @@ location /dists/ {
     proxy_set_header Host $http_host;
 }
 
+location /runner/ {
+    proxy_pass http://localhost:9919;
+    proxy_set_header Host $http_host;
+}
+
 location / {
     proxy_pass http://localhost:8090;
     proxy_set_header Host $http_host;
@@ -130,9 +137,10 @@ location / {
 }
 ```
 
-Drop the `/git/`, `/bzr/` or `/dists/` blocks for any of those services you
-are not running. If the git store is not at `/git/` under the external URL,
-pass its public URL to `janitor-site` and `janitor-cupboard` with `--git-url`.
+Drop the `/git/`, `/bzr/`, `/dists/` or `/runner/` blocks for any of those
+services you don't need. If the git store is not at `/git/` under the external
+URL, pass its public URL to `janitor-site` and `janitor-cupboard` with
+`--git-url`.
 
 Pass the same `--external-url` to `janitor-site` and `janitor-cupboard`: the
 cupboard relies on the site for logging in, live updates, raw diffs and

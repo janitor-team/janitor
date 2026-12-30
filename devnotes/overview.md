@@ -21,6 +21,8 @@ for exposure to the internet. In particular:
  * janitor-git-store: /git
  * janitor-bzr-store: /bzr
  * janitor-archive: /dists
+ * janitor-cupboard: /cupboard
+ * janitor-site: everything else
 
 ## The runner
 

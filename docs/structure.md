@@ -4,7 +4,7 @@
 - `./helpers/*` - all need to run inside of a janitor deployment (and talk to the database, etc) by an admin.
 - `sieve/` - a Sieve filter and notes for passing notification mail to `janitor-mail-filter`, so that a merge proposal's status is refreshed as soon as a merge proposal changes.
 - `examples/janitor.rules` - Prometheus alerting rules for the services.
-- `janitor-admin` - admin CLI that talks to a running janitor site over its public HTTP API. Run with `cargo run --bin janitor-admin -- <args>`.
+- `janitor-admin` - admin CLI that talks to a running janitor site and cupboard over their public HTTP APIs. Run with `cargo run --bin janitor-admin -- <args>`.
   - `worker list` - list registered workers with their run counts
   - `worker add <name> [--link <url>]` - register a new worker; prints the generated password, shown once
   - `worker delete <name>` - remove a worker
