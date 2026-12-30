@@ -27,7 +27,9 @@ use crate::web_utils::MetricsPath;
 use janitor_types::CodebaseName;
 
 /// The URL path that loggerhead's assets are served under.
-pub const STATIC_PREFIX: &str = "/bzr/static";
+pub fn static_prefix(path_prefix: &str) -> String {
+    format!("{path_prefix}/static")
+}
 
 /// Number of codebases to keep a router for.
 const MAX_ROUTERS: NonZeroUsize = NonZeroUsize::new(100).unwrap();
@@ -66,6 +68,7 @@ impl BrowseRouters {
         codebase: &CodebaseName,
         repo_path: &std::path::Path,
         static_dir: &std::path::Path,
+        path_prefix: &str,
     ) -> Arc<axum::Router> {
         if let Some(r) = self.get(codebase) {
             return r;
@@ -77,8 +80,8 @@ impl BrowseRouters {
             static_dir.to_path_buf(),
             false,
             None,
-            format!("/bzr/{}", codebase),
-            STATIC_PREFIX.to_string(),
+            format!("{path_prefix}/{codebase}"),
+            static_prefix(path_prefix),
         ));
         let router = Arc::new(loggerhead::app::build_router(lh_state));
         self.inner
@@ -96,7 +99,7 @@ fn split_codebase(path: &str) -> Result<CodebaseName> {
     CodebaseName::new(name).map_err(|e| BzrError::invalid_request(e.to_string()))
 }
 
-/// `GET /bzr/{codebase}/...`, the fallback of the router nested at `/bzr`.
+/// `GET /bzr/{codebase}/...`, the fallback of the router at the path prefix.
 pub async fn bzr_browse_handler(State(state): State<AppState>, req: Request) -> Response {
     let mut response = match split_codebase(req.uri().path()) {
         Ok(codebase) => dispatch(&state, &codebase, req).await.into_response(),
@@ -130,9 +133,12 @@ async fn dispatch(state: &AppState, codebase: &CodebaseName, mut req: Request) -
         }
     };
 
-    let router = state
-        .browse_routers
-        .get_or_build(codebase, &repo_path, &static_dir);
+    let router = state.browse_routers.get_or_build(
+        codebase,
+        &repo_path,
+        &static_dir,
+        &state.config.path_prefix,
+    );
 
     // Strip `/<codebase>` from the request URI so loggerhead's
     // routes (mounted at `/`, `/changes`, `/atom`, etc) match.

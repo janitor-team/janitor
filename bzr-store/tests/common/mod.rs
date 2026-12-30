@@ -33,6 +33,7 @@ pub fn build_config(tmp_dir: &std::path::Path, database_url: String) -> Config {
         public_bind: "127.0.0.1:0".parse().unwrap(),
         python_path: None,
         request_timeout: cfg.bzr.request_timeout,
+        path_prefix: cfg.bzr.path_prefix,
     };
     cfg.database = Some(janitor::shared_config::DatabaseConfig {
         url: database_url,

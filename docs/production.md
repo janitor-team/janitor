@@ -144,7 +144,7 @@ to leave out the pages about publishing.
 If the git store has a host name of its own, run it with `--path-prefix=/` and
 pass its URL to both as `--git-url`. If the codebases use another URL for it,
 e.g. one on an internal network, pass that as `--internal-git-url` and the
-public one is shown instead.
+public one is shown instead. The bzr store takes `--path-prefix` too.
 
 ## Web UI login
 
