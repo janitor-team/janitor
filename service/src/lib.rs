@@ -4,5 +4,6 @@
 pub mod content_negotiation;
 pub mod loggerhead;
 pub mod metrics;
+pub mod path_prefix;
 #[cfg(feature = "testing")]
 pub mod testing;

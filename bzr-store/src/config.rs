@@ -34,6 +34,10 @@ pub struct BzrConfig {
     /// Request timeout in seconds.
     #[serde(default = "default_request_timeout")]
     pub request_timeout: u64,
+
+    /// Path the public app serves its pages under, e.g. `/bzr`, or empty for the root.
+    #[serde(default = "default_path_prefix")]
+    pub path_prefix: String,
 }
 
 impl Default for BzrStoreConfig {
@@ -46,6 +50,7 @@ impl Default for BzrStoreConfig {
                 public_bind: "127.0.0.1:9930".parse().unwrap(),
                 python_path: None,
                 request_timeout: default_request_timeout(),
+                path_prefix: default_path_prefix(),
             },
         }
     }
@@ -95,6 +100,11 @@ impl std::ops::Deref for BzrStoreConfig {
 
 fn default_request_timeout() -> u64 {
     30
+}
+
+/// The path prefix if none is configured.
+pub fn default_path_prefix() -> String {
+    "/bzr".to_string()
 }
 
 pub use BzrStoreConfig as Config;

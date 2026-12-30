@@ -1,6 +1,7 @@
 //! Configuration for the git-store service.
 
 use janitor::shared_config::DatabaseConfig;
+use janitor_service::path_prefix::normalize_path_prefix;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -73,14 +74,6 @@ pub fn default_path_prefix() -> String {
     "/git".to_string()
 }
 
-/// Require a leading `/` and drop any trailing `/`, so `/` means the root.
-pub fn normalize_path_prefix(prefix: &str) -> Result<String, String> {
-    if !prefix.starts_with('/') {
-        return Err(format!("path prefix {:?} must start with /", prefix));
-    }
-    Ok(prefix.trim_end_matches('/').to_string())
-}
-
 fn deserialize_path_prefix<'de, D>(deserializer: D) -> Result<String, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -102,20 +95,6 @@ mod tests {
         assert_eq!(config.git.admin_port, 9421);
         assert_eq!(config.git.public_port, 9422);
         assert_eq!(config.git.path_prefix, "/git");
-    }
-
-    #[test]
-    fn test_normalize_path_prefix() {
-        assert_eq!(normalize_path_prefix("/git").unwrap(), "/git");
-        assert_eq!(
-            normalize_path_prefix("/janitor/git/").unwrap(),
-            "/janitor/git"
-        );
-        assert_eq!(normalize_path_prefix("/").unwrap(), "");
-        assert_eq!(
-            normalize_path_prefix("janitor/git").unwrap_err(),
-            "path prefix \"janitor/git\" must start with /"
-        );
     }
 
     #[test]

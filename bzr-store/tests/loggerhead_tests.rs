@@ -74,15 +74,27 @@ fn test_loggerhead_browse_known_codebase_renders() {
         let branch_path = tmp.path().join("foo");
         make_bzr_branch(&branch_path);
 
-        let cfg = build_config(tmp.path(), test_db_url(&test_db));
-        let (_admin, public) = create_applications(cfg, janitor_config_with_campaign())
-            .await
-            .unwrap();
+        for prefix in ["/bzr", "/janitor/bzr", ""] {
+            let mut cfg = build_config(tmp.path(), test_db_url(&test_db));
+            cfg.bzr.path_prefix = prefix.to_string();
+            let (_admin, public) = create_applications(cfg, janitor_config_with_campaign())
+                .await
+                .unwrap();
 
-        // loggerhead redirects the branch root to its changes page.
-        let resp = send(&public, get("/bzr/foo/")).await;
-        assert_eq!(resp.status(), StatusCode::TEMPORARY_REDIRECT);
-        assert_eq!(resp.headers()["Location"], "/bzr/foo/changes");
+            // loggerhead redirects the branch root to its changes page.
+            let resp = send(&public, get(&format!("{prefix}/foo/"))).await;
+            assert_eq!(resp.status(), StatusCode::TEMPORARY_REDIRECT);
+            assert_eq!(
+                resp.headers()["Location"].to_str().unwrap(),
+                format!("{prefix}/foo/changes")
+            );
+
+            let resp = send(&public, get(&format!("{prefix}/static/css/global.css"))).await;
+            assert_eq!(resp.status(), StatusCode::OK);
+
+            let resp = send(&public, get_accept(&format!("{prefix}/"), "text/plain")).await;
+            assert_eq!(body_text(resp).await, "foo\n");
+        }
     });
 }
 

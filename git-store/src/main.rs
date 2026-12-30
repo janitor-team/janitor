@@ -62,7 +62,7 @@ struct Cli {
     #[arg(
         long,
         default_value_t = janitor_git_store::config::default_path_prefix(),
-        value_parser = janitor_git_store::config::normalize_path_prefix
+        value_parser = janitor_service::path_prefix::normalize_path_prefix
     )]
     path_prefix: String,
 }

@@ -62,6 +62,14 @@ struct Cli {
     /// Enable debug-level logging.
     #[arg(long)]
     debug: bool,
+
+    /// Path the public app serves its pages and branches under, `/` for the root.
+    #[arg(
+        long,
+        default_value_t = janitor_bzr_store::config::default_path_prefix(),
+        value_parser = janitor_service::path_prefix::normalize_path_prefix
+    )]
+    path_prefix: String,
 }
 
 #[tokio::main]
@@ -95,6 +103,7 @@ async fn main() -> Result<()> {
         public_bind: public_addr,
         python_path: config.bzr.python_path,
         request_timeout: config.bzr.request_timeout,
+        path_prefix: cli.path_prefix,
     };
 
     if let Some(db_url) = janitor_config.database_location.as_ref() {

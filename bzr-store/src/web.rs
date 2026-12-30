@@ -309,8 +309,9 @@ pub fn create_admin_app(state: AppState, client_max_size: usize) -> Router {
 /// Create the public application.
 ///
 /// Matches `py/janitor/bzr_store.py::create_web_app` public-side:
-/// routes live under the `/bzr/` prefix, `GET /` returns an empty home
-/// response, and `GET /bzr/` content-negotiates a repo list
+/// routes live under the configured path prefix (`/bzr` by default),
+/// `GET /` returns an empty home response unless the prefix is the
+/// root, and `GET /bzr/` content-negotiates a repo list
 /// (JSON / text / HTML). The smart protocol is always mounted — the
 /// *write* part is gated by `is_worker` inside the handler via
 /// `AppState::resolve_allow_writes`.
@@ -326,15 +327,22 @@ pub fn create_admin_app(state: AppState, client_max_size: usize) -> Router {
 /// Python deployment relied on).
 pub fn create_public_app(state: AppState, client_max_size: usize) -> Router {
     let static_dir = state.loggerhead_static_dir.clone();
-    let router = Router::new()
-        .route("/", get(home_handler))
-        .route("/bzr/", get(public_repo_list_handler))
-        .nest("/bzr", bzr_router())
+    let prefix = state.config.path_prefix.clone();
+    // axum can not nest a router at the root.
+    let router = if prefix.is_empty() {
+        bzr_router()
+    } else {
+        Router::new()
+            .route("/", get(home_handler))
+            .nest(&prefix, bzr_router())
+    };
+    let router = router
+        .route(&format!("{prefix}/"), get(public_repo_list_handler))
         .with_state(state)
         .layer(body_limit_layer(client_max_size));
     let router = match static_dir {
         Some(dir) => router.nest_service(
-            crate::bzr_browse::STATIC_PREFIX,
+            &crate::bzr_browse::static_prefix(&prefix),
             tower_http::services::ServeDir::new(dir),
         ),
         None => router,
@@ -343,7 +351,7 @@ pub fn create_public_app(state: AppState, client_max_size: usize) -> Router {
     apply_standard_middleware(router, &web_config(client_max_size))
 }
 
-/// The public smart protocol POSTs. Everything else under `/bzr` goes to loggerhead.
+/// The public smart protocol POSTs. Everything else under the path prefix goes to loggerhead.
 fn bzr_router() -> Router<AppState> {
     Router::new()
         .route(
@@ -406,6 +414,7 @@ async fn public_repo_list_handler(
             let mut ctx = Context::new();
             ctx.insert("vcs", "bzr");
             ctx.insert("repositories", &names);
+            ctx.insert("path_prefix", &state.config.path_prefix);
             let html = state
                 .templates
                 .render("repo-list.html", &ctx)
@@ -724,7 +733,7 @@ pub fn init_templates() -> Tera {
     <h1>Bazaar Repositories</h1>
     <ul>
     {% for repo in repositories %}
-        <li><a href="/bzr/{{ repo }}/">{{ repo }}</a></li>
+        <li><a href="{{ path_prefix | safe }}/{{ repo }}/">{{ repo }}</a></li>
     {% endfor %}
     </ul>
 </body>
@@ -822,9 +831,10 @@ mod tests {
         let mut ctx = Context::new();
         ctx.insert("vcs", "bzr");
         ctx.insert("repositories", &vec!["foo".to_string(), "bar".to_string()]);
+        ctx.insert("path_prefix", "/janitor/bzr");
         let out = tera.render("repo-list.html", &ctx).unwrap();
-        assert!(out.contains("foo"));
-        assert!(out.contains("bar"));
+        assert!(out.contains(r#"<a href="/janitor/bzr/foo/">foo</a>"#));
+        assert!(out.contains(r#"<a href="/janitor/bzr/bar/">bar</a>"#));
         assert!(out.contains("Bazaar Repositories"));
     }
 
