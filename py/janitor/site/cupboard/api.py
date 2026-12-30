@@ -158,7 +158,10 @@ AND """
             params.append(description_re)
             where.append(f"description ~ ${len(params)}")
         if min_age:
-            params.append(utcnow() - timedelta(days=min_age))
+            try:
+                params.append(utcnow() - timedelta(days=min_age))
+            except OverflowError as e:
+                raise web.HTTPBadRequest(text=f"Invalid min_age: {min_age}") from e
             where.append(f"finish_time < ${len(params)}")
     query += " AND ".join(where)
 
@@ -552,6 +555,10 @@ class MergeProposalChangeSchema(Schema):
 async def handle_merge_proposal_change(request):
     check_admin(request)
     post = await request.post()
+    try:
+        data = {"url": post["url"], "status": post["status"]}
+    except KeyError as e:
+        raise web.HTTPBadRequest(text=f"No {e.args[0]} specified") from e
 
     url = URL(request.app["publisher_url"]) / "merge-proposal"
     return await request_backend(
@@ -559,7 +566,7 @@ async def handle_merge_proposal_change(request):
         "POST",
         url,
         "publisher",
-        data={"url": post["url"], "status": post["status"]},
+        data=data,
     )
 
 
