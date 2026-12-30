@@ -688,6 +688,8 @@ async def test_archive_diff(aiohttp_client, db):
                 status=422,
                 headers={"unavailable_run_id": "r3"},
             )
+        if run_id == "r5":
+            return web.Response(text="Acceptable content types: text/html", status=406)
         return web.json_response(
             {"reason": "database-error", "message": "database error"}, status=500
         )
@@ -717,12 +719,22 @@ async def test_archive_diff(aiohttp_client, db):
     resp = await client.get("/api/run/r3/debdiff")
     assert (resp.status, await resp.text()) == (404, "Build r3 has no artifacts")
     resp = await client.get("/api/run/r4/debdiff")
-    assert resp.status == 503
+    assert (resp.status, (await resp.json())["reason"]) == (
+        503,
+        "unable to retrieve binary diff: DebdiffRetrievalError('Unable to get debdiff: "
+        '{"reason": "database-error", "message": "database error"}\')',
+    )
+    resp = await client.get("/api/run/r5/debdiff")
+    assert (resp.status, await resp.text()) == (
+        406,
+        "Acceptable content types: text/html",
+    )
     assert seen == [
         ("r1", {"jquery_url": "/_static/jquery.js", "filter_boring": "yes"}),
         ("r2", {"jquery_url": "/_static/jquery.js"}),
         ("r3", {"jquery_url": "/_static/jquery.js"}),
         ("r4", {"jquery_url": "/_static/jquery.js"}),
+        ("r5", {"jquery_url": "/_static/jquery.js"}),
     ]
 
 

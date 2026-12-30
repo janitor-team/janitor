@@ -399,6 +399,7 @@ class ArchiveDiffUnavailableSchema(Schema):
 
 @docs(
     summary="Retrieve the debdiff or diffoscope output for a run",
+    description="application/json is only available for diffoscope.",
     produces=["text/plain", "text/html", "application/json"],
 )
 @querystring_schema(ArchiveDiffQuerySchema())
@@ -435,7 +436,7 @@ async def handle_archive_diff(request):
     except DebdiffRetrievalError as e:
         return web.json_response(
             {
-                "reason": f"unable to contact differ for binary diff: {e!r}",
+                "reason": f"unable to retrieve binary diff: {e!r}",
                 "inner_reason": e.args[0],
             },
             status=503,
