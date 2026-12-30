@@ -427,8 +427,8 @@ pub async fn publish_pending_ready(
 ///
 /// Pulls proposal URLs not scanned in the last 5 days via
 /// `ProposalInfoManager::iter_outdated_proposal_info_urls`, then
-/// re-fetches each and updates or deletes the row depending on the
-/// forge's HTTP status. The per-URL logic is shared with the
+/// looks each up on its forge and updates or deletes the row if it moved
+/// or is gone. The per-URL logic is shared with the
 /// `POST /check-stragglers` handler via `crate::web::check_straggler`.
 pub async fn check_stragglers(
     conn: &PgPool,
