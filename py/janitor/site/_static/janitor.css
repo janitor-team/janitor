@@ -6,6 +6,15 @@ label {
     display: inline-block;
 }
 
+/* Long descriptions would make the page wider than the window. */
+table.wrap-last-column td:last-child {
+    overflow-wrap: anywhere;
+}
+
+table.wrap-last-column td:last-child pre {
+    white-space: pre-wrap;
+}
+
 /* A schedule form sits in the text like a bare button: inline-flex drops
    the whitespace between its tags. */
 form.schedule {
