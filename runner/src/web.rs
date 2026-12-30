@@ -4748,7 +4748,7 @@ async fn assign_work_internal(
         (status = 201, description = "Run result was stored", body = FinishResponse),
         (status = 400, description = "Invalid upload", body = ErrorResponse),
         (status = 403, description = "Run is assigned to a different worker", body = ErrorResponse),
-        (status = 404, description = "Run is not active", body = ErrorResponse),
+        (status = 404, description = "Run is not active", body = ReasonResponse),
         (status = 409, description = "Run result was already stored", body = FinishConflictResponse),
         (status = 500, description = "Run result could not be stored", body = ReasonResponse),
     )
@@ -4774,7 +4774,7 @@ async fn public_finish(
             }
         }
         None => {
-            return error(StatusCode::NOT_FOUND, "Run not found");
+            return reason(StatusCode::NOT_FOUND, "Run not found");
         }
     }
 

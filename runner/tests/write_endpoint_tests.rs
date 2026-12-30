@@ -2452,6 +2452,43 @@ async fn public_finish_returns_403_when_worker_does_not_own_run() {
         .await;
 }
 
+/// `POST /active-runs/{id}/finish` on the public router returns 404 for
+/// a run that is not active, with the `reason` that workers log.
+#[tokio::test]
+async fn public_finish_missing_returns_404_with_reason() {
+    let Some((app, state)) = test_utils::create_public_test_app_with_state_if_available()
+        .await
+        .expect("public app setup should either succeed or return None cleanly")
+    else {
+        eprintln!("skipping: no test resources");
+        return;
+    };
+    state
+        .auth_service
+        .create_worker("alice", "alice-pw", None)
+        .await
+        .expect("create alice");
+
+    let auth = format!(
+        "Basic {}",
+        base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            b"alice:alice-pw"
+        )
+    );
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/active-runs/no-such-run/finish")
+        .header("authorization", auth)
+        .header("content-type", "multipart/form-data; boundary=x")
+        .body(Body::from("--x--\r\n"))
+        .unwrap();
+    let response = app.oneshot(req).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(get_body(response).await, json!({"reason": "Run not found"}));
+}
+
 /// End-to-end lifecycle test: seed a codebase and campaign, enqueue
 /// via POST /candidates, assign via POST /active-runs, then finish
 /// via POST /active-runs/{id}/finish. Verifies the four handlers
