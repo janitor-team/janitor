@@ -3219,6 +3219,7 @@ dependencies = [
 name = "janitor-differ"
 version = "0.0.0"
 dependencies = [
+ "askama",
  "axum",
  "breezyshim",
  "clap",
@@ -3229,7 +3230,6 @@ dependencies = [
  "metrics",
  "nix",
  "patchkit",
- "pyo3",
  "serde",
  "serde_json",
  "serial_test 3.5.0",

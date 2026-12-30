@@ -2,9 +2,11 @@
 //!
 //! This is the Rust counterpart to `py/janitor/diffoscope.py`.
 
+use askama::Template;
 use patchkit::unified::{iter_hunks, splitlines, HunkLine};
-use pyo3::prelude::*;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use tracing::{debug, warn};
 
@@ -30,7 +32,7 @@ pub struct DiffoscopeOutput {
     pub details: Vec<DiffoscopeOutput>,
 }
 
-/// Errors from `run_diffoscope`.
+/// Errors from `run_diffoscope` and `format_diffoscope`.
 #[derive(Debug, thiserror::Error)]
 pub enum DiffoscopeError {
     #[error("diffoscope timed out")]
@@ -42,7 +44,7 @@ pub enum DiffoscopeError {
     #[error(transparent)]
     Serde(#[from] serde_json::Error),
     #[error(transparent)]
-    Py(#[from] pyo3::PyErr),
+    Template(#[from] askama::Error),
     #[error("{0}")]
     Other(String),
 }
@@ -70,6 +72,11 @@ async fn run_diffoscope_one(
     let command = diffoscope_command.unwrap_or("diffoscope");
     let mut args = shlex::split(command)
         .ok_or_else(|| DiffoscopeError::Other(format!("Failed to parse command: {command}")))?;
+    if args.is_empty() {
+        return Err(DiffoscopeError::Other(format!(
+            "Failed to parse command: {command}"
+        )));
+    }
     args.extend([
         "--json=-".to_string(),
         "--exclude-directory-metadata=yes".to_string(),
@@ -293,88 +300,444 @@ pub fn filter_boring(
         .collect();
 }
 
-/// Render a diffoscope tree using the diffoscope Python presenters.
+const MAX_HTML_REPORT_SIZE: usize = 40 * 1024 * 1024;
+const MAX_HTML_DIFF_BLOCK_LINES: usize = 1024;
+
+#[derive(Template)]
+#[template(path = "diffoscope.html")]
+struct DiffoscopeHtmlTemplate<'a> {
+    title: &'a str,
+    root: HtmlNode,
+}
+
+#[derive(Template)]
+#[template(path = "diffoscope_node.html")]
+struct HtmlNode {
+    anchor: String,
+    source1: String,
+    source2: String,
+    same_source: bool,
+    comments: Vec<String>,
+    diff: Option<HtmlDiffTable>,
+    children: Vec<HtmlNode>,
+    truncated_children: bool,
+}
+
+impl askama::filters::HtmlSafe for HtmlNode {}
+
+struct HtmlDiffTable {
+    rows: Vec<HtmlDiffRow>,
+    truncated: bool,
+}
+
+enum HtmlDiffRow {
+    Hunk {
+        off1: usize,
+        len1: usize,
+        off2: usize,
+        len2: usize,
+    },
+    Unmodified {
+        line1: usize,
+        line2: usize,
+        text: String,
+    },
+    Deleted {
+        line1: usize,
+        text: String,
+    },
+    Added {
+        line2: usize,
+        text: String,
+    },
+    Changed {
+        line1: usize,
+        left: InlineDiff,
+        line2: usize,
+        right: InlineDiff,
+    },
+    Comment(String),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct InlineDiff {
+    prefix: String,
+    changed: String,
+    suffix: String,
+}
+
+fn format_markdown_node(diff: &DiffoscopeOutput, depth: usize, out: &mut String) {
+    let hashes = "#".repeat((depth + 1).min(6));
+    let s1 = diff.source1.to_string_lossy();
+    let s2 = diff.source2.to_string_lossy();
+    if diff.source1 == diff.source2 {
+        let _ = writeln!(out, "{hashes} {s1}\n");
+    } else {
+        let _ = writeln!(out, "{hashes} Comparing `{s1}` & `{s2}`\n");
+    }
+
+    for comment in &diff.comments {
+        let _ = writeln!(out, " * *{comment}*\n");
+    }
+
+    if let Some(udiff) = diff.unified_diff.as_deref().filter(|s| !s.is_empty()) {
+        let _ = writeln!(out, "```diff\n{}\n```\n", udiff.trim_end());
+    }
+
+    for child in &diff.details {
+        format_markdown_node(child, depth + 1, out);
+    }
+}
+
+fn write_text_indented(out: &mut String, val: &str, depth: usize, raw: bool) {
+    let level = if raw { depth } else { depth.saturating_sub(1) };
+    let prefix = "\u{2502} ".repeat(level);
+    let trimmed = val.trim_end();
+    for (i, line) in trimmed.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        out.push_str(&prefix);
+        out.push_str(line);
+    }
+    out.push('\n');
+}
+
+fn format_text_node(diff: &DiffoscopeOutput, depth: usize, out: &mut String) {
+    let s1 = diff.source1.to_string_lossy();
+    let s2 = diff.source2.to_string_lossy();
+    if depth == 0 {
+        write_text_indented(out, &format!("--- {s1}"), depth, false);
+        write_text_indented(out, &format!("+++ {s2}"), depth, false);
+    } else if diff.source1 == diff.source2 {
+        write_text_indented(out, &format!("\u{251c}\u{2500}\u{2500} {s1}"), depth, false);
+    } else {
+        write_text_indented(out, &format!("\u{2502}   --- {s1}"), depth, false);
+        write_text_indented(
+            out,
+            &format!("\u{251c}\u{2500}\u{2500} +++ {s2}"),
+            depth,
+            false,
+        );
+    }
+
+    for comment in &diff.comments {
+        write_text_indented(out, &format!("\u{2502}\u{2504} {comment}"), depth, false);
+    }
+
+    if let Some(udiff) = diff.unified_diff.as_deref().filter(|s| !s.is_empty()) {
+        write_text_indented(out, udiff, depth, true);
+    }
+
+    for child in &diff.details {
+        format_text_node(child, depth + 1, out);
+    }
+}
+
+fn make_anchor(path: &[&str], used: &mut HashSet<String>) -> String {
+    let raw = if path.len() <= 1 {
+        "top".to_string()
+    } else {
+        let joined = path[1..].join(" / ");
+        let mut sanitized = String::with_capacity(joined.len());
+        for (i, c) in joined.chars().enumerate() {
+            if i == 0 {
+                sanitized.push(if c.is_ascii_alphabetic() { c } else { 'D' });
+            } else if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.') {
+                sanitized.push(c);
+            } else {
+                sanitized.push('-');
+            }
+        }
+        if sanitized.is_empty() {
+            "top".to_string()
+        } else {
+            sanitized
+        }
+    };
+
+    if used.insert(raw.clone()) {
+        return raw;
+    }
+    for n in 1usize.. {
+        let candidate = format!("{raw}-{n}");
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+fn inline_diff(s1: &str, s2: &str) -> (InlineDiff, InlineDiff) {
+    let prefix_bytes: usize = s1
+        .chars()
+        .zip(s2.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum();
+    let rem1 = &s1[prefix_bytes..];
+    let rem2 = &s2[prefix_bytes..];
+    let suffix_bytes: usize = rem1
+        .chars()
+        .rev()
+        .zip(rem2.chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum();
+
+    let prefix = &s1[..prefix_bytes];
+    let mid1 = &rem1[..rem1.len() - suffix_bytes];
+    let mid2 = &rem2[..rem2.len() - suffix_bytes];
+    let suffix = &rem1[rem1.len() - suffix_bytes..];
+
+    (
+        InlineDiff {
+            prefix: prefix.to_string(),
+            changed: mid1.to_string(),
+            suffix: suffix.to_string(),
+        },
+        InlineDiff {
+            prefix: prefix.to_string(),
+            changed: mid2.to_string(),
+            suffix: suffix.to_string(),
+        },
+    )
+}
+
+fn parse_hunk_range(s: &str) -> Option<(usize, usize)> {
+    if let Some((start, len)) = s.split_once(',') {
+        Some((start.parse().ok()?, len.parse().ok()?))
+    } else {
+        Some((s.parse().ok()?, 1))
+    }
+}
+
+fn parse_hunk_header(line: &str) -> Option<(usize, usize, usize, usize)> {
+    let rest = line.strip_prefix("@@ -")?;
+    let (left, rest) = rest.split_once(" +")?;
+    let (right, _) = rest.split_once(" @@")?;
+    let (off1, len1) = parse_hunk_range(left)?;
+    let (off2, len2) = parse_hunk_range(right)?;
+    Some((off1, len1, off2, len2))
+}
+
+fn parse_lines_removed_marker(line: &str) -> Option<usize> {
+    let inner = line.strip_prefix("[ ")?.strip_suffix(" lines removed ]")?;
+    inner.parse().ok()
+}
+
+fn flush_diff_changes(
+    removed: &mut Vec<&str>,
+    added: &mut Vec<&str>,
+    line1: &mut usize,
+    line2: &mut usize,
+    rows: &mut Vec<HtmlDiffRow>,
+) -> bool {
+    let count = removed.len().max(added.len());
+    for i in 0..count {
+        if rows.len() >= MAX_HTML_DIFF_BLOCK_LINES {
+            removed.clear();
+            added.clear();
+            return false;
+        }
+        match (removed.get(i).copied(), added.get(i).copied()) {
+            (Some(l), Some(r)) => {
+                let (left, right) = inline_diff(l, r);
+                rows.push(HtmlDiffRow::Changed {
+                    line1: *line1,
+                    left,
+                    line2: *line2,
+                    right,
+                });
+                *line1 += parse_lines_removed_marker(l).unwrap_or(1);
+                *line2 += parse_lines_removed_marker(r).unwrap_or(1);
+            }
+            (Some(l), None) => {
+                rows.push(HtmlDiffRow::Deleted {
+                    line1: *line1,
+                    text: l.to_string(),
+                });
+                *line1 += parse_lines_removed_marker(l).unwrap_or(1);
+            }
+            (None, Some(r)) => {
+                rows.push(HtmlDiffRow::Added {
+                    line2: *line2,
+                    text: r.to_string(),
+                });
+                *line2 += parse_lines_removed_marker(r).unwrap_or(1);
+            }
+            (None, None) => unreachable!(),
+        }
+    }
+    removed.clear();
+    added.clear();
+    true
+}
+
+fn build_diff_table(udiff: &str) -> HtmlDiffTable {
+    let mut in_header = true;
+    let mut line1 = 0usize;
+    let mut line2 = 0usize;
+    let mut truncated = false;
+    let mut removed: Vec<&str> = Vec::new();
+    let mut added: Vec<&str> = Vec::new();
+    let mut rows = Vec::new();
+
+    for line in udiff.lines() {
+        if in_header && (line.starts_with("--- ") || line.starts_with("+++ ")) {
+            continue;
+        }
+        if let Some((off1, len1, off2, len2)) = parse_hunk_header(line) {
+            in_header = false;
+            if !flush_diff_changes(&mut removed, &mut added, &mut line1, &mut line2, &mut rows) {
+                truncated = true;
+                break;
+            }
+            if rows.len() >= MAX_HTML_DIFF_BLOCK_LINES {
+                truncated = true;
+                break;
+            }
+            line1 = off1;
+            line2 = off2;
+            rows.push(HtmlDiffRow::Hunk {
+                off1,
+                len1,
+                off2,
+                len2,
+            });
+            continue;
+        }
+
+        if let Some(rest) = line.strip_prefix('-') {
+            removed.push(rest);
+        } else if let Some(rest) = line.strip_prefix('+') {
+            added.push(rest);
+        } else if let Some(rest) = line.strip_prefix(' ') {
+            if !flush_diff_changes(&mut removed, &mut added, &mut line1, &mut line2, &mut rows) {
+                truncated = true;
+                break;
+            }
+            if rows.len() >= MAX_HTML_DIFF_BLOCK_LINES {
+                truncated = true;
+                break;
+            }
+            rows.push(HtmlDiffRow::Unmodified {
+                line1,
+                line2,
+                text: rest.to_string(),
+            });
+            line1 += 1;
+            line2 += 1;
+        } else if line.starts_with('\\') {
+            continue;
+        } else {
+            if !flush_diff_changes(&mut removed, &mut added, &mut line1, &mut line2, &mut rows) {
+                truncated = true;
+                break;
+            }
+            if rows.len() >= MAX_HTML_DIFF_BLOCK_LINES {
+                truncated = true;
+                break;
+            }
+            rows.push(HtmlDiffRow::Comment(line.to_string()));
+        }
+    }
+
+    if !truncated
+        && !flush_diff_changes(&mut removed, &mut added, &mut line1, &mut line2, &mut rows)
+    {
+        truncated = true;
+    }
+
+    HtmlDiffTable { rows, truncated }
+}
+
+fn estimate_node_size(diff: &DiffoscopeOutput) -> usize {
+    let comments_len: usize = diff.comments.iter().map(String::len).sum();
+    let udiff_len = diff
+        .unified_diff
+        .as_deref()
+        .map_or(0, |s| s.len().min(MAX_HTML_DIFF_BLOCK_LINES * 256));
+    256 + diff.source1.as_os_str().len() + diff.source2.as_os_str().len() + comments_len + udiff_len
+}
+
+fn build_html_node(
+    diff: &DiffoscopeOutput,
+    path: &mut Vec<String>,
+    used_anchors: &mut HashSet<String>,
+    remaining_budget: &mut usize,
+) -> HtmlNode {
+    *remaining_budget = remaining_budget.saturating_sub(estimate_node_size(diff));
+
+    let source1 = diff.source1.to_string_lossy().into_owned();
+    let source2 = diff.source2.to_string_lossy().into_owned();
+    let same_source = diff.source1 == diff.source2;
+    path.push(source1.clone());
+
+    let path_refs: Vec<&str> = path.iter().map(String::as_str).collect();
+    let anchor = make_anchor(&path_refs, used_anchors);
+
+    let table = diff
+        .unified_diff
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(build_diff_table);
+
+    let mut children = Vec::new();
+    let mut truncated_children = false;
+    for child in &diff.details {
+        if *remaining_budget == 0 {
+            truncated_children = true;
+            break;
+        }
+        children.push(build_html_node(child, path, used_anchors, remaining_budget));
+    }
+
+    path.pop();
+
+    HtmlNode {
+        anchor,
+        source1,
+        source2,
+        same_source,
+        comments: diff.comments.clone(),
+        diff: table,
+        children,
+        truncated_children,
+    }
+}
+
+fn format_html(diff: &DiffoscopeOutput, title: &str) -> Result<String, askama::Error> {
+    let mut path = Vec::new();
+    let mut used_anchors = HashSet::new();
+    let mut remaining_budget = MAX_HTML_REPORT_SIZE;
+    let root = build_html_node(diff, &mut path, &mut used_anchors, &mut remaining_budget);
+    DiffoscopeHtmlTemplate { title, root }.render()
+}
+
+/// Render a diffoscope tree in the requested format.
 pub fn format_diffoscope(
     diff: &DiffoscopeOutput,
     content_type: &str,
     title: &str,
 ) -> Result<String, DiffoscopeError> {
-    if content_type == "application/json" {
-        return Ok(serde_json::to_string(diff)?);
-    }
-
-    Ok(Python::attach(|py| -> PyResult<String> {
-        let reader = py
-            .import("diffoscope.readers.json")?
-            .getattr("JSONReaderV1")?
-            .call0()?;
-        let json_str = serde_json::to_string(diff).map_err(|e| {
-            pyo3::exceptions::PyValueError::new_err(format!("JSON serialization failed: {e}"))
-        })?;
-        let py_dict = py.import("json")?.call_method1("loads", (json_str,))?;
-        let root = reader.call_method1("load_rec", (py_dict,))?;
-
-        match content_type {
-            "text/html" => {
-                let presenter = py
-                    .import("diffoscope.presenters.html")?
-                    .getattr("HTMLPresenter")?
-                    .call0()?;
-                let sys = py.import("sys")?;
-                let old_stdout = sys.getattr("stdout")?;
-                let buf = py.import("io")?.getattr("StringIO")?.call0()?;
-                sys.setattr("stdout", buf.clone())?;
-                let old_argv = sys.getattr("argv")?;
-                sys.setattr(
-                    "argv",
-                    title.split(' ').map(String::from).collect::<Vec<_>>(),
-                )?;
-                let result = presenter.call_method1("output_html", ("-", root));
-                sys.setattr("stdout", old_stdout)?;
-                sys.setattr("argv", old_argv)?;
-                result?;
-                Ok(buf.call_method0("getvalue")?.extract::<String>()?)
-            }
-            "text/markdown" => {
-                let out = std::sync::Arc::new(pyo3::types::PyList::empty(py).unbind());
-                let sink = out.clone();
-                let printfn = move |args: &Bound<pyo3::types::PyTuple>,
-                                    _kw: Option<&Bound<pyo3::types::PyDict>>|
-                      -> PyResult<()> {
-                    let s = if args.len() == 1 {
-                        args.get_item(0)?.extract::<String>()?
-                    } else {
-                        String::new()
-                    };
-                    Python::attach(|py| sink.call_method1(py, "append", (s + "\n",)))?;
-                    Ok(())
-                };
-                let cb = pyo3::types::PyCFunction::new_closure(py, None, None, printfn)?;
-                let presenter = py
-                    .import("diffoscope.presenters.markdown")?
-                    .getattr("MarkdownTextPresenter")?
-                    .call1((cb,))?;
-                presenter.call_method1("start", (root,))?;
-                Ok(out.extract::<Vec<String>>(py)?.concat())
-            }
-            "text/plain" => {
-                let out = pyo3::types::PyList::empty(py);
-                let presenter = py
-                    .import("diffoscope.presenters.text")?
-                    .getattr("TextPresenter")?
-                    .call1((out.getattr("append")?, false))?;
-                presenter.call_method1("start", (root,))?;
-                Ok(out
-                    .extract::<Vec<String>>()?
-                    .into_iter()
-                    .map(|s| s + "\n")
-                    .collect::<String>())
-            }
-            _ => Err(pyo3::exceptions::PyValueError::new_err(format!(
-                "unknown content type {content_type:?}"
-            ))),
+    match content_type {
+        "application/json" => Ok(serde_json::to_string(diff)?),
+        "text/markdown" => {
+            let mut out = String::new();
+            format_markdown_node(diff, 0, &mut out);
+            Ok(out)
         }
-    })?)
+        "text/plain" => {
+            let mut out = String::new();
+            format_text_node(diff, 0, &mut out);
+            Ok(out)
+        }
+        "text/html" => Ok(format_html(diff, title)?),
+        _ => Err(DiffoscopeError::Other(format!(
+            "unknown content type {content_type:?}"
+        ))),
+    }
 }
 
 #[cfg(test)]
@@ -425,10 +788,14 @@ mod tests {
         // The expected output below includes the "Similarity:" and
         // "Differences:" comments that diffoscope's JSON comparator
         // only emits when its optional `jsondiff` module is installed.
-        Python::attach(|py| {
-            py.import("jsondiff")
-                .expect("jsondiff is required for this test");
-        });
+        assert!(
+            std::process::Command::new("python3")
+                .args(["-c", "import jsondiff"])
+                .status()
+                .expect("failed to run python3")
+                .success(),
+            "jsondiff is required for this test"
+        );
 
         let td = tempfile::tempdir().unwrap();
         let old = td.path().join("old.json");
@@ -523,9 +890,66 @@ mod tests {
     }
 
     #[test]
-    fn format_html_starts_with_doctype() {
-        let html = format_diffoscope(&sample_diff(), "text/html", "title").unwrap();
+    fn format_html_renders_diff_and_escaped_title() {
+        let html = format_diffoscope(&sample_diff(), "text/html", "diff <old> & 'new'").unwrap();
         assert!(html.starts_with("<!DOCTYPE html>"));
+        let title_line = html.lines().find(|l| l.contains("<title>")).unwrap().trim();
+        assert_eq!(
+            title_line,
+            "<title>diff &#60;old&#62; &#38; &#39;new&#39;</title>"
+        );
+        let changed_line = html
+            .lines()
+            .find(|l| l.contains("class=\"diffchanged\""))
+            .unwrap()
+            .trim();
+        assert_eq!(
+            changed_line,
+            "<tr class=\"diffchanged\"><td class=\"diffline\">2</td><td class=\"diffpresent\">    &#34;foo&#34;: &#34;ba<del>r</del>&#34;</td><td class=\"diffline\">2</td><td class=\"diffpresent\">    &#34;foo&#34;: &#34;ba<ins>z</ins>&#34;</td></tr>"
+        );
+    }
+
+    #[test]
+    fn format_html_escapes_untrusted_fields() {
+        let diff = DiffoscopeOutput {
+            diffoscope_json_version: Some(1),
+            source1: "<script>s1</script>".into(),
+            source2: "\"><img src=x onerror=alert(1)>".into(),
+            comments: vec!["<script>comment</script>".to_string()],
+            unified_diff: Some(
+                "@@ -1,1 +1,1 @@\n-<script>old</script>\n+<script>new</script>\n".to_string(),
+            ),
+            details: vec![],
+        };
+        let html = format_diffoscope(&diff, "text/html", "<script>title</script>").unwrap();
+        assert!(!html.contains("<script>"));
+        assert!(!html.contains("<img "));
+    }
+
+    #[test]
+    fn format_html_in_parallel() {
+        let format = |title: &str| {
+            let diff = DiffoscopeOutput {
+                source1: format!("old {title}").into(),
+                ..sample_diff()
+            };
+            format_diffoscope(&diff, "text/html", title).unwrap()
+        };
+        let titles = (0..8).map(|i| format!("title-{i}")).collect::<Vec<_>>();
+        let expected = titles.iter().map(|t| format(t)).collect::<Vec<_>>();
+        let pages = std::thread::scope(|s| {
+            let threads = titles
+                .iter()
+                .map(|t| s.spawn(|| format(t)))
+                .collect::<Vec<_>>();
+            threads
+                .into_iter()
+                .map(|t| t.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        for (page, expected) in pages.iter().zip(&expected) {
+            assert_eq!(page, expected);
+        }
     }
 
     #[test]
@@ -543,6 +967,46 @@ mod tests {
         assert_eq!(
             text,
             "--- old version\n+++ new version\n│   --- old\n├── +++ new\n│ @@ -1,3 +1,3 @@\n│  {\n│ -    \"foo\": \"bar\"\n│ +    \"foo\": \"baz\"\n│  }\n│ ├── Pretty-printed\n│ │┄ Similarity: 0.5%\n│ │┄ Differences: {\"'foo'\": \"'baz'\"}\n│ │ @@ -1,3 +1,3 @@\n│ │  {\n│ │ -    \"foo\": \"bar\"\n│ │ +    \"foo\": \"baz\"\n│ │  }\n"
+        );
+    }
+
+    #[test]
+    fn format_unknown_content_type_returns_error() {
+        let err = format_diffoscope(&sample_diff(), "image/png", "title").unwrap_err();
+        assert_eq!(err.to_string(), "unknown content type \"image/png\"");
+    }
+
+    #[test]
+    fn inline_diff_handles_utf8_and_overlapping_affixes() {
+        assert_eq!(
+            inline_diff("aaa", "aa"),
+            (
+                InlineDiff {
+                    prefix: "aa".to_string(),
+                    changed: "a".to_string(),
+                    suffix: String::new(),
+                },
+                InlineDiff {
+                    prefix: "aa".to_string(),
+                    changed: String::new(),
+                    suffix: String::new(),
+                }
+            )
+        );
+        assert_eq!(
+            inline_diff("caf\u{e9}", "caf\u{e8}"),
+            (
+                InlineDiff {
+                    prefix: "caf".to_string(),
+                    changed: "\u{e9}".to_string(),
+                    suffix: String::new(),
+                },
+                InlineDiff {
+                    prefix: "caf".to_string(),
+                    changed: "\u{e8}".to_string(),
+                    suffix: String::new(),
+                }
+            )
         );
     }
 

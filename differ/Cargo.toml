@@ -10,7 +10,7 @@ homepage = "https://github.com/jelmer/janitor"
 
 [dependencies]
 janitor = { path = ".." }
-janitor-types = { workspace = true, features = ["breezyshim", "pyo3", "sqlx", "utoipa"] }
+janitor-types = { workspace = true, features = ["breezyshim", "sqlx", "utoipa"] }
 janitor-service = { workspace = true }
 clap = { optional = true, workspace = true }
 serde_json.workspace = true
@@ -20,13 +20,13 @@ tracing = "0.1.41"
 serde.workspace = true
 shlex.workspace = true
 patchkit = "0.3"
+askama.workspace = true
 axum.workspace = true
 sqlx.workspace = true
 tempfile.workspace = true
 breezyshim = { workspace = true, features = ["sqlx"] }
 debversion = { workspace = true, features = ["sqlx"] }
 nix = { workspace = true, features = ["resource", "signal", "process"] }
-pyo3 = { workspace = true, features = ["auto-initialize"] }
 metrics = { workspace = true }
 thiserror = "2.0"
 utoipa.workspace = true
