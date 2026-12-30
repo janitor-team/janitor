@@ -1899,38 +1899,48 @@ async fn get_credentials(State(state): State<Arc<AppState>>) -> Response {
 
 // Health and ready handlers are now provided by shared_web module
 
-/// Re-fetch a stale merge-proposal URL to discover whether it has
-/// moved (`update_canonical_url`) or disappeared
-/// (`delete_proposal_info`). Other status codes are logged and ignored.
-/// Reused by `queue::check_stragglers`.
+/// Look up a stale merge proposal on its forge, to discover whether it has
+/// moved or disappeared. Reused by `queue::check_stragglers`.
 pub(crate) async fn check_straggler(
     proposal_info_manager: &crate::proposal_info::ProposalInfoManager,
     url: &url::Url,
 ) {
-    let resp = match reqwest::get(url.to_string()).await {
-        Ok(resp) => resp,
-        Err(e) => {
-            log::warn!("Got error loading straggler {}: {}", url, e);
-            return;
-        }
-    };
+    let mp_url = url.clone();
+    // Go through Breezy, since private proposals need the janitor's credentials.
+    match tokio::task::spawn_blocking(move || {
+        breezyshim::forge::get_proposal_by_url(&mp_url)?.url()
+    })
+    .await
+    {
+        Ok(current_url) => update_straggler(proposal_info_manager, url, current_url).await,
+        Err(e) => log::error!("Task join error loading straggler {}: {}", url, e),
+    }
+}
 
-    let status = resp.status();
-    if status == reqwest::StatusCode::OK {
-        if resp.url() != url {
+/// Update the row of a stale merge proposal with the result of looking up its
+/// current URL. Errors other than a missing proposal or project are logged and
+/// ignored.
+async fn update_straggler(
+    proposal_info_manager: &crate::proposal_info::ProposalInfoManager,
+    url: &url::Url,
+    current_url: Result<url::Url, BrzError>,
+) {
+    match current_url {
+        Ok(current_url) if current_url == *url => {}
+        Ok(current_url) => {
             if let Err(e) = proposal_info_manager
-                .update_canonical_url(url, resp.url())
+                .update_canonical_url(url, &current_url)
                 .await
             {
                 log::warn!("update_canonical_url failed for {}: {}", url, e);
             }
         }
-    } else if status == reqwest::StatusCode::NOT_FOUND {
-        if let Err(e) = proposal_info_manager.delete_proposal_info(url).await {
-            log::warn!("delete_proposal_info failed for {}: {}", url, e);
+        Err(BrzError::NoSuchProject(_) | BrzError::UnexpectedHttpStatus { code: 404, .. }) => {
+            if let Err(e) = proposal_info_manager.delete_proposal_info(url).await {
+                log::warn!("delete_proposal_info failed for {}: {}", url, e);
+            }
         }
-    } else {
-        log::warn!("Got status {} loading straggler {}", status.as_u16(), url);
+        Err(e) => log::warn!("Got error loading straggler {}: {}", url, e),
     }
 }
 
@@ -3063,6 +3073,50 @@ async fn metrics_handler() -> Response {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn update_straggler_deletes_only_missing_proposals() {
+        use janitor::test_utils::{TestDatabase, TestSchema};
+        let Some(db) = TestDatabase::new_optional_with_schema(TestSchema::Core)
+            .await
+            .unwrap()
+        else {
+            eprintln!("Skipping: no Postgres available");
+            return;
+        };
+        let manager = crate::proposal_info::ProposalInfoManager::new(db.pool.clone(), None).await;
+        let url = |id: u16| url::Url::parse(&format!("https://example.com/mp/{id}")).unwrap();
+        let status = |code| breezyshim::error::Error::UnexpectedHttpStatus {
+            url: url(code),
+            code,
+            extra: None,
+            headers: Default::default(),
+        };
+        for (id, current_url) in [
+            (1, Ok(url(1))),
+            (2, Ok(url(20))),
+            (3, Err(status(404))),
+            (4, Err(status(401))),
+            (
+                5,
+                Err(breezyshim::error::Error::NoSuchProject("foo".to_string())),
+            ),
+            (6, Err(breezyshim::error::Error::UnsupportedForge(url(6)))),
+        ] {
+            sqlx::query("INSERT INTO merge_proposal (url, status) VALUES ($1, 'open')")
+                .bind(url(id).as_str())
+                .execute(&db.pool)
+                .await
+                .unwrap();
+            super::update_straggler(&manager, &url(id), current_url).await;
+        }
+        let mut urls: Vec<String> = sqlx::query_scalar("SELECT url FROM merge_proposal")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+        urls.sort();
+        assert_eq!(urls, [1, 20, 4, 6].map(|id| url(id).to_string()));
+    }
+
     use super::{
         classify_mp_status_transition, project_per_branch_policy, BlockerProposeRateLimitDetails,
         BlockerRateLimitAllowedDetails, BlockerRateLimitExceededDetails, MpStatusTransition,
