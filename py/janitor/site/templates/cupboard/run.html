@@ -169,8 +169,8 @@
             <ul>
                 {% for followup in followups %}
                     <li>
-                        <a href="/cupboard/c/{{ followup['campaign'] }}/{{ followup['package'] }}">
-                        {{ followup['campaign'] }} for {{ followup['package'] }}</a>
+                        <a href="/{{ followup['campaign'] }}/c/{{ followup['codebase'] }}/">
+                        {{ followup['campaign'] }} for {{ followup['codebase'] }}</a>
                     </li>
                 {% endfor %}
             </ul>
