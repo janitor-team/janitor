@@ -1,8 +1,6 @@
 //! Export of tracing spans to a collector over OTLP (HTTP/protobuf).
 //!
-//! Driven by the `otlp_endpoint` field in janitor.conf. Modern zipkin
-//! servers accept OTLP natively on `/v1/traces`, so pointing this at
-//! either an OTLP collector or a zipkin server works.
+//! Driven by the `otlp_endpoint` field in janitor.conf.
 
 use opentelemetry::trace::TracerProvider as _;
 use opentelemetry_sdk::trace::{SdkTracerProvider, Tracer};

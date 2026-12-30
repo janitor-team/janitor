@@ -50,7 +50,6 @@ message Config {
   optional string artifact_location = 10;
 
   // OTLP collector endpoint (HTTP/protobuf) for distributed tracing.
-  // Modern zipkin servers accept OTLP natively on /v1/traces.
   optional string otlp_endpoint = 12;
 
   repeated Campaign campaign = 13;
