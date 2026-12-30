@@ -464,7 +464,11 @@ async def _start_provider(aiohttp_server, *, userinfo=None):
 
     async def handle_token(request):
         form = await request.post()
-        assert (form["grant_type"], form["code"]) == ("authorization_code", "authcode")
+        assert (form["grant_type"], form["code"], form["code_verifier"]) == (
+            "authorization_code",
+            "authcode",
+            "myverifier",
+        )
         return web.json_response(
             {
                 "token_type": "Bearer",
@@ -521,6 +525,19 @@ async def test_oauth_callback_without_state(
     assert (resp.status, await resp.text()) == (400, "state variable mismatch")
 
 
+async def test_oauth_callback_without_code_verifier(
+    aiohttp_client, aiohttp_server, database_location
+):
+    provider = await _start_provider(aiohttp_server)
+    client = await _openid_site(aiohttp_client, database_location, provider)
+    resp = await client.get(
+        "/oauth/callback",
+        params={"code": "authcode", "state": "mystate"},
+        cookies={"state": "mystate"},
+    )
+    assert (resp.status, await resp.text()) == (400, "no code_verifier cookie")
+
+
 async def test_login_link_with_provider(
     aiohttp_client, aiohttp_server, database_location
 ):
@@ -551,6 +568,12 @@ async def test_login_redirects_to_provider(
         "response_type": "code",
         "scope": "openid email profile",
         "state": resp.cookies["state"].value,
+        "code_challenge": base64.urlsafe_b64encode(
+            hashlib.sha256(resp.cookies["code_verifier"].value.encode()).digest()
+        )
+        .decode()
+        .rstrip("="),
+        "code_challenge_method": "S256",
     }
 
 
@@ -612,7 +635,7 @@ async def _callback(client, **cookies):
     return await client.get(
         "/oauth/callback",
         params={"code": "authcode", "state": "mystate"},
-        cookies={"state": "mystate", **cookies},
+        cookies={"state": "mystate", "code_verifier": "myverifier", **cookies},
         allow_redirects=False,
     )
 
