@@ -2616,14 +2616,7 @@ async fn worker_list(state: &AppState, admin: bool) -> Json<WorkerListResponse> 
                 "idle"
             };
             let last_seen = last_seen_times.get(&worker.name).copied();
-            let (link, last_seen) = if admin {
-                (
-                    Some(worker.link.clone()),
-                    Some(last_seen.unwrap_or_else(chrono::Utc::now)),
-                )
-            } else {
-                (None, last_seen)
-            };
+            let link = admin.then(|| worker.link.clone());
             let run_count = run_counts.get(&worker.name).copied().unwrap_or(0);
             WorkerInfo {
                 name: worker.name.clone(),

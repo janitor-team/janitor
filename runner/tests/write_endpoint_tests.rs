@@ -3967,6 +3967,34 @@ async fn current_stage_returns_null_for_none_backchannel() {
     );
 }
 
+/// `GET /admin/workers` leaves out `last_seen` for a worker that was
+/// never seen.
+#[tokio::test]
+async fn admin_workers_never_seen_has_no_last_seen() {
+    let Some((app, state)) = setup().await else {
+        eprintln!("skipping: no test resources");
+        return;
+    };
+    state
+        .auth_service
+        .create_worker("never-seen", "pw", None)
+        .await
+        .expect("create worker");
+
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri("/admin/workers")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(req).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = get_body(response).await;
+    assert_eq!(
+        body["workers"],
+        json!([{"name": "never-seen", "status": "failed", "link": null, "run_count": 0}])
+    );
+}
+
 /// `GET /workers` returns the summary envelope even when the workers
 /// table is empty: `{workers:[], total_workers:0, active_workers:0,
 /// idle_workers:0, summary:{...}, timestamp}`.
