@@ -473,6 +473,52 @@ async fn post_schedule_missing_campaign_returns_400() {
     assert_eq!(body["reason"], "missing campaign");
 }
 
+#[tokio::test]
+async fn delete_worker_reports_failures() {
+    let Some((app, state)) = setup().await else {
+        eprintln!("skipping: no test resources");
+        return;
+    };
+    let pool = state.database.pool();
+    for name in ["idle", "used"] {
+        state
+            .auth_service
+            .create_worker(name, "pw", None)
+            .await
+            .unwrap();
+    }
+    insert_codebase(pool, "cb").await;
+    sqlx::query("INSERT INTO change_set (id, campaign) VALUES ('cs', 'test-campaign')")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO run (id, command, campaign, codebase, result_code,
+             start_time, finish_time, logfilenames, change_set, worker)
+         VALUES ('run', '', 'test-campaign', 'cb', 'success', NOW(), NOW(), '{}', 'cs', 'used')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+
+    for (name, status, message) in [
+        ("idle", StatusCode::OK, "Worker deleted successfully"),
+        ("idle", StatusCode::NOT_FOUND, "Worker not found"),
+        ("used", StatusCode::CONFLICT, "Worker has runs"),
+    ] {
+        let req = Request::builder()
+            .method(Method::DELETE)
+            .uri(format!("/admin/workers/{name}"))
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(
+            (response.status(), get_body(response).await),
+            (status, json!({ "message": message }))
+        );
+    }
+}
+
 /// `POST /runs/{id}` on an unknown run returns 404 with a
 /// `{reason}` body.
 #[tokio::test]
