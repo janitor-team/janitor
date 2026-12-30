@@ -2703,26 +2703,36 @@ async fn admin_create_worker(
     delete,
     path = "/admin/workers/{name}",
     params(("name" = String, Path, description = "Worker name")),
-    responses((status = 200, description = "Whether the worker was deleted", body = MessageResponse))
+    responses(
+        (status = 200, description = "Worker was deleted", body = MessageResponse),
+        (status = 404, description = "No such worker", body = MessageResponse),
+        (status = 409, description = "Worker has runs", body = MessageResponse),
+        (status = 500, description = "Worker could not be deleted", body = MessageResponse),
+    )
 )]
 async fn admin_delete_worker(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    match state.auth_service.delete_worker(&name).await {
-        Ok(true) => Json(MessageResponse {
-            message: "Worker deleted successfully".to_string(),
-        }),
-        Ok(false) => Json(MessageResponse {
-            message: "Worker not found".to_string(),
-        }),
+    let (status, message) = match state.auth_service.delete_worker(&name).await {
+        Ok(true) => (StatusCode::OK, "Worker deleted successfully"),
+        Ok(false) => (StatusCode::NOT_FOUND, "Worker not found"),
+        Err(crate::auth::AuthError::Database(sqlx::Error::Database(e)))
+            if e.is_foreign_key_violation() =>
+        {
+            (StatusCode::CONFLICT, "Worker has runs")
+        }
         Err(e) => {
             log::error!("Failed to delete worker: {}", e);
-            Json(MessageResponse {
-                message: "Failed to delete worker".to_string(),
-            })
+            (StatusCode::INTERNAL_SERVER_ERROR, "Failed to delete worker")
         }
-    }
+    };
+    (
+        status,
+        Json(MessageResponse {
+            message: message.to_string(),
+        }),
+    )
 }
 
 /// Admin endpoint to get security statistics.

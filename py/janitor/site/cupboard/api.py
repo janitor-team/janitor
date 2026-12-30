@@ -469,7 +469,10 @@ async def handle_workers_delete(request):
     check_admin(request)
     name = request.match_info["name"]
     async with request.app["pool"].acquire() as conn:
-        result = await conn.execute("DELETE FROM worker WHERE name = $1", name)
+        try:
+            result = await conn.execute("DELETE FROM worker WHERE name = $1", name)
+        except asyncpg.ForeignKeyViolationError as e:
+            raise web.HTTPConflict(text=f"worker {name!r} has runs") from e
     # asyncpg returns e.g. "DELETE 1" or "DELETE 0"
     if result.endswith(" 0"):
         raise web.HTTPNotFound(text=f"no such worker {name!r}")

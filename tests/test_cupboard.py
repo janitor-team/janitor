@@ -986,6 +986,20 @@ async def test_workers_delete_unknown(aiohttp_client, db):
     assert resp.status == 404
 
 
+async def test_workers_delete_with_runs(aiohttp_client, db):
+    client = await create_api_client(aiohttp_client, db, user=ADMIN_USER)
+    now = utcnow()
+    async with db.acquire() as conn:
+        await conn.execute("INSERT INTO worker (name, password) VALUES ('alice', 'x')")
+        await _insert_codebase(conn, "foo")
+        await _insert_run(
+            conn, run_id="run-a", codebase="foo", start_time=now, finish_time=now
+        )
+        await conn.execute("UPDATE run SET worker = 'alice'")
+    resp = await client.delete("/workers/alice")
+    assert (resp.status, await resp.text()) == (409, "worker 'alice' has runs")
+
+
 async def test_history_page_query(aiohttp_client, db):
     client = await create_client(aiohttp_client, db)
     async with db.acquire() as conn:
