@@ -305,7 +305,7 @@ fn run(args: Args) -> Result<(), DistError> {
         Err(Error::DependencyInstallError(e)) => {
             return Err(failure(
                 "dependency-install-error",
-                "Failed to install dependencies",
+                &format!("Dependency install error: {}", e),
             ));
         }
         Err(Error::IoError(e)) => {
