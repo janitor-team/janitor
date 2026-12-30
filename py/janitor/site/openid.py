@@ -17,10 +17,13 @@
 """OpenID support."""
 
 import asyncio
+import base64
 import contextlib
+import hashlib
 import json
 import logging
 import os
+import secrets
 import uuid
 from typing import Optional
 
@@ -32,7 +35,7 @@ from yarl import URL
 
 from . import create_background_task
 
-# Seconds a user has to log in at the provider before the state cookie is gone.
+# Seconds a user has to log in at the provider before the login cookies are gone.
 LOGIN_STATE_MAX_AGE = 10 * 60
 
 # Module level, so every site app in the process shares it: with more than one
@@ -114,11 +117,21 @@ async def _site_path(request, raw: str) -> Optional[str]:
     return str(url)
 
 
+def _code_challenge(code_verifier: str) -> str:
+    """Return the PKCE S256 challenge for a verifier (RFC 7636)."""
+    digest = hashlib.sha256(code_verifier.encode("ascii")).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+
 async def handle_oauth_callback(request):
     code = request.query.get("code")
     state_code = request.query.get("state")
     if not state_code or request.cookies.get("state") != state_code:
         return web.Response(status=400, text="state variable mismatch")
+    try:
+        code_verifier = request.cookies["code_verifier"]
+    except KeyError as e:
+        raise web.HTTPBadRequest(text="no code_verifier cookie") from e
     openid_config = _require_openid_config(request)
     token_url = URL(openid_config["token_endpoint"])
     redirect_uri = (request.app["external_url"] or request.url).join(
@@ -130,6 +143,7 @@ async def handle_oauth_callback(request):
         "client_secret": _oauth2_client_setting(request, "client_secret"),
         "grant_type": "authorization_code",
         "redirect_uri": str(redirect_uri),
+        "code_verifier": code_verifier,
     }
     async with request.app["http_client_session"].post(token_url, data=params) as resp:
         if resp.status != 200:
@@ -174,6 +188,7 @@ INSERT INTO site_session (id, userinfo) VALUES ($1, $2)
     resp = web.HTTPFound(back_url)
 
     resp.del_cookie("state", path=callback_path)
+    resp.del_cookie("code_verifier", path=callback_path)
     resp.del_cookie("back_url")
     resp.set_cookie(
         "session_id", session_id, secure=True, httponly=True, samesite="Strict"
@@ -247,6 +262,7 @@ async def handle_logout(request):
 
 async def handle_login(request):
     state = str(uuid.uuid4())
+    code_verifier = secrets.token_urlsafe(32)
     callback_path = request.app.router["oauth2-callback"].url_for()
     location = URL(
         _require_openid_config(request)["authorization_endpoint"]
@@ -259,17 +275,20 @@ async def handle_login(request):
             "response_type": "code",
             "scope": "openid email profile",
             "state": state,
+            "code_challenge": _code_challenge(code_verifier),
+            "code_challenge_method": "S256",
         }
     )
     response = web.HTTPFound(location)
-    response.set_cookie(
-        "state",
-        state,
-        max_age=LOGIN_STATE_MAX_AGE,
-        path=callback_path,
-        httponly=True,
-        secure=True,
-    )
+    for name, value in [("state", state), ("code_verifier", code_verifier)]:
+        response.set_cookie(
+            name,
+            value,
+            max_age=LOGIN_STATE_MAX_AGE,
+            path=callback_path,
+            httponly=True,
+            secure=True,
+        )
     if "url" in request.query:
         target = await _site_path(request, request.query["url"])
         if target is None:
