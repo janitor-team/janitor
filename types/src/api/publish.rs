@@ -211,7 +211,7 @@ impl From<PublishRequestMode> for Mode {
 
 /// Response for `POST /{campaign}/{codebase}/publish` when there is
 /// nothing to publish.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 pub struct PublishNothingResponse {
     /// Run that would have been published.

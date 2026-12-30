@@ -13,7 +13,7 @@ use janitor_publish::web::{
 };
 use janitor_publish::{AppState, PublishWorker};
 use janitor_types::api::publish::{
-    EmptyResponse, ErrorResponse, NotFoundResponse, SuccessWithUrlResponse,
+    EmptyResponse, ErrorResponse, NotFoundResponse, PublishNothingResponse, SuccessWithUrlResponse,
 };
 use janitor_types::publish::MergeProposalStatus;
 use janitor_types::{Campaign, ChangeSetId, CodebaseName};
@@ -286,6 +286,46 @@ async fn rate_limits_reports_max_open_of_a_fixed_limit() {
             serde_json::json!({"open": null, "max_open": 3, "remaining": null}),
         ]
     );
+}
+
+test_with_database! {
+    schema = Core;
+    async fn publish_endpoint_has_nothing_to_do_for_skipped_roles(test_db: TestDatabase) {
+        seed_codebase_and_run(test_db.pool(), "cb-1", "lintian-fixes").await;
+        sqlx::raw_sql(
+            "INSERT INTO new_result_branch (run_id, role, remote_name, base_revision, revision)
+                 VALUES ('run-1', 'main', 'main', 'rev-base', 'rev-tip');
+             INSERT INTO named_publish_policy (name, per_branch_policy)
+                 VALUES ('skip', ARRAY[('main', 'skip', NULL)::branch_publish_policy]);
+             INSERT INTO candidate (codebase, campaign, command, value, publish_policy)
+                 VALUES ('cb-1', 'lintian-fixes', 'noop', 100, 'skip')",
+        )
+        .execute(test_db.pool())
+        .await
+        .unwrap();
+
+        let app = build_app(test_db.pool().clone()).await;
+        let req = Request::builder()
+            .method("POST")
+            .uri("/lintian-fixes/cb-1/publish")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(""))
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: PublishNothingResponse = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            body,
+            PublishNothingResponse {
+                run_id: "run-1".parse().unwrap(),
+                code: "done".to_string(),
+                description: "Nothing to do".to_string(),
+            }
+        );
+    }
 }
 
 test_with_database! {
