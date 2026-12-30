@@ -21,6 +21,10 @@ from yarl import URL
 from .schedule import do_schedule
 
 
+class NoSuchRun(Exception):
+    """The run to review does not exist."""
+
+
 async def store_review(
     conn,
     session,
@@ -32,12 +36,15 @@ async def store_review(
     is_qa_reviewer: bool,
 ):
     async with conn.transaction():
+        run = await conn.fetchrow(
+            "SELECT campaign, codebase FROM run WHERE id = $1", run_id
+        )
+        if run is None:
+            raise NoSuchRun(run_id)
+
         if verdict == "reschedule":
             verdict = "rejected"
 
-            run = await conn.fetchrow(
-                "SELECT campaign, codebase FROM run WHERE id = $1", run_id
-            )
             await do_schedule(
                 conn,
                 campaign=run["campaign"],

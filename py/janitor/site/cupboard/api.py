@@ -634,7 +634,7 @@ class ReviewSchema(Schema):
 @routes.post("/run/{run_id}", name="run-update")
 @use_kwargs(ReviewSchema(), locations=("form",))
 async def handle_run_post(request, verdict=None, review_comment=None):
-    from ...review import store_review
+    from ...review import NoSuchRun, store_review
 
     async with request.app["pool"].acquire() as conn:
         run_id = request.match_info["run_id"]
@@ -658,9 +658,7 @@ async def handle_run_post(request, verdict=None, review_comment=None):
                         reviewer=user,
                         is_qa_reviewer=is_qa_reviewer(request),
                     )
-                except asyncpg.ForeignKeyViolationError as e:
-                    if e.constraint_name != "review_run_id_fkey":
-                        raise
+                except NoSuchRun as e:
                     raise web.HTTPNotFound(text=f"no run {run_id}") from e
         else:
             raise web.HTTPBadRequest(text="no verdict in the form")
