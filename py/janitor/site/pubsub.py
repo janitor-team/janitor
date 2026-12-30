@@ -70,18 +70,40 @@ class Topic:
             queue.put_nowait(message)
 
 
+async def _send_messages(ws: web.WebSocketResponse, queue: asyncio.Queue) -> None:
+    while True:
+        msg = await queue.get()
+        try:
+            await ws.send_str(json.dumps(msg))
+        except TypeError as e:
+            raise TypeError(f"not jsonable: {msg!r}") from e
+        except ConnectionResetError:
+            break
+
+
+async def _wait_closed(ws: web.WebSocketResponse) -> None:
+    # aiohttp only answers a close while the websocket is being read.
+    async for _msg in ws:
+        pass
+
+
 async def pubsub_handler(topic: Topic, request) -> web.WebSocketResponse:
     ws = web.WebSocketResponse()
     await ws.prepare(request)
 
     with Subscription(topic) as queue:
-        while True:
-            msg = await queue.get()
-            try:
-                await ws.send_str(json.dumps(msg))
-            except TypeError as e:
-                raise TypeError(f"not jsonable: {msg!r}") from e
-            except ConnectionResetError:
-                break
+        tasks = [
+            asyncio.create_task(_send_messages(ws, queue)),
+            asyncio.create_task(_wait_closed(ws)),
+        ]
+        try:
+            done, _pending = await asyncio.wait(
+                tasks, return_when=asyncio.FIRST_COMPLETED
+            )
+        finally:
+            for task in tasks:
+                task.cancel()
+        for task in done:
+            task.result()
 
     return ws

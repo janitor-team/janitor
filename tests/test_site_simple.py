@@ -118,6 +118,26 @@ async def test_ws_notifications_forwards_redis_channels(
             assert await ws.receive_json(timeout=5) == [channel, expected]
 
 
+async def test_ws_notifications_unsubscribes_on_close(
+    aiohttp_client, database_location
+):
+    _private_app, app = await create_app(
+        config=create_config(database_location), redis=FakeRedis()
+    )
+    client = await aiohttp_client(app)
+    subscriptions = app["topic_notifications"].subscriptions
+    async with client.ws_connect("/ws/notifications") as ws:
+        while not subscriptions:
+            await asyncio.sleep(0.01)
+        assert await asyncio.wait_for(ws.close(), 5)
+        assert ws.close_code == aiohttp.WSCloseCode.OK
+    for _ in range(100):
+        if not subscriptions:
+            break
+        await asyncio.sleep(0.01)
+    assert not subscriptions
+
+
 async def test_codebase_query_redirect_missing_param_returns_400(
     aiohttp_client, database_location
 ):
