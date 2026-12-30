@@ -3226,8 +3226,8 @@ async fn admin_reprocess_logs(
     path = "/resume/check",
     request_body = ResumeInfoRequest,
     responses(
-        // TODO: errors are reported with a 200 status and an `error` field.
         (status = 200, description = "Whether there is a run to resume from", body = ResumeCheckResponse),
+        (status = 500, description = "The check failed", body = ErrorResponse),
     )
 )]
 async fn check_resume_info(
@@ -3253,7 +3253,10 @@ async fn check_resume_info(
         .into_response(),
         Err(e) => {
             log::error!("Failed to check resume info: {}", e);
-            Json(ErrorResponse::new("Failed to check resume information")).into_response()
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to check resume information",
+            )
         }
     }
 }
