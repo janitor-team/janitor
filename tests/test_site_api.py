@@ -14,6 +14,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+import asyncio
 import json
 from datetime import timedelta
 
@@ -631,6 +632,30 @@ async def test_run_logs(aiohttp_client, db):
             "No log file worker.log for run r2",
         ),
     ]
+
+
+async def test_run_log_is_streamed(aiohttp_client, db):
+    first_part_received = asyncio.Event()
+
+    async def handle_log(request):
+        response = web.StreamResponse()
+        await response.prepare(request)
+        await response.write(b"first\n")
+        await first_part_received.wait()
+        await response.write(b"second\n")
+        return response
+
+    runner_app = web.Application()
+    runner_app.router.add_get("/log/{run_id}/{filename}", handle_log)
+    runner_client = await aiohttp_client(runner_app)
+    client = await create_client(
+        aiohttp_client, db, runner_url=str(runner_client.make_url("/"))
+    )
+
+    resp = await asyncio.wait_for(client.get("/api/run/r1/logs/worker.log"), 10)
+    assert await asyncio.wait_for(resp.content.readline(), 10) == b"first\n"
+    first_part_received.set()
+    assert await resp.read() == b"second\n"
 
 
 async def test_run_diff(aiohttp_client, db):

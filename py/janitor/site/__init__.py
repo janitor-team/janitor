@@ -17,9 +17,11 @@
 import asyncio
 import html
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Optional
 
-from aiohttp import ClientConnectorError, ContentTypeError, web
+from aiohttp import ClientConnectorError, ClientResponse, ContentTypeError, web
 from jinja2 import PackageLoader
 from yarl import URL
 
@@ -272,8 +274,11 @@ async def get_archive_diff(
         raise DebdiffRetrievalError(str(e)) from e
 
 
-async def read_run_log(request: web.Request, run_id: str, filename: str) -> bytes:
-    """Read a log file of a run from the runner."""
+@asynccontextmanager
+async def open_run_log(
+    request: web.Request, run_id: str, filename: str
+) -> AsyncIterator[ClientResponse]:
+    """Request a log file of a run from the runner."""
     if request.app["runner_url"] is None:
         raise web.HTTPServiceUnavailable(text="no runner configured")
     url = URL(request.app["runner_url"]) / "log" / run_id / filename
@@ -292,19 +297,34 @@ async def read_run_log(request: web.Request, run_id: str, filename: str) -> byte
                 raise web.HTTPBadGateway(
                     text=f"Unable to read log file {filename} for run {run_id}"
                 )
-            body = await resp.read()
+            yield resp
     except ClientConnectorError as e:
         logging.warning(
             "Unable to contact runner for log %s/%s: %s", run_id, filename, e
         )
         raise web.HTTPBadGateway(text="unable to contact runner") from e
-    return body
 
 
-async def serve_run_log(request: web.Request, run_id: str, filename: str):
+async def read_run_log(request: web.Request, run_id: str, filename: str) -> bytes:
+    """Read a log file of a run from the runner."""
+    async with open_run_log(request, run_id, filename) as resp:
+        return await resp.read()
+
+
+async def serve_run_log(
+    request: web.Request, run_id: str, filename: str
+) -> web.StreamResponse:
     """Serve a log file of a run, as retrieved from the runner."""
-    body = await read_run_log(request, run_id, filename)
-    return web.Response(content_type="text/plain", charset="utf-8", body=body)
+    async with open_run_log(request, run_id, filename) as resp:
+        response = web.StreamResponse()
+        response.content_type = "text/plain"
+        response.charset = "utf-8"
+        response.content_length = resp.content_length
+        await response.prepare(request)
+        async for chunk in resp.content.iter_chunked(64 * 1024):
+            await response.write(chunk)
+        await response.write_eof()
+        return response
 
 
 def is_admin(request: web.Request) -> bool:
