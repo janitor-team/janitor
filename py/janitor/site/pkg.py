@@ -37,7 +37,7 @@ from janitor.site import (
     get_archive_diff,
 )
 
-from ..config import get_campaign_config
+from ..config import Config, get_campaign_config
 from ..vcs import VcsManager, VcsRequestFailed
 from .common import fetch_unchanged_run, get_run_reviews
 
@@ -89,6 +89,22 @@ async def read_log(logfile_manager, codebase, run_id, name):
         return None
     except (LogRetrievalError, PermissionError) as e:
         return str(e).encode("utf-8")
+
+
+def find_apt_repository(
+    config: Config,
+    campaign_name: str,
+    build_distribution: Optional[str] = None,
+) -> Optional[str]:
+    """Return the configured apt repository name for a campaign, if any."""
+    matching = [
+        repo.name
+        for repo in config.apt_repository
+        if repo.name and any(s.campaign == campaign_name for s in repo.select)
+    ]
+    if build_distribution and build_distribution in matching:
+        return build_distribution
+    return matching[0] if matching else None
 
 
 def primary_log_for_failure_stage(failure_stage):
@@ -260,6 +276,9 @@ WHERE followup.origin = $1""",
         kwargs["campaign"] = get_campaign_config(config, run["campaign"])
     except KeyError:
         kwargs["campaign"] = None
+    kwargs["apt_repository"] = find_apt_repository(
+        config, run["campaign"], run.get("build_distribution")
+    )
     kwargs["resume_from"] = run["resume_from"]
     kwargs["codemod_result"] = run["result"]
 
