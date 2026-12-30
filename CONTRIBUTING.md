@@ -21,9 +21,14 @@ $ sudo apt install \
     libssl-dev \
     nettle-dev \
     pkg-config \
+    postgresql \
     protobuf-compiler \
     python3-gpg
 ```
+
+The tests start their own PostgreSQL server, and need its debversion extension.
+Install the package for your version of PostgreSQL, e.g.
+`postgresql-19-debversion`.
 
 If you're working on Debian-targeted code, you may also want to install:
 
@@ -44,9 +49,9 @@ $ sudo apt install \
     python3-venv
 $ git clone https://github.com/jelmer/janitor.git
 $ cd janitor/
-$ python3 -m venv .venv
+$ python3 -m venv --system-site-packages .venv
 $ . ./.venv/bin/activate
-$ pip3 install --editable .[dev]
+$ pip3 install --editable .[dev,test]
 ```
 
 ## Running the tests
