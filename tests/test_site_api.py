@@ -623,14 +623,9 @@ async def test_run_logs(aiohttp_client, db):
             "text/plain",
             "Unable to read log file build.log for run r1",
         ),
-        ("/api/run/r1/logs/x.log", 404, "text/plain", "No log file x.log for run r1"),
-        ("/api/run/r2/logs", 404, "text/plain", "No such run: r2"),
-        (
-            "/api/run/r2/logs/worker.log",
-            404,
-            "text/plain",
-            "No log file worker.log for run r2",
-        ),
+        ("/api/run/r1/logs/x.log", 404, "text/plain", ""),
+        ("/api/run/r2/logs", 404, "text/plain", "404: Not Found"),
+        ("/api/run/r2/logs/worker.log", 404, "text/plain", ""),
     ]
 
 
@@ -692,7 +687,7 @@ async def test_run_diff(aiohttp_client, db):
         resp = await client.get(path)
         got.append((path, resp.status, await resp.text()))
     assert got == [
-        ("/api/run/r0/diff", 404, "no run r0"),
+        ("/api/run/r0/diff", 404, "404: Not Found"),
         ("/api/run/r1/diff", 404, "no main branch for run r1"),
         ("/api/run/r2/diff", 404, "Not in a VCS"),
         ("/api/run/r2/diff?role=other", 404, "no other branch for run r2"),

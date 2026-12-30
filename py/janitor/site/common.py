@@ -19,6 +19,7 @@ from janitor.site import (
     BuildDiffUnavailable,
     DebdiffRetrievalError,
     format_debdiff_error,
+    forward_backend_status,
     get_archive_diff,
     update_vars_from_request,
 )
@@ -246,8 +247,7 @@ async def fetch_run_detail(client, runner_url: str, run_id: str):
     """Fetch a run's detail from the runner, shaped like `get_run`."""
     url = URL(runner_url) / "runs" / run_id
     async with client.get(url) as resp:
-        if resp.status == 404:
-            return None
+        await forward_backend_status(resp)
         resp.raise_for_status()
         data = await resp.json()
     return _shape_run_detail(data)
@@ -316,8 +316,6 @@ WHERE codebase.name = $1""",
                 raise web.HTTPInternalServerError(text="runner_url not configured")
             with span.new_child("runner:get-run"):
                 run = await fetch_run_detail(client, runner_url, run_id)
-            if not run:
-                raise web.HTTPNotFound(text=f"no such run: {run_id}")
             merge_proposals = []
         else:
             with span.new_child("sql:unchanged-run"):
