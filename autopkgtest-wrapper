@@ -1,6 +1,0 @@
-#!/bin/bash
-autopkgtest "$@"
-# autopkgtest(1) mentions that 2 indicates a skipped test. Ignore those:
-aptexit=$(($?&~2))
-echo "Exiting with $aptexit"
-exit $aptexit

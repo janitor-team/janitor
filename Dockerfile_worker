@@ -60,10 +60,6 @@ RUN echo "root:1:65535" > /etc/subuid \
 
 COPY --from=build /code/target/release/janitor-worker /code/target/release/janitor-dist /usr/local/bin/
 
-COPY autopkgtest-wrapper /usr/local/bin/autopkgtest-wrapper
-
-ENV AUTOPKGTEST=/usr/local/bin/autopkgtest-wrapper
-
 EXPOSE 9821
 
 # tini-static reaps zombies that janitor-worker, running as PID 1, would otherwise leave.
