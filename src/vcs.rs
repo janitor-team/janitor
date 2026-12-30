@@ -1141,21 +1141,11 @@ impl VcsManager for LocalBzrVcsManager {
             return Ok(vec![]);
         }
         let repo = self.get_repository(codebase).unwrap().unwrap();
-        let output = tokio::process::Command::new("bzr")
-            .arg("diff")
-            .arg("-r")
-            .arg(format!("{}..{}", old_revid, new_revid))
-            .current_dir(repo.user_transport().local_abspath(Path::new(".")).unwrap())
-            .output()
-            .await
-            .unwrap();
-        if !output.status.success() {
-            panic!(
-                "bzr diff failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
-        Ok(output.stdout)
+        let old_tree = repo.revision_tree(old_revid).unwrap();
+        let new_tree = repo.revision_tree(new_revid).unwrap();
+        let mut diff = vec![];
+        breezyshim::diff::show_diff_trees(&old_tree, &new_tree, &mut diff, None, None).unwrap();
+        Ok(diff)
     }
 
     async fn get_revision_info(
@@ -1194,6 +1184,64 @@ impl VcsManager for LocalBzrVcsManager {
 #[cfg(test)]
 mod local_repository_url_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn local_bzr_diff_from_shared_repository() {
+        use breezyshim::controldir::{create, create_branch_convenience_as_generic};
+        use breezyshim::tree::MutableTree;
+        use breezyshim::workingtree::WorkingTree;
+
+        breezyshim::init();
+        let base = tempfile::tempdir().unwrap();
+        let repo_path = base.path().join("mycodebase");
+        std::fs::create_dir(&repo_path).unwrap();
+        create(repo_path.as_path(), "2a", None)
+            .unwrap()
+            .create_repository(Some(true))
+            .unwrap();
+        let branch_path = repo_path.join("mycampaign/main");
+        std::fs::create_dir_all(&branch_path).unwrap();
+        create_branch_convenience_as_generic(
+            &Url::from_directory_path(&branch_path).unwrap(),
+            Some(true),
+            "2a",
+        )
+        .unwrap();
+        let tree = breezyshim::workingtree::open(&branch_path).unwrap();
+        let commit = |contents: &str| {
+            std::fs::write(branch_path.join("hello"), contents).unwrap();
+            tree.add(&[Path::new("hello")]).unwrap();
+            tree.build_commit()
+                .message("Change")
+                .committer("Joe <joe@example.com>")
+                .commit()
+                .unwrap()
+        };
+        let old_revid = commit("old\n");
+        let new_revid = commit("new\n");
+
+        let diff = LocalBzrVcsManager::new(base.path().to_path_buf())
+            .get_diff(
+                &CodebaseName::new("mycodebase").unwrap(),
+                &old_revid,
+                &new_revid,
+            )
+            .await
+            .unwrap();
+        let diff = String::from_utf8(diff).unwrap();
+        assert_eq!(
+            diff.lines()
+                .filter(|line| !line.starts_with("---") && !line.starts_with("+++"))
+                .collect::<Vec<_>>(),
+            vec![
+                "=== modified file 'hello'",
+                "@@ -1,1 +1,1 @@",
+                "-old",
+                "+new",
+                ""
+            ]
+        );
+    }
 
     #[test]
     fn get_repository_url_does_not_require_existing_directory() {
