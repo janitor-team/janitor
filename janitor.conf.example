@@ -118,7 +118,8 @@ campaign {
   # default_empty: false
 }
 
-# The runner queues a "control" run (the unchanged branch) after each successful run.
+# With this campaign, the runner queues a "control" run (the unchanged branch)
+# after each successful run. Without it, there are no control runs or debdiffs.
 campaign {
   name: "control"
   command: "true"

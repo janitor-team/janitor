@@ -38,8 +38,8 @@ Several permanently running jobs:
 * the *vcs store* manages and stores VCS repositories (git, bzr) and serves their diffs [optional]
 * the [ognibuild](https://github.com/jelmer/ognibuild) dep server is used to
   resolve missing dependencies [optional]
-* the *runner* processes the queue, kicks off workers for
-  each package and stores the results.
+* the *runner* processes the queue, hands out work to the workers that ask
+  for it and stores the results they upload.
 * one or more *workers* which are responsible for actually generating and
   building changes.
 * an *archiver* that takes care of managing the apt archives and publishes them [optional]
@@ -62,14 +62,15 @@ Every job runs an HTTP server to allow API requests and use of /metrics, for
 prometheus monitoring.
 
 Workers are fairly naive; they simply run a ``silver-platter`` subcommand
-to create branches and they build the resulting branches. The runner
-then fetches the results from each run and (if the run was successful)
-uploads the .debs and optionally proposes a change.
+to create branches and they build the resulting branches. They then upload
+the results of each run to the runner. If the run was successful, the
+publisher may push or propose the change.
 
 The publisher is responsible for enforcing rate limiting, i.e. making sure
 that there are no more than X pull requests open per maintainer.
 
-See the various files in ``devnotes/`` for details.
+See the pages in [docs/](docs/) and the various files in ``devnotes/`` for
+details.
 
 Worker
 ======
@@ -101,6 +102,7 @@ Several [container images](docs/containers.md) are provided
  * [ghcr.io/jelmer/janitor/bzr_store](https://github.com/users/jelmer/packages/container/package/janitor%2Fbzr_store) - storage for Bazaar
  * [ghcr.io/jelmer/janitor/worker](https://github.com/users/jelmer/packages/container/package/janitor%2Fworker) - Base for workers
  * [ghcr.io/jelmer/janitor/auto_upload](https://github.com/users/jelmer/packages/container/package/janitor%2Fauto_upload) - Package uploader
+ * [ghcr.io/jelmer/janitor/ognibuild_dep](https://github.com/users/jelmer/packages/container/package/janitor%2Fognibuild_dep) - Dependency server for ognibuild
  * [ghcr.io/jelmer/janitor/mail_filter](https://github.com/users/jelmer/packages/container/package/janitor%2Fmail_filter) - Forge e-mail filter
 
 Contributing

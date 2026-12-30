@@ -21,4 +21,4 @@ To configure the plugin, set something like:
 The filter script should be placed in $sieve_execute_bin_dir.
 
 You can then include the sieve filter ("janitor.sieve") in this directory to
-trigger runs.
+refresh merge proposals.

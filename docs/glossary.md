@@ -22,7 +22,8 @@ e.g. a tarball somewhere.
 - *cotenants*: Other codebases that share the same branch as the current codebase.
 
 - *cupboard*: The job that serves the internal status and administrative
-pages: the queue, run history, workers, review, and related pages.
+pages: the queue, run history, workers, review, and related pages. It also
+serves an API for operators, under `/cupboard/api`.
 
 - *differ*: The job that uses `debdiff` and `diffoscope` to compare the
 Debian packages of a run with those of its control run: a build of the same

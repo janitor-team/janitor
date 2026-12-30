@@ -2,7 +2,7 @@
 
 There are [containers](containers.md) available for each of the Janitor services.
 
-[pre-built containers](https://github.com/jelmer?tab=packages&repo_name=janitor) are
+[pre-built containers](https://github.com/jelmer/janitor/packages) are
 available, but you can also create them yourself:
 
 ```console
@@ -131,9 +131,12 @@ location / {
 ```
 
 Drop the `/git/`, `/bzr/` or `/dists/` blocks for any of those services you
-are not running. Pass the same `--external-url` to `janitor-site` and
-`janitor-cupboard`: the cupboard relies on the site for logging in and for
-the `/api/` calls its pages make.
+are not running. If the git store is not at `/git/` under the external URL,
+pass its public URL to `janitor-site` and `janitor-cupboard` with `--git-url`.
+
+Pass the same `--external-url` to `janitor-site` and `janitor-cupboard`: the
+cupboard relies on the site for logging in, live updates, raw diffs and
+rescheduling runs.
 
 If there is no publisher, pass an empty `--publisher-url` to `janitor-cupboard`
 to leave out the pages about publishing.
@@ -349,6 +352,7 @@ Templates use the [MiniJinja syntax](https://docs.rs/minijinja/latest/minijinja/
 A description template can use:
 
 - `campaign`: the campaign name.
+- `codebase`: the codebase name.
 - `log_id`: the run id.
 - `role`: the branch role, such as `main`.
 - `codemod`: the `context` that the codemod script writes to `$SVP_RESULT`.
