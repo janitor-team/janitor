@@ -52,6 +52,7 @@ from . import (
     get_archive_diff,
     highlight_diff,
     is_publisher,
+    forward_backend_status,
     serve_run_log,
 )
 from .api_tokens import api_token_middleware
@@ -324,8 +325,7 @@ async def serve_run_diff(request, run_id):
     url = URL(request.app["runner_url"]) / "runs" / run_id
     with span.new_child("runner:get-run"):
         async with request.app["http_client_session"].get(url) as resp:
-            if resp.status == 404:
-                raise web.HTTPNotFound(text=f"no run {run_id}")
+            await forward_backend_status(resp)
             resp.raise_for_status()
             run = await resp.json()
 
@@ -460,8 +460,7 @@ async def handle_run_logs(request):
     url = URL(request.app["runner_url"]) / "log" / run_id
     try:
         async with request.app["http_client_session"].get(url) as resp:
-            if resp.status == 404:
-                raise web.HTTPNotFound(text=f"No such run: {run_id}")
+            await forward_backend_status(resp)
             if resp.status != 200:
                 logging.warning(
                     "Unable to list logs for run %s: runner returned %d: %s",
@@ -516,8 +515,6 @@ async def handle_run(request):
         run = await fetch_run_detail(
             request.app["http_client_session"], request.app["runner_url"], run_id
         )
-    if run is None:
-        raise web.HTTPNotFound(text=f"No such run: {run_id}")
     if run["build_version"]:
         build_info = {
             "version": run["build_version"],

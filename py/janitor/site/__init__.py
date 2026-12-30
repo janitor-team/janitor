@@ -274,6 +274,23 @@ async def get_archive_diff(
         raise DebdiffRetrievalError(str(e)) from e
 
 
+async def forward_backend_status(
+    resp: ClientResponse, statuses: tuple[int, ...] = (400, 404)
+) -> None:
+    """Forward a backend response as an HTTPException, when its status is listed."""
+    if resp.status not in statuses:
+        return
+    body = await resp.read()
+    exc_cls = type(
+        f"HTTPBackend{resp.status}",
+        (web.HTTPError,),
+        {"status_code": resp.status},
+    )
+    exc = exc_cls(content_type=resp.content_type)
+    exc.body = body
+    raise exc
+
+
 @asynccontextmanager
 async def open_run_log(
     request: web.Request, run_id: str, filename: str
@@ -284,8 +301,7 @@ async def open_run_log(
     url = URL(request.app["runner_url"]) / "log" / run_id / filename
     try:
         async with request.app["http_client_session"].get(url) as resp:
-            if resp.status == 404:
-                raise web.HTTPNotFound(text=f"No log file {filename} for run {run_id}")
+            await forward_backend_status(resp)
             if resp.status != 200:
                 logging.warning(
                     "Unable to read log %s for run %s: runner returned %d: %s",
