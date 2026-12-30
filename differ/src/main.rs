@@ -4,7 +4,6 @@ use axum::http::header::HeaderMap;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use axum::Json;
 use breezyshim::RevisionId;
 use clap::Parser;
 use janitor::artifacts::{ArtifactManager, Error as ArtifactError};
@@ -21,7 +20,7 @@ use tokio_util::io::ReaderStream;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use tracing::{error, info, info_span, warn, Instrument};
-use utoipa::{IntoParams, ToSchema};
+use utoipa::IntoParams;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -166,8 +165,8 @@ struct Args {
     diffoscope_command: String,
 
     /// Cap on concurrent precache jobs (each job fetches artifacts and
-    /// runs debdiff+diffoscope). Keeps `/precache-all` from stampeding
-    /// the artifact backend.
+    /// runs debdiff+diffoscope). Keeps bursts of new runs from
+    /// stampeding the artifact backend.
     #[clap(long, default_value_t = 4)]
     precache_concurrency: usize,
 
@@ -185,8 +184,8 @@ struct AppState {
     debdiff_cache_dir: Option<PathBuf>,
     /// Tracks background precache tasks so shutdown can await them.
     background_tasks: TaskTracker,
-    /// Caps concurrent precache work so `/precache-all` cannot fan out
-    /// thousands of parallel artifact fetches.
+    /// Caps concurrent precache work so bursts of new runs cannot fan
+    /// out into many parallel artifact fetches.
     precache_slots: Arc<Semaphore>,
     /// Deduplicates in-flight generation of the same debdiff or
     /// diffoscope cache entry.
@@ -409,7 +408,6 @@ fn routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(handle_diffoscope_against_unchanged))
         .routes(routes!(handle_diffoscope))
         .routes(routes!(handle_precache))
-        .routes(routes!(handle_precache_all))
 }
 
 fn build_router(state: Arc<AppState>) -> axum::Router {
@@ -1146,50 +1144,6 @@ async fn handle_precache(
     let (old_run, new_run) = get_run_pair(&state.pool, &old_id, &new_id).await?;
     spawn_precache(&state, old_run.id, new_run.id, "request");
     Ok((StatusCode::ACCEPTED, "Precaching started").into_response())
-}
-
-/// Response for `POST /precache-all`.
-#[derive(Debug, serde::Serialize, ToSchema)]
-struct PrecacheAllResponse {
-    /// Number of run pairs that will be precached.
-    count: usize,
-}
-
-#[utoipa::path(
-    post,
-    path = "/precache-all",
-    responses(
-        (status = 200, description = "There is nothing to precache", body = PrecacheAllResponse),
-        (status = 202, description = "Precaching was started", body = PrecacheAllResponse),
-        (status = 500, description = "Database error", body = ErrorBody, headers(("unavailable_run_id" = String, description = "The run that could not be served, when known"))),
-        (status = 503, description = "Database unavailable", body = ErrorBody, headers(("unavailable_run_id" = String, description = "The run that could not be served, when known"))),
-    )
-)]
-async fn handle_precache_all(State(state): State<Arc<AppState>>) -> Result<Response> {
-    let rows = sqlx::query_as::<_, (RunId, RunId)>(
-        r#"SELECT DISTINCT ON (run.finish_time, run.id) run.id, unchanged_run.id
-           FROM run
-           INNER JOIN run AS unchanged_run
-             ON run.main_branch_revision = unchanged_run.revision
-             AND run.codebase = unchanged_run.codebase
-           WHERE run.result_code = 'success'
-             AND unchanged_run.result_code = 'success'
-             AND unchanged_run.id = unchanged_run.change_set
-             AND run.main_branch_revision != run.revision
-           ORDER BY run.finish_time DESC, run.id, unchanged_run.finish_time DESC"#,
-    )
-    .fetch_all(&state.pool)
-    .await?;
-
-    if rows.is_empty() {
-        return Ok((StatusCode::OK, Json(PrecacheAllResponse { count: 0 })).into_response());
-    }
-
-    let count = rows.len();
-    for (new_id, old_id) in rows {
-        spawn_precache(&state, old_id, new_id, "precache-all");
-    }
-    Ok((StatusCode::ACCEPTED, Json(PrecacheAllResponse { count })).into_response())
 }
 
 fn spawn_precache(state: &Arc<AppState>, old_id: RunId, new_id: RunId, trigger: &'static str) {
@@ -2207,11 +2161,7 @@ mod tests {
             assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
 
             // /precache is POST, GET must be rejected.
-            let resp = router.clone().oneshot(get("/precache/a/b")).await.unwrap();
-            assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
-
-            // /precache-all is POST, GET must be rejected.
-            let resp = router.oneshot(get("/precache-all")).await.unwrap();
+            let resp = router.oneshot(get("/precache/a/b")).await.unwrap();
             assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
         }
 
@@ -2310,15 +2260,6 @@ mod tests {
                 body["paths"]["/debdiff/{old_id}/{new_id}"]["get"].is_object(),
                 "{body}"
             );
-        }
-
-        #[tokio::test]
-        async fn precache_all_wrong_method_returns_405() {
-            let cache = tempfile::TempDir::new().unwrap();
-            let art = tempfile::TempDir::new().unwrap();
-            let router = build_router(test_state(cache.path(), art.path()));
-            let resp = router.oneshot(get("/precache-all")).await.unwrap();
-            assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
         }
 
         #[test]
