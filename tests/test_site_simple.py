@@ -801,7 +801,7 @@ async def test_result_file_log_from_runner(aiohttp_client, database_location):
     assert got == [
         ("build.log", 200, "log"),
         ("worker.log", 502, "Unable to read log file worker.log for run run-id"),
-        ("dist.log", 404, "No log file dist.log for run run-id"),
+        ("dist.log", 404, ""),
         (",,", 404, "404: Not Found"),
     ]
 

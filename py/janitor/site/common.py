@@ -19,8 +19,8 @@ from janitor.site import (
     BuildDiffUnavailable,
     DebdiffRetrievalError,
     format_debdiff_error,
-    get_archive_diff,
     forward_backend_status,
+    get_archive_diff,
     update_vars_from_request,
 )
 from janitor.vcs import VcsRequestFailed
