@@ -260,6 +260,7 @@ async fn get_unchanged_run(
            FROM run
            LEFT JOIN debian_build ON debian_build.run_id = run.id
            WHERE revision = $1 AND codebase = $2 AND result_code = 'success'
+             AND revision = main_branch_revision
              AND run.id = run.change_set
            ORDER BY finish_time DESC"#,
     )
@@ -1174,6 +1175,7 @@ async fn handle_precache_all(State(state): State<Arc<AppState>>) -> Result<Respo
              AND run.codebase = unchanged_run.codebase
            WHERE run.result_code = 'success'
              AND unchanged_run.result_code = 'success'
+             AND unchanged_run.revision = unchanged_run.main_branch_revision
              AND unchanged_run.id = unchanged_run.change_set
              AND run.main_branch_revision != run.revision
            ORDER BY run.finish_time DESC, run.id, unchanged_run.finish_time DESC"#,
@@ -1253,10 +1255,14 @@ async fn candidate_pairs(
         let rows = sqlx::query_as::<_, (RunId,)>(
             r#"SELECT id FROM run
                WHERE result_code = 'success' AND main_branch_revision = $1
-                 AND revision != main_branch_revision AND codebase = $2"#,
+                 AND revision != main_branch_revision AND codebase = $2
+                 AND EXISTS (SELECT FROM run AS unchanged_run
+                             WHERE unchanged_run.id = $3
+                               AND unchanged_run.id = unchanged_run.change_set)"#,
         )
         .bind(revision)
         .bind(&msg.codebase)
+        .bind(&msg.log_id)
         .fetch_all(pool)
         .await?;
         Ok(rows
@@ -1820,6 +1826,8 @@ mod tests {
         /// - `r2`: a failed run on top of `base`
         /// - `r3`: a successful run on top of `other`, for which the only
         ///   successful run of `other` is part of a larger change set
+        /// - `noop`: a later run of another campaign that happened to leave
+        ///   the tree at `base` (same revision as its base)
         async fn setup() -> Option<TestDatabase> {
             let db = TestDatabase::new_optional_with_schema(TestSchema::Debian)
                 .await
@@ -1831,7 +1839,7 @@ mod tests {
             sqlx::query(
                 "INSERT INTO change_set (id, campaign) VALUES \
                  ('ctl', 'control'), ('r1', 'lintian-fixes'), ('r2', 'lintian-fixes'), \
-                 ('r3', 'lintian-fixes'), ('cs', 'lintian-fixes')",
+                 ('r3', 'lintian-fixes'), ('cs', 'lintian-fixes'), ('noop', 'rebuild')",
             )
             .execute(&db.pool)
             .await
@@ -1842,6 +1850,7 @@ mod tests {
                 ("r2", "lintian-fixes", "build-failed", "new2", "base", "r2"),
                 ("in-cs", "lintian-fixes", "success", "other", "older", "cs"),
                 ("r3", "lintian-fixes", "success", "new3", "other", "r3"),
+                ("noop", "rebuild", "success", "base", "base", "noop"),
             ] {
                 sqlx::query(
                     "INSERT INTO run (id, command, start_time, finish_time, result_code, \
@@ -1875,7 +1884,7 @@ mod tests {
                 return;
             };
             let (old_id, new_id) = resolve(&db.pool, "r1").await.unwrap();
-            assert_eq!((old_id.as_str(), new_id.as_str()), ("ctl", "r1"));
+            assert_eq!((old_id.as_str(), new_id.as_str()), ("noop", "r1"));
             assert!(matches!(
                 resolve(&db.pool, "missing").await,
                 Err(Error::RunNotFound(id)) if id == "missing"
@@ -1909,7 +1918,15 @@ mod tests {
             };
             assert_eq!(
                 pairs(msg("r1", Some("new1"), Some("base"))).await,
+                vec![(run_id("noop"), run_id("r1"))]
+            );
+            assert_eq!(
+                pairs(msg("ctl", Some("base"), Some("base"))).await,
                 vec![(run_id("ctl"), run_id("r1"))]
+            );
+            assert_eq!(
+                pairs(msg("noop", Some("base"), Some("base"))).await,
+                vec![(run_id("noop"), run_id("r1"))]
             );
             assert_eq!(pairs(msg("r3", Some("new3"), Some("other"))).await, vec![]);
             assert_eq!(pairs(msg("r1", None, None)).await, vec![]);
