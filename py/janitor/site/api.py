@@ -57,7 +57,6 @@ from . import (
 )
 from .api_tokens import api_token_middleware
 from .common import fetch_run_detail, render_template_for_request
-from .setup import setup_postgres
 
 routes = web.RouteTableDef()
 
@@ -568,9 +567,8 @@ def create_app(
     app["runner_url"] = runner_url
     app["differ_url"] = differ_url
 
-    if db is None:
-        setup_postgres(app)
-    else:
+    # Otherwise, requests use the pool of the app that this one is added to.
+    if db is not None:
         app["pool"] = db
 
     # app.middlewares.append(apispec_validation_middleware)

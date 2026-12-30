@@ -66,7 +66,6 @@ from ..api import (
 )
 from ..api_tokens import api_token_middleware
 from ..common import MAX_PSQL_BIGINT, render_template_for_request
-from ..setup import setup_postgres
 
 routes = web.RouteTableDef()
 # Only served if there is a publisher.
@@ -167,7 +166,7 @@ AND """
             where.append(f"finish_time < ${len(params)}")
     query += " AND ".join(where)
 
-    async with request.app["pool"].acquire() as conn:
+    async with request.config_dict["pool"].acquire() as conn:
         try:
             runs = await conn.fetch(query, *params)
         except asyncpg.InvalidRegularExpressionError as e:
@@ -260,7 +259,7 @@ async def handle_needs_review(request, limit):
     else:
         required_only = None
     ret = []
-    async with request.app["pool"].acquire() as conn:
+    async with request.config_dict["pool"].acquire() as conn:
         with span.new_child("sql:needs-review"):
             for run_id, codebase, campaign in await iter_needs_review(
                 conn,
@@ -444,7 +443,7 @@ async def handle_workers_add(request):
         raise web.HTTPBadRequest(text="name not specified") from e
     link = post.get("link") or None
     password = secrets.token_urlsafe(24)
-    async with request.app["pool"].acquire() as conn:
+    async with request.config_dict["pool"].acquire() as conn:
         try:
             await conn.execute(
                 "INSERT INTO worker (name, password, link) "
@@ -470,7 +469,7 @@ class WorkerNameSchema(Schema):
 async def handle_workers_delete(request):
     check_admin(request)
     name = request.match_info["name"]
-    async with request.app["pool"].acquire() as conn:
+    async with request.config_dict["pool"].acquire() as conn:
         try:
             result = await conn.execute("DELETE FROM worker WHERE name = $1", name)
         except asyncpg.ForeignKeyViolationError as e:
@@ -647,7 +646,7 @@ class ReviewSchema(Schema):
 async def handle_run_post(request, verdict=None, review_comment=None):
     from ...review import NoSuchRun, store_review
 
-    async with request.app["pool"].acquire() as conn:
+    async with request.config_dict["pool"].acquire() as conn:
         run_id = request.match_info["run_id"]
 
         check_logged_in(request)
@@ -954,9 +953,8 @@ def create_app(
     app["publisher_url"] = publisher_url
     app["runner_url"] = runner_url
     app["git_url"] = git_url
-    if db is None:
-        setup_postgres(app)
-    else:
+    # Otherwise, requests use the pool of the app that this one is added to.
+    if db is not None:
         app["pool"] = db
     setup_aiojobs(app)
     setup_aiohttp_apispec(
