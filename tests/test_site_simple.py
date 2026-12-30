@@ -178,6 +178,43 @@ async def test_webhook_github_push_requires_runner(
 
 
 @pytest.mark.parametrize(
+    "content_type, data, error",
+    [
+        (
+            "application/x-www-form-urlencoded",
+            b"payload=\xff",
+            "Invalid form body: 'utf-8' codec can't decode byte 0xff in position 8: "
+            "invalid start byte",
+        ),
+        (
+            "application/x-www-form-urlencoded; charset=bogus",
+            b"payload={}",
+            "Invalid form body: unknown encoding: bogus",
+        ),
+        (
+            "application/json; charset=bogus",
+            b"{}",
+            "Invalid JSON body: unknown encoding: bogus",
+        ),
+    ],
+    ids=["form-not-utf8", "form-charset", "json-charset"],
+)
+async def test_webhook_undecodable_body(
+    aiohttp_client, database_location, content_type, data, error
+):
+    _private_app, app = await create_app(
+        config=create_config(database_location), redis=FakeRedis()
+    )
+    client = await aiohttp_client(app)
+    resp = await client.post(
+        "/webhook",
+        headers={"X-Gitea-Event": "push", "Content-Type": content_type},
+        data=data,
+    )
+    assert (resp.status, await resp.text()) == (400, error)
+
+
+@pytest.mark.parametrize(
     "headers, payload, errors",
     [
         (
