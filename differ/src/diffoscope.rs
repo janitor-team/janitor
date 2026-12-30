@@ -35,6 +35,8 @@ pub struct DiffoscopeOutput {
 pub enum DiffoscopeError {
     #[error("diffoscope timed out")]
     Timeout,
+    #[error("diffoscope used too much memory")]
+    OutOfMemory,
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
@@ -121,6 +123,9 @@ async fn run_diffoscope_one(
         }
         Some(code) => {
             let stderr = String::from_utf8_lossy(&output.stderr);
+            if stderr.contains("Out of memory. Diffoscope exiting.") {
+                return Err(DiffoscopeError::OutOfMemory);
+            }
             Err(DiffoscopeError::Other(format!(
                 "diffoscope exited with code {code}: {stderr}"
             )))
@@ -389,6 +394,22 @@ mod tests {
                 details: vec![],
             }],
         }
+    }
+
+    #[tokio::test]
+    async fn run_diffoscope_out_of_memory() {
+        let result = run_diffoscope(
+            &[("old", "old.deb")],
+            &[("new", "new.deb")],
+            None,
+            None,
+            Some("sh -c 'echo Out of memory. Diffoscope exiting. >&2; exit 2'"),
+        )
+        .await;
+        assert!(
+            matches!(result, Err(DiffoscopeError::OutOfMemory)),
+            "{result:?}"
+        );
     }
 
     #[tokio::test]
