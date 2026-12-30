@@ -260,6 +260,8 @@ async def get_archive_diff(
                     reason=body.get("reason"),
                     message=body.get("message"),
                 )
+            elif resp.status == 406:
+                raise web.HTTPNotAcceptable(text=await resp.text())
             elif resp.status == 422:
                 raise RunWithoutArtifacts(await resp.text())
             else:
