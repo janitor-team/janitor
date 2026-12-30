@@ -21,6 +21,25 @@ form.schedule {
     display: inline-flex;
 }
 
+/* -- terminal colors in logs */
+.ansi-bold { font-weight: bold; }
+.ansi-black { color: black; }
+.ansi-red { color: #c00000; }
+.ansi-green { color: #1a7f1a; }
+.ansi-yellow { color: #8f6200; }
+.ansi-blue { color: #1f3fbf; }
+.ansi-magenta { color: #9a1f9a; }
+.ansi-cyan { color: #0f7377; }
+.ansi-white { color: #6c6c6c; }
+.ansi-bg-black { background-color: #333; color: white; }
+.ansi-bg-red { background-color: #c00000; color: white; }
+.ansi-bg-green { background-color: #1a7f1a; color: white; }
+.ansi-bg-yellow { background-color: #ffe08a; color: black; }
+.ansi-bg-blue { background-color: #1f3fbf; color: white; }
+.ansi-bg-magenta { background-color: #9a1f9a; color: white; }
+.ansi-bg-cyan { background-color: #0f7377; color: white; }
+.ansi-bg-white { background-color: #e5e5e5; color: black; }
+
 /* -- result codes */
 span.result-code-bug, span.publish-bug {
     color: darkred;
