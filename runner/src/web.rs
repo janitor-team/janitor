@@ -1590,9 +1590,9 @@ struct RunListQuery {
     /// Restrict to runs with this result code.
     result_code: Option<String>,
     /// Maximum number of rows to return.
-    limit: Option<i64>,
+    limit: Option<u32>,
     /// How many rows to skip. Applied after `limit` is set.
-    offset: Option<i64>,
+    offset: Option<u32>,
 }
 
 /// `GET /runs` -- list runs, newest first, filtered by the supplied
@@ -1673,10 +1673,10 @@ async fn list_runs(
         q = q.bind(rc);
     }
     if let Some(limit) = params.limit {
-        q = q.bind(limit);
+        q = q.bind(i64::from(limit));
     }
     if let Some(offset) = params.offset {
-        q = q.bind(offset);
+        q = q.bind(i64::from(offset));
     }
 
     match q.fetch_all(state.database.pool()).await {
@@ -2346,7 +2346,7 @@ async fn update_run(
 ) -> Response {
     match state
         .database
-        .update_run_publish_status(&id, &request.publish_status)
+        .update_run_publish_status(&id, request.publish_status)
         .await
     {
         Ok(Some((run_id, codebase, campaign))) => {

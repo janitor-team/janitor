@@ -1345,7 +1345,7 @@ struct PublishListQuery {
     /// Restrict to publishes attempted at or after this time.
     since: Option<chrono::DateTime<chrono::Utc>>,
     /// Maximum number of rows to return.
-    limit: Option<i64>,
+    limit: Option<u32>,
 }
 
 /// `GET /publish`: list publish attempts. Supports filtering by
@@ -1433,7 +1433,7 @@ async fn list_publishes(
         q = q.bind(since);
     }
     if let Some(limit) = params.limit {
-        q = q.bind(limit);
+        q = q.bind(i64::from(limit));
     }
 
     match q.fetch_all(&state.conn).await {

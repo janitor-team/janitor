@@ -6,6 +6,7 @@ use chrono::{DateTime, Duration, Utc};
 use janitor::redis::{RedisConfig, RedisManager};
 use janitor::state::ResultTag;
 use janitor_types::api::runner::CodebaseUpload;
+use janitor_types::publish::PublishStatus;
 use janitor_types::VcsType;
 use janitor_types::{Campaign, ChangeSetId, CodebaseName, LogFilename, Role, RunId};
 use redis::AsyncCommands;
@@ -935,11 +936,10 @@ INSERT INTO run (
     pub async fn update_run_publish_status(
         &self,
         run_id: &RunId,
-        publish_status: &str,
+        publish_status: PublishStatus,
     ) -> Result<Option<(RunId, CodebaseName, Campaign)>, sqlx::Error> {
-        // `publish_status` is a Postgres ENUM and `campaign` is a custom
-        // domain -- cast both explicitly so sqlx's text-based encode
-        // and decode paths succeed.
+        // `campaign` is a custom domain -- cast it explicitly so sqlx's
+        // text-based decode path succeeds.
         #[derive(sqlx::FromRow)]
         struct UpdatedRow {
             id: RunId,
@@ -947,7 +947,7 @@ INSERT INTO run (
             campaign: Campaign,
         }
         let row: Option<UpdatedRow> = sqlx::query_as(
-            "UPDATE run SET publish_status = $2::publish_status \
+            "UPDATE run SET publish_status = $2 \
              WHERE id = $1 \
              RETURNING id, codebase, campaign::text AS campaign",
         )

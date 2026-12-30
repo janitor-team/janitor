@@ -69,6 +69,30 @@ impl From<breezyshim::forge::MergeProposalStatus> for MergeProposalStatus {
     }
 }
 
+/// Whether a run can be published.
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone, Copy)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
+#[cfg_attr(
+    feature = "sqlx",
+    sqlx(type_name = "publish_status", rename_all = "kebab-case")
+)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+pub enum PublishStatus {
+    /// Not decided yet.
+    Unknown,
+    /// Something prevents the run from being published.
+    Blocked,
+    /// The run needs a review.
+    NeedsManualReview,
+    /// The run was rejected in a review.
+    Rejected,
+    /// The run can be published.
+    Approved,
+    /// The run is ignored.
+    Ignored,
+}
+
 /// How the publisher should handle a run.
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone, Copy)]
 #[serde(rename_all = "kebab-case")]

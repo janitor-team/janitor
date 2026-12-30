@@ -1041,6 +1041,10 @@ test_with_database! {
         assert_eq!(publishes[0]["codebase_web_url"], "https://browse.invalid/beta");
         assert_eq!(publishes[0]["result_code"], "publish-failed");
 
+        let req = Request::builder().uri("/publish?limit=-1").body(Body::empty()).unwrap();
+        let response = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
         // limit=1 returns only the newest row.
         let (status, body) = get_json(app.clone(), "/publish?limit=1").await;
         assert_eq!(status, StatusCode::OK);
