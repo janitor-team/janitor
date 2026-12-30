@@ -12,10 +12,7 @@ import sys
 import breezy
 import breezy.bzr
 import breezy.git  # noqa: F401
-import breezy.plugins
-import breezy.plugins.github  # noqa: F401
-import breezy.plugins.gitlab  # noqa: F401
-import breezy.plugins.launchpad  # noqa: F401
+import breezy.plugin
 from breezy.forge import ForgeLoginRequired, UnsupportedForge, iter_forge_instances
 
 
@@ -38,6 +35,8 @@ def main(argv=None):
     args = parser.parse_args()
 
     logging.basicConfig(format="%(message)s")
+
+    breezy.plugin.load_plugins()
 
     for instance in iter_forge_instances():
         try:
