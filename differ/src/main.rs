@@ -1167,15 +1167,16 @@ struct PrecacheAllResponse {
 )]
 async fn handle_precache_all(State(state): State<Arc<AppState>>) -> Result<Response> {
     let rows = sqlx::query_as::<_, (RunId, RunId)>(
-        r#"SELECT run.id, unchanged_run.id
+        r#"SELECT DISTINCT ON (run.finish_time, run.id) run.id, unchanged_run.id
            FROM run
            INNER JOIN run AS unchanged_run
              ON run.main_branch_revision = unchanged_run.revision
+             AND run.codebase = unchanged_run.codebase
            WHERE run.result_code = 'success'
              AND unchanged_run.result_code = 'success'
+             AND unchanged_run.id = unchanged_run.change_set
              AND run.main_branch_revision != run.revision
-             AND run.campaign NOT IN ('control', 'unchanged')
-           ORDER BY run.finish_time DESC, unchanged_run.finish_time DESC"#,
+           ORDER BY run.finish_time DESC, run.id, unchanged_run.finish_time DESC"#,
     )
     .fetch_all(&state.pool)
     .await?;
