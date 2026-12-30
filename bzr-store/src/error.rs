@@ -48,6 +48,13 @@ pub enum BzrError {
         path: String,
     },
 
+    /// Revision not found
+    #[error("Revision not found: {revision}")]
+    RevisionNotFound {
+        /// The revision that was not found
+        revision: String,
+    },
+
     /// Invalid request
     #[error("Invalid request: {message}")]
     InvalidRequest {
@@ -101,6 +108,7 @@ impl IntoResponse for BzrError {
         let (status, error_message) = match self {
             BzrError::AuthenticationFailed => (StatusCode::UNAUTHORIZED, "Authentication required"),
             BzrError::PathNotFound { .. } => (StatusCode::NOT_FOUND, "Repository not found"),
+            BzrError::RevisionNotFound { .. } => (StatusCode::NOT_FOUND, "Revision not found"),
             BzrError::InvalidRequest { .. } => (StatusCode::BAD_REQUEST, "Invalid request"),
             BzrError::Repository { .. } => (StatusCode::NOT_FOUND, "Repository error"),
             BzrError::Python(_) => (StatusCode::INTERNAL_SERVER_ERROR, "Python error"),

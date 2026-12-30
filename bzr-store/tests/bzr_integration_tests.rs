@@ -103,6 +103,43 @@ test_with_database! {
 
 test_with_database! {
     schema = Core;
+    async fn test_admin_unknown_revision_404(test_db: TestDatabase) {
+        seed_codebase(test_db.pool(), "foo").await;
+
+        let tmp = TempDir::new().unwrap();
+        let (rev1, _rev2) = build_two_commit_branch(&tmp.path().join("foo"));
+
+        let cfg = build_config(tmp.path(), test_db_url(&test_db));
+        let (admin, _public) = create_applications(cfg, janitor_config_with_campaign())
+            .await
+            .unwrap();
+
+        for path in [
+            format!("/foo/diff?old=missing&new={rev1}"),
+            format!("/foo/diff?old={rev1}&new=missing"),
+            format!("/foo/revision-info?old=missing&new={rev1}"),
+            format!("/foo/revision-info?old={rev1}&new=missing"),
+        ] {
+            let resp = send(&admin, get(&path)).await;
+            let status = resp.status();
+            let body: serde_json::Value = body_json(resp).await;
+            assert_eq!(
+                (status.as_u16(), body),
+                (
+                    404,
+                    serde_json::json!({
+                        "error": "Revision not found",
+                        "details": "Revision not found: missing",
+                    })
+                ),
+                "{path}"
+            );
+        }
+    }
+}
+
+test_with_database! {
+    schema = Core;
     async fn test_admin_set_remote_persists_parent_location(test_db: TestDatabase) {
         // `handle_set_bzr_remote` writes `parent_location` on the
         // branch at <codebase>/<remote>. Verify the value sticks by

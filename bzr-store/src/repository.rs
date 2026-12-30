@@ -220,10 +220,13 @@ fn branch_path(base_path: &Path, path: &RepositoryPath) -> Result<PathBuf> {
     Ok(p)
 }
 
-/// Convert a breezy error, mapping "not a branch" to a 404.
+/// Convert a breezy error, mapping "not a branch" and unknown revisions to a 404.
 fn breezy_error(e: breezyshim::error::Error, context: &str) -> BzrError {
     match e {
         breezyshim::error::Error::NotBranchError(path, _) => BzrError::PathNotFound { path },
+        breezyshim::error::Error::NoSuchRevision(revision) => BzrError::RevisionNotFound {
+            revision: revision.to_string(),
+        },
         other => BzrError::Python(format!("{}: {}", context, other)),
     }
 }
@@ -355,6 +358,17 @@ impl RepositoryManager for BreezyRepositoryManager {
             let _lock = repo
                 .lock_read()
                 .map_err(|e| breezy_error(e, "Repository.lock_read"))?;
+            // An unknown old revision would otherwise give the full history.
+            for revision in [&old_rev, &new_rev] {
+                if !repo
+                    .has_revision(revision)
+                    .map_err(|e| breezy_error(e, "Repository.has_revision"))?
+                {
+                    return Err(BzrError::RevisionNotFound {
+                        revision: revision.to_string(),
+                    });
+                }
+            }
             let ancestry = repo
                 .get_graph()
                 .iter_lefthand_ancestry(&new_rev, Some(&[old_rev]))
