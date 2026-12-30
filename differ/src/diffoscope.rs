@@ -123,7 +123,10 @@ async fn run_diffoscope_one(
         }
         Some(code) => {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            if stderr.contains("Out of memory. Diffoscope exiting.") {
+            // The second message is from diff, which diffoscope runs for each file.
+            if stderr.contains("Out of memory. Diffoscope exiting.")
+                || stderr.contains("diff: memory exhausted")
+            {
                 return Err(DiffoscopeError::OutOfMemory);
             }
             Err(DiffoscopeError::Other(format!(
@@ -398,18 +401,23 @@ mod tests {
 
     #[tokio::test]
     async fn run_diffoscope_out_of_memory() {
-        let result = run_diffoscope(
-            &[("old", "old.deb")],
-            &[("new", "new.deb")],
-            None,
-            None,
-            Some("sh -c 'echo Out of memory. Diffoscope exiting. >&2; exit 2'"),
-        )
-        .await;
-        assert!(
-            matches!(result, Err(DiffoscopeError::OutOfMemory)),
-            "{result:?}"
-        );
+        for message in [
+            "Out of memory. Diffoscope exiting.",
+            "ValueError: Unable to parse diff headers: diff: memory exhausted",
+        ] {
+            let result = run_diffoscope(
+                &[("old", "old.deb")],
+                &[("new", "new.deb")],
+                None,
+                None,
+                Some(&format!("sh -c 'echo {message} >&2; exit 2'")),
+            )
+            .await;
+            assert!(
+                matches!(result, Err(DiffoscopeError::OutOfMemory)),
+                "{message}: {result:?}"
+            );
+        }
     }
 
     #[tokio::test]
