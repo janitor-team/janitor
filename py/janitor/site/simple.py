@@ -45,8 +45,10 @@ from .service import (
     add_service_arguments,
     create_private_app,
     load_config,
+    mount_under_site_root,
     serve,
     setup_logging,
+    setup_site_root,
     setup_static,
 )
 from .setup import (
@@ -496,6 +498,7 @@ async def create_app(
     )
     jinja_env = aiohttp_jinja2.get_env(app)
     jinja_env.globals.update(TEMPLATE_ENV, site_title=site_title)
+    setup_site_root(app, external_url)
     app.router.add_routes(routes)
 
     app["topic_notifications"] = Topic("notifications")
@@ -622,10 +625,6 @@ async def create_app(
             name="archive-keyring",
         )
 
-    if external_url:
-        app["external_url"] = URL(external_url)
-    else:
-        app["external_url"] = None
     app["git_url"] = git_url
     app["internal_git_url"] = internal_git_url
 
@@ -668,7 +667,7 @@ async def create_app(
         # install aiohttp_debugtoolbar
         aiohttp_debugtoolbar.setup(app, hosts=debugtoolbar)
 
-    return create_private_app(), app
+    return create_private_app(), mount_under_site_root(app)
 
 
 async def main_async(argv=None):

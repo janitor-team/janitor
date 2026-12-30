@@ -20,13 +20,17 @@ import asyncio
 import functools
 import logging
 import os
+import re
 import sys
 from argparse import ArgumentParser, Namespace
 from collections.abc import Iterable
+from typing import Optional
 
+import aiohttp_jinja2
 from aiohttp import web
 from aiohttp.web_middlewares import normalize_path_middleware
 from aiohttp_openmetrics import metrics, metrics_middleware
+from yarl import URL
 
 from .. import state
 from ..config import Config, read_config
@@ -56,6 +60,33 @@ def create_private_app() -> web.Application:
     app.router.add_routes(private_routes)
     app.router.add_get("/metrics", metrics, name="metrics")
     return app
+
+
+def setup_site_root(app: web.Application, external_url: Optional[str]) -> None:
+    """Set the external URL of app, and the path its pages are served under."""
+    if external_url:
+        url = URL(external_url)
+        if not url.absolute:
+            raise ValueError(f"external URL {url} has no host")
+        root = url.raw_path.rstrip("/")
+        # The templates put it into links and scripts as it is.
+        if not re.fullmatch(r"(/[A-Za-z0-9._~-]+)*", root):
+            raise ValueError(f"unsupported path in external URL {url}")
+        app["external_url"] = url.with_path(root + "/", encoded=True)
+    else:
+        root = ""
+        app["external_url"] = None
+    app["site_root"] = aiohttp_jinja2.get_env(app).globals["site_root"] = root
+
+
+def mount_under_site_root(app: web.Application) -> web.Application:
+    """Return app, or an app that serves it under its site root."""
+    if not app["site_root"]:
+        return app
+    # aiohttp only applies the request size limit of the outer app.
+    site = web.Application(client_max_size=0)
+    site.add_subapp(app["site_root"], app)
+    return site
 
 
 async def handle_static_file(path, request):
@@ -124,7 +155,12 @@ def add_service_arguments(
         default="http://localhost:9920/",
         help="URL for differ",
     )
-    parser.add_argument("--external-url", type=str, default=None, help="External URL")
+    parser.add_argument(
+        "--external-url",
+        type=str,
+        default=None,
+        help="External URL. The pages are served under the path of this URL.",
+    )
     parser.add_argument(
         "--site-title",
         type=str,

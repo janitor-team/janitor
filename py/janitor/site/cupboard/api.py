@@ -52,6 +52,7 @@ from .. import (
     check_logged_in,
     hide_private_worker_links,
     is_qa_reviewer,
+    site_root,
     worker_link_is_global,
 )
 from ..api import (
@@ -494,7 +495,7 @@ class ErrorSchema(Schema):
 async def handle_run_reschedule(request):
     check_logged_in(request)
     run_id = request.match_info["run_id"]
-    page = str(URL("/cupboard/run") / run_id / "")
+    page = str(URL(site_root(request) + "/cupboard/run") / run_id / "")
     try:
         form = await load_schedule_form(request)
     except ValidationError as e:
@@ -512,7 +513,7 @@ async def handle_run_reschedule(request):
 async def handle_schedule_control(request):
     check_logged_in(request)
     run_id = request.match_info["run_id"]
-    page = str(URL("/cupboard/run") / run_id / "")
+    page = str(URL(site_root(request) + "/cupboard/run") / run_id / "")
     try:
         form = await load_schedule_form(request)
     except ValidationError as e:
