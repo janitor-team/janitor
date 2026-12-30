@@ -1,5 +1,6 @@
 //! Request and response bodies of the runner's HTTP API.
 
+use crate::publish::PublishStatus;
 use crate::review::Verdict;
 use crate::vcs::VcsType;
 use crate::{Campaign, ChangeSetId, CodebaseName, LogFilename, Role, RunId};
@@ -82,7 +83,7 @@ pub struct AssignRequest {
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 pub struct UpdateRunRequest {
     /// New publish status.
-    pub publish_status: String,
+    pub publish_status: PublishStatus,
 }
 
 /// Request body for the resume-info endpoint.
@@ -725,7 +726,7 @@ pub struct PublishStatusUpdate {
     /// Run that was updated.
     pub run_id: RunId,
     /// New publish status.
-    pub publish_status: String,
+    pub publish_status: PublishStatus,
     /// Codebase of the run.
     pub codebase: CodebaseName,
     /// Campaign of the run.
