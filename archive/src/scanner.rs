@@ -543,7 +543,7 @@ fn handle_log_line(line: &[u8]) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use janitor_types::{CodebaseName, RunId};
 
     #[tokio::test]
@@ -806,7 +806,7 @@ mod tests {
     }
 
     /// A `.deb` with a real control file, so dpkg-scanpackages accepts it.
-    fn write_deb(
+    pub(crate) fn write_deb(
         path: &std::path::Path,
         package: &str,
         arch: &str,

@@ -330,10 +330,12 @@ impl RepositoryGenerator {
         let package_provider = crate::on_demand::PrecomputedPackageProvider::new(
             Arc::clone(&self.scanner),
             build_infos.clone(),
+            repo_config.components.clone(),
         );
         let source_provider = crate::on_demand::PrecomputedSourceProvider::new(
             Arc::clone(&self.scanner),
             build_infos.clone(),
+            repo_config.components.clone(),
         );
 
         let _release = async_repo
@@ -510,6 +512,7 @@ pub(crate) async fn generate_contents(
     build_infos: &[crate::scanner::BuildInfo],
 ) -> ArchiveResult<()> {
     use crate::contents::{format_contents, ContentsEntry};
+    use crate::on_demand::section_component;
     use apt_repository::{hash::hash_data, HashedFile};
     use std::io::Write;
 
@@ -548,7 +551,10 @@ pub(crate) async fn generate_contents(
                     Err(e) => return Err(e),
                 };
                 for (location, files) in pkg_files {
-                    if files.is_empty() {
+                    let section = location.rsplit_once('/').map(|(section, _)| section);
+                    if files.is_empty()
+                        || section_component(&repository.components, section) != component
+                    {
                         continue;
                     }
                     entries.push(ContentsEntry {
@@ -631,6 +637,95 @@ pub(crate) async fn generate_contents(
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    /// Every component only lists the packages of its own sections.
+    #[tokio::test]
+    async fn test_packages_by_component() {
+        use crate::on_demand::{PrecomputedPackageProvider, PrecomputedSourceProvider};
+        use janitor_types::{CodebaseName, RunId};
+
+        let store = TempDir::new().unwrap();
+        let run_dir = store.path().join("run-1");
+        std::fs::create_dir(&run_dir).unwrap();
+        for (package, section) in [
+            ("hello", "utils"),
+            ("hello-contrib", "contrib/utils"),
+            ("hello-other", "other/utils"),
+        ] {
+            crate::scanner::tests::write_deb(
+                &run_dir.join(format!("{package}_1.0_amd64.deb")),
+                package,
+                "amd64",
+                Some(section),
+                &[&format!("./usr/bin/{package}")],
+            );
+        }
+        let scanner = Arc::new(
+            PackageScanner::new(&store.path().display().to_string())
+                .await
+                .unwrap(),
+        );
+        let builds = vec![crate::scanner::BuildInfo {
+            id: "run-1/hello".to_string(),
+            run_id: RunId::new("run-1").unwrap(),
+            codebase: CodebaseName::new("hello").unwrap(),
+            source_package: "hello".to_string(),
+            suite: "unstable".to_string(),
+            campaign: "lintian-fixes".to_string(),
+            architecture: "amd64".to_string(),
+            component: "main".to_string(),
+            binary_files: vec![],
+            source_files: vec![],
+        }];
+        let components = vec!["main".to_string(), "contrib".to_string()];
+        let repo = AsyncRepository::new(
+            RepositoryBuilder::new()
+                .origin("test")
+                .label("test")
+                .suite("unstable")
+                .codename("unstable")
+                .architectures(vec!["amd64".to_string()])
+                .components(components.clone())
+                .build()
+                .unwrap(),
+        );
+        let dists = TempDir::new().unwrap();
+        repo.generate_repository(
+            dists.path(),
+            &PrecomputedPackageProvider::new(scanner.clone(), builds.clone(), components.clone()),
+            &PrecomputedSourceProvider::new(scanner.clone(), builds.clone(), components),
+        )
+        .await
+        .unwrap();
+        generate_contents(&repo, &scanner, dists.path(), &builds)
+            .await
+            .unwrap();
+
+        for (component, expected) in [
+            ("main", vec!["hello", "hello-other"]),
+            ("contrib", vec!["hello-contrib"]),
+        ] {
+            let dir = dists.path().join(component);
+            let packages = std::fs::read_to_string(dir.join("binary-amd64/Packages")).unwrap();
+            let mut names = packages
+                .lines()
+                .filter_map(|l| l.strip_prefix("Package: "))
+                .collect::<Vec<_>>();
+            names.sort();
+            assert_eq!(names, expected);
+            let contents = std::fs::read_to_string(dir.join("Contents-amd64")).unwrap();
+            assert_eq!(
+                contents
+                    .lines()
+                    .map(|l| l.split_whitespace().next().unwrap())
+                    .collect::<Vec<_>>(),
+                expected
+                    .iter()
+                    .map(|p| format!("usr/bin/{p}"))
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
 
     #[test]
     fn test_repository_generation_config_default() {
