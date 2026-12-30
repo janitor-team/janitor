@@ -125,10 +125,11 @@ pub(crate) async fn already_published(
     Ok(row.is_some())
 }
 
+/// Find the newest open merge proposal of a campaign for a codebase, for any role.
 pub(crate) async fn get_open_merge_proposal(
     conn: &PgPool,
     codebase: &CodebaseName,
-    branch_name: &str,
+    campaign: &Campaign,
 ) -> Result<Option<(RevisionId, Url)>, sqlx::Error> {
     let row: Option<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(
         &*r###"
@@ -138,15 +139,16 @@ SELECT
 FROM
     merge_proposal
 INNER JOIN publish ON merge_proposal.url = publish.merge_proposal_url
+INNER JOIN change_set ON change_set.id = publish.change_set
 WHERE
     merge_proposal.status = 'open' AND
     merge_proposal.codebase = $1 AND
-    publish.branch_name = $2
+    change_set.campaign = $2
 ORDER BY timestamp DESC
 "###,
     ))
     .bind(codebase)
-    .bind(branch_name)
+    .bind(campaign)
     .fetch_optional(conn)
     .await?;
 
@@ -820,6 +822,55 @@ pub async fn iter_publish_ready(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The branch name of a proposal can include the role and the codebase.
+    #[tokio::test]
+    async fn open_merge_proposal_of_run_with_several_branches() {
+        use janitor::test_utils::{TestDatabase, TestSchema};
+        let Some(db) = TestDatabase::new_optional_with_schema(TestSchema::Core)
+            .await
+            .unwrap()
+        else {
+            eprintln!("Skipping: no Postgres available");
+            return;
+        };
+        for sql in [
+            "INSERT INTO codebase (name) VALUES ('foo'), ('bar')",
+            "INSERT INTO change_set (id, campaign) VALUES \
+             ('cs1', 'fresh-releases'), ('cs2', 'fresh-releases')",
+            "INSERT INTO merge_proposal (url, status, revision, codebase) VALUES \
+             ('https://example.com/mp/1', 'open', 'rev1', 'foo'), \
+             ('https://example.com/mp/2', 'closed', 'rev2', 'bar')",
+            "INSERT INTO publish (id, change_set, branch_name, role, mode, \
+             merge_proposal_url, result_code, codebase) VALUES \
+             ('p1', 'cs1', 'fresh-releases/main/foo', 'main', 'propose', \
+              'https://example.com/mp/1', 'success', 'foo'), \
+             ('p2', 'cs2', 'fresh-releases/main', 'main', 'propose', \
+              'https://example.com/mp/2', 'success', 'bar')",
+        ] {
+            sqlx::query(sql).execute(&db.pool).await.unwrap();
+        }
+
+        let mut found = vec![];
+        for (codebase, campaign) in [
+            ("foo", "fresh-releases"),
+            ("foo", "lintian-fixes"),
+            ("bar", "fresh-releases"),
+        ] {
+            let mp = get_open_merge_proposal(
+                &db.pool,
+                &CodebaseName::new(codebase).unwrap(),
+                &Campaign::new(campaign).unwrap(),
+            )
+            .await
+            .unwrap();
+            found.push(mp.map(|(_, url)| url.to_string()));
+        }
+        assert_eq!(
+            found,
+            vec![Some("https://example.com/mp/1".to_string()), None, None]
+        );
+    }
 
     #[test]
     fn guess_codebase_query_sql_has_no_quoted_identifier_artifact() {

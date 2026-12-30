@@ -3431,10 +3431,8 @@ pub async fn publish_from_policy(
     // when the bucket is over its limit or we published too recently.
     let mut mode = mode;
     if matches!(mode, Mode::Propose | Mode::AttemptPush) {
-        let branch_name_for_open = campaign_config.branch_name.as_deref().unwrap_or("");
         let open_mp =
-            crate::state::get_open_merge_proposal(conn, &run.codebase, branch_name_for_open)
-                .await?;
+            crate::state::get_open_merge_proposal(conn, &run.codebase, &run.campaign).await?;
         if open_mp.is_none() {
             if let Some(bucket) = rate_limit_bucket {
                 let limiter_decision = {
