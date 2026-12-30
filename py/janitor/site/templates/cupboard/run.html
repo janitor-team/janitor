@@ -63,7 +63,10 @@
             {% endif %}
             {% if revision and campaign_name not in ('unchanged', 'control') %}
                 <li>
-                    Diff: <a href="/api/run/{{ run_id }}/diff">raw diff</a>,
+                    Diff:
+                    {% if run.result_branches|selectattr(0, 'equalto', 'main')|list %}
+                        <a href="/api/run/{{ run_id }}/diff">raw diff</a>,
+                    {% endif %}
                     {% if debdiff %}
                         <a href="/api/run/{{ run_id }}/debdiff?filter_boring=true">raw debdiff</a>,
                         <a href="/api/run/{{ run_id }}/diffoscope?filter_boring=true">diffoscope</a> (<a href="/api/run/{{ run_id }}/diffoscope">unfiltered</a>)
