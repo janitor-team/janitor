@@ -26,9 +26,8 @@ $ sudo apt install \
     python3-gpg
 ```
 
-The tests start their own PostgreSQL server, and need its debversion extension.
-Install the package for your version of PostgreSQL, e.g.
-`postgresql-19-debversion`.
+The tests need the debversion extension for PostgreSQL. Install the package for
+your version of PostgreSQL, e.g. `postgresql-19-debversion`.
 
 If you're working on Debian-targeted code, you may also want to install:
 
@@ -64,6 +63,17 @@ $ make test
 ```
 
 This will run both the Python and Rust tests.
+
+The Python tests start their own PostgreSQL server. The Rust tests need running
+servers, and are skipped if they can't connect to them:
+
+* PostgreSQL at `TEST_DATABASE_URL`, `postgresql://localhost/postgres` by
+  default, with a user that can create databases
+* Redis at `TEST_REDIS_URL`, `redis://127.0.0.1:6379` by default, for the
+  runner
+
+Without those variables, the `runner` and `git-store` tests start containers
+if Docker is available.
 
 ## Code Style
 
