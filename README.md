@@ -44,6 +44,7 @@ Several permanently running jobs:
   building changes.
 * an *archiver* that takes care of managing the apt archives and publishes them [optional]
 * a *site* job that renders the web site
+* the *cupboard* serves the web interface for administrators and reviewers
 * the *differ* takes care of running e.g. debdiff or diffoscope between binary runs
 * the *auto-uploader* signs and uploads the packages built by successful runs [optional]
 

@@ -1,6 +1,6 @@
 //! CLI for janitor instance administration.
 //!
-//! Talks to a running janitor site instance over its public HTTP API.
+//! Talks to a running janitor site and cupboard over their public HTTP APIs.
 
 use clap::{Args, Parser, Subcommand};
 use janitor_types::{Campaign, RunId};
@@ -18,7 +18,7 @@ use std::process::ExitCode;
     after_help = "Set JANITOR_TOKEN to an API token created at the site's /api-tokens."
 )]
 struct Cli {
-    /// Base URL of the janitor site (e.g. https://janitor.debian.net).
+    /// URL that the site and the cupboard share (e.g. https://janitor.debian.net).
     #[arg(long, env = "JANITOR_URL")]
     url: Url,
 
