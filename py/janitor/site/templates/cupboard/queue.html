@@ -48,6 +48,7 @@
                 <thead valign="bottom">
                     <tr class="row-odd">
                         <th class="head">Name</th>
+                        <th class="head">Description</th>
                         <th class="head">Number of entries</th>
                     </tr>
                 </thead>
@@ -55,10 +56,11 @@
                     {% for name, count in buckets %}
                         <tr id="bucket-{{ name }}">
                             <td>{{ name }}</td>
+                            <td>{{ bucket_descriptions[name] }}</td>
                             <td>{{ count }}</td>
                         </tr>
                     {% else %}
-                        <tr><td colspan="2">No entries.</td></tr>
+                        <tr><td colspan="3">No entries.</td></tr>
                     {% endfor %}
                 </tbody>
             </table>
