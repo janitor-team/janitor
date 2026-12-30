@@ -228,10 +228,10 @@ cd {{ codebase }}
         });
     </script>
 {% endmacro %}
-{% macro install_commands(binary_packages, distribution) %}
+{% macro install_commands(binary_packages, distribution, apt_repository_url=None) %}
     {% if binary_packages %}
         <p>
-            The resulting binary packages can be installed (if you have the <a class="reference external" href="/{{ distribution }}">apt repository</a> enabled) by running one of:
+            The resulting binary packages can be installed (if you have the <a class="reference external" href="{{ apt_repository_url or ('/' + distribution) }}">apt repository</a> enabled) by running one of:
         </p>
         <div class="highlight-default notranslate">
             <div class="highlight">

@@ -20,7 +20,7 @@ from jinja2 import Environment, select_autoescape
 
 from janitor.config import read_string
 from janitor.site import template_loader
-from janitor.site.pkg import in_line_boundaries
+from janitor.site.pkg import find_apt_repository, in_line_boundaries
 from janitor.vcs import RemoteBzrVcsManager, RemoteGitVcsManager
 
 env = Environment(loader=template_loader, autoescape=select_autoescape(["html", "xml"]))
@@ -516,3 +516,35 @@ def test_schedule_buttons_are_forms():
     # The control button sits in parentheses in the text, with no space added.
     assert '(<form class="schedule"' in html
     assert html.endswith("</form>)")
+
+
+def test_find_apt_repository():
+    config = read_string("""\
+apt_repository {
+  name: "all"
+  base: "unstable"
+  select {
+    campaign: "lintian-fixes"
+  }
+}
+apt_repository {
+  name: "lintian-fixes"
+  base: "unstable"
+  select {
+    campaign: "lintian-fixes"
+  }
+}
+apt_repository {
+  name: "custom-repo"
+  base: "unstable"
+  select {
+    campaign: "custom"
+  }
+}
+""")
+    assert find_apt_repository(config, "lintian-fixes", "lintian-fixes") == (
+        "lintian-fixes"
+    )
+    assert find_apt_repository(config, "lintian-fixes", "other") == "all"
+    assert find_apt_repository(config, "custom", "custom-unstable") == "custom-repo"
+    assert find_apt_repository(config, "control", "unchanged") is None

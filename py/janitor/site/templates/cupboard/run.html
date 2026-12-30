@@ -156,9 +156,13 @@
             {% if user or not config.hide_reviewer_identities %}<!-- {{ blockers|tojson(indent=4) }}<-->{% endif %}
             {{ display_publish_blockers(blockers) }}
         {% endif %}
-        {% if binary_packages %}
+        {% if binary_packages and (apt_repository or run.change_set) %}
             <h2>Resulting package</h2>
-            {{ install_commands(binary_packages, build_distribution) }}
+            {% if apt_repository %}
+                {{ install_commands(binary_packages, apt_repository) }}
+            {% else %}
+                {{ install_commands(binary_packages, "cs/" ~ run.change_set, url_for('cupboard-changeset', id=run.change_set)) }}
+            {% endif %}
         {% endif %}
         {% if lintian_result %}
             <h2>Lintian result</h2>
