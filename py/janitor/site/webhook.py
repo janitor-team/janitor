@@ -324,10 +324,14 @@ async def parse_webhook(request, session: ClientSession, runner_url: Optional[st
     if request.content_type == "application/json":
         try:
             body = await request.json()
-        except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        except (json.JSONDecodeError, UnicodeDecodeError, LookupError) as e:
+            # LookupError is for an unknown charset
             raise web.HTTPBadRequest(text=f"Invalid JSON body: {e}") from e
     elif request.content_type == "application/x-www-form-urlencoded":
-        post = await request.post()
+        try:
+            post = await request.post()
+        except (UnicodeDecodeError, LookupError) as e:
+            raise web.HTTPBadRequest(text=f"Invalid form body: {e}") from e
         try:
             body = json.loads(post["payload"])
         except KeyError as e:
