@@ -67,6 +67,14 @@
                     <a class="reference internal" href="/cupboard/reprocess-logs">Reprocess logs</a>
                 </li>
             {% endif %}
+            {% if user %}
+                <li class="toctree-l1">
+                    <a class="reference internal" href="/api-tokens">API tokens</a>
+                </li>
+            {% endif %}
+            <li class="toctree-l1">
+                <a class="reference internal" href="/cupboard/api/docs">Cupboard API documentation</a>
+            </li>
             {% for title, url in extra_cupboard_links %}
                 <li class="toctree-l1">
                     <a class="reference internal" href="{{ url }}">{{ title }}</a>
