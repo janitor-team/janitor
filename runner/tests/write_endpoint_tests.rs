@@ -3765,7 +3765,8 @@ async fn concurrent_assign_queue_item_never_double_claims() {
             return;
         }
     };
-    let Ok(redis_client) = redis::Client::open(redis_url.as_str()) else {
+    let redis_config = janitor::redis::RedisConfig::new(redis_url.as_str());
+    let Ok(redis) = janitor::redis::RedisManager::new(redis_config) else {
         eprintln!("skipping: cannot open redis at {redis_url}");
         return;
     };
@@ -3778,7 +3779,7 @@ async fn concurrent_assign_queue_item_never_double_claims() {
 
     // Clean any leftover from a previous run so the first claim
     // actually observes an empty slot.
-    if let Ok(mut conn) = redis_client.get_multiplexed_async_connection().await {
+    if let Ok(mut conn) = redis.get_connection_manager().await {
         use redis::AsyncCommands;
         let _: redis::RedisResult<i64> = conn
             .hdel("assigned-queue-items", queue_id.to_string())
@@ -3797,11 +3798,8 @@ async fn concurrent_assign_queue_item_never_double_claims() {
         eprintln!("skipping: no postgres");
         return;
     };
-    let db1 = janitor_runner::database::RunnerDatabase::new_with_redis(
-        pool.clone(),
-        redis_client.clone(),
-    );
-    let db2 = janitor_runner::database::RunnerDatabase::new_with_redis(pool, redis_client);
+    let db1 = janitor_runner::database::RunnerDatabase::new_with_redis(pool.clone(), redis.clone());
+    let db2 = janitor_runner::database::RunnerDatabase::new_with_redis(pool, redis);
 
     let log1 = janitor_types::RunId::new("log1").unwrap();
     let log2 = janitor_types::RunId::new("log2").unwrap();
@@ -3858,7 +3856,7 @@ async fn post_update_run_publishes_publish_status_event() {
     .await
     .expect("insert run");
 
-    let Some(redis_client) = state.database.redis().cloned() else {
+    let Some(redis) = state.database.redis().cloned() else {
         eprintln!("skipping: no redis client on state");
         return;
     };
@@ -3867,7 +3865,7 @@ async fn post_update_run_publishes_publish_status_event() {
     // subscriber must be ready to see the message, so we drive it in
     // a spawned task and hand back a oneshot for the received payload.
     let (tx, rx) = tokio::sync::oneshot::channel::<Option<String>>();
-    let sub_client = redis_client.clone();
+    let sub_client = redis.client().clone();
     tokio::spawn(async move {
         use futures::StreamExt;
         let Ok(mut pubsub_conn) = sub_client.get_async_pubsub().await else {

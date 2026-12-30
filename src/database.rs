@@ -1,5 +1,6 @@
 //! Shared database utilities and connection management
 
+use crate::redis::{RedisConfig, RedisManager};
 use sqlx::PgPool;
 use sqlx_postgres::PgPoolOptions;
 use std::time::Duration;
@@ -109,7 +110,7 @@ impl DatabaseConfig {
 #[derive(Debug, Clone)]
 pub struct Database {
     pool: PgPool,
-    redis: Option<redis::Client>,
+    redis: Option<RedisManager>,
 }
 
 impl Database {
@@ -121,7 +122,7 @@ impl Database {
     }
 
     /// Create a database instance from an existing pool with Redis support
-    pub fn from_pool_with_redis(pool: PgPool, redis: redis::Client) -> Self {
+    pub fn from_pool_with_redis(pool: PgPool, redis: RedisManager) -> Self {
         Self {
             pool,
             redis: Some(redis),
@@ -169,7 +170,7 @@ impl Database {
 
         let redis =
             if let Some(url) = redis_url {
-                Some(redis::Client::open(url).map_err(|e| {
+                Some(RedisManager::new(RedisConfig::new(url)).map_err(|e| {
                     DatabaseError::Config(format!("Failed to connect to Redis: {}", e))
                 })?)
             } else {
@@ -184,8 +185,8 @@ impl Database {
         &self.pool
     }
 
-    /// Get a reference to the Redis client if available
-    pub fn redis(&self) -> Option<&redis::Client> {
+    /// Get a reference to the Redis manager if available
+    pub fn redis(&self) -> Option<&RedisManager> {
         self.redis.as_ref()
     }
 

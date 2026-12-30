@@ -18,6 +18,7 @@
 //! converge to the same end state.
 
 use crate::ActiveRun;
+use janitor::redis::RedisManager;
 use janitor_types::RunId;
 use redis::AsyncCommands;
 use std::collections::HashMap;
@@ -28,25 +29,25 @@ const DEFAULT_KEY: &str = "runner:active-runs";
 /// Shared Redis-backed store of currently-active runs, keyed by `log_id`.
 #[derive(Clone)]
 pub struct ActiveRunStore {
-    redis: redis::Client,
+    redis: RedisManager,
     key: String,
 }
 
 impl ActiveRunStore {
-    /// Construct a store backed by the given Redis client, using the
+    /// Construct a store backed by the given Redis manager, using the
     /// default `runner:active-runs` hash key.
-    pub fn new(redis: redis::Client) -> Self {
+    pub fn new(redis: RedisManager) -> Self {
         Self::with_key(redis, DEFAULT_KEY.to_string())
     }
 
     /// Construct a store with a custom hash key -- useful for tests so
     /// parallel test cases don't collide on a shared key.
-    pub fn with_key(redis: redis::Client, key: String) -> Self {
+    pub fn with_key(redis: RedisManager, key: String) -> Self {
         Self { redis, key }
     }
 
-    async fn conn(&self) -> Option<redis::aio::MultiplexedConnection> {
-        match self.redis.get_multiplexed_async_connection().await {
+    async fn conn(&self) -> Option<redis::aio::ConnectionManager> {
+        match self.redis.get_connection_manager().await {
             Ok(c) => Some(c),
             Err(e) => {
                 log::warn!("active_runs: redis connect failed: {}", e);
@@ -257,11 +258,10 @@ mod tests {
         crate::test_utils::ensure_redis().await;
         let url = std::env::var("TEST_REDIS_URL")
             .unwrap_or_else(|_| "redis://127.0.0.1:6379".to_string());
-        let client = redis::Client::open(url).ok()?;
-        let mut conn = client.get_multiplexed_async_connection().await.ok()?;
-        let _: String = redis::cmd("PING").query_async(&mut conn).await.ok()?;
+        let redis = RedisManager::new(janitor::redis::RedisConfig::new(url)).ok()?;
+        redis.health_check().await.ok()?;
         let key = format!("runner:active-runs:test:{}", uuid::Uuid::new_v4().simple());
-        Some(ActiveRunStore::with_key(client, key))
+        Some(ActiveRunStore::with_key(redis, key))
     }
 
     /// Drop the test hash key so we don't leak state across runs.
@@ -384,7 +384,7 @@ mod tests {
             return;
         };
         store.store(make_run("persisted", "worker-a")).await;
-        // Build a second store that shares only the redis client + key
+        // Build a second store that shares only the redis manager + key
         // -- equivalent to what happens when the runner restarts and
         // reconstructs `ActiveRunStore::new(redis)` from scratch.
         let reconstructed = ActiveRunStore::with_key(store.redis.clone(), store.key.clone());
