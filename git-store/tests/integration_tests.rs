@@ -1957,6 +1957,28 @@ db_test! {
 }
 
 db_test! {
+    async fn test_admin_log_unknown_revision_404(test_db: TestDatabase) {
+        seed_codebase(test_db.pool(), "codebase").await;
+
+        let tmp = TempDir::new().unwrap();
+        let repo = git2::Repository::init_bare(tmp.path().join("codebase")).unwrap();
+        let known = commit_files(&repo, &[("a", "1\n")], "first", &[]).to_string();
+        let unknown = "1".repeat(40);
+
+        let state = build_state(&tmp, &test_db, AppRole::Admin).await;
+        let app = web::create_admin_app(state, 0);
+
+        for query in [
+            format!("new={unknown}"),
+            format!("old={unknown}&new={known}"),
+        ] {
+            let resp = get(&app, &format!("/codebase/log?{query}")).await;
+            assert_eq!(resp.status(), 404, "{}", query);
+        }
+    }
+}
+
+db_test! {
     async fn test_admin_invalid_codebase_400(test_db: TestDatabase) {
         let tmp = TempDir::new().unwrap();
         let state = build_state(&tmp, &test_db, AppRole::Admin).await;
