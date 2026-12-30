@@ -42,6 +42,7 @@ RUN apt-get update --yes \
         ca-certificates \
         python3-breezy \
         brz-debian \
+        python3-upstream-ontologist \
         dpkg-dev \
         git \
         libjson-perl \
