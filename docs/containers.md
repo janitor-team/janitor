@@ -18,7 +18,6 @@ $ buildah build -t ghcr.io/jelmer/janitor/site:latest -f Dockerfile_site .
 ```console
 $ cp janitor.conf.example janitor.conf  # then edit janitor.conf for your setup
 $ podman run --rm --network=host --name janitor-archive       --volume $( pwd ):/mnt/janitor ghcr.io/jelmer/janitor/archive:latest       --config /mnt/janitor/janitor.conf --cache-directory /srv/cache --dists-directory /srv/dists
-$ podman run --rm --network=host --name janitor-auto-upload   --volume $( pwd ):/mnt/janitor ghcr.io/jelmer/janitor/auto_upload:latest   --config /mnt/janitor/janitor.conf
 $ podman run --rm --network=host --name janitor-bzr-store     --volume $( pwd ):/mnt/janitor ghcr.io/jelmer/janitor/bzr_store:latest     --config /mnt/janitor/janitor.conf --vcs-path /srv/bzr
 $ podman run --rm --network=host --name janitor-cupboard      --volume $( pwd ):/mnt/janitor ghcr.io/jelmer/janitor/cupboard:latest      --config /mnt/janitor/janitor.conf --differ-url http://localhost:9920/ --external-url http://localhost/ --publisher-url http://localhost:9912/ --runner-url http://localhost:9911/
 $ podman run --rm --network=host --name janitor-differ        --volume $( pwd ):/mnt/janitor ghcr.io/jelmer/janitor/differ:latest        --config /mnt/janitor/janitor.conf --cache-path /srv/cache
@@ -37,6 +36,25 @@ $ podman run --rm --network=host --name janitor-worker \
     ghcr.io/jelmer/janitor/worker:latest \
     --base-url http://localhost:9919/ --loop
 ```
+
+The auto-uploader signs with a GnuPG key and uploads with `dput`, so give it
+both. Without `--dput-host` packages go to dput's default host, which is the
+Debian archive with the stock configuration, and without `--distribution` it
+uploads the successful builds of every campaign. This uploads the builds of one
+campaign, by its `build_distribution`, to the host `my-archive` from your
+`~/.dput.cf`:
+
+```console
+$ podman run --rm --network=host --name janitor-auto-upload \
+    --volume $( pwd ):/mnt/janitor \
+    --volume $HOME/.gnupg:/root/.gnupg \
+    --volume $HOME/.dput.cf:/root/.dput.cf:ro \
+    ghcr.io/jelmer/janitor/auto_upload:latest \
+    --config /mnt/janitor/janitor.conf --dput-host my-archive \
+    --debsign-keyid 0123456789ABCDEF --distribution lintian-fixes
+```
+
+The key can't have a passphrase, as nobody is there to enter it.
 
 `janitor-mail-filter` is not a service. It reads one email from standard input
 and posts the URL of the merge proposal in it to `--refresh-url`.
