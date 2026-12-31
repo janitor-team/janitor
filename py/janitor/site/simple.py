@@ -36,7 +36,13 @@ from jinja2 import select_autoescape
 from .. import CODEBASE_REGEX, state, tracing
 from ..config import Config
 from ..vcs import VcsManager, get_vcs_managers_from_config
-from . import DEFAULT_SITE_TITLE, TEMPLATE_ENV, read_run_log, template_loader
+from . import (
+    DEFAULT_SITE_TITLE,
+    TEMPLATE_ENV,
+    read_run_log,
+    stream_body,
+    template_loader,
+)
 from .api_tokens import setup_api_tokens
 from .common import html_template, log_response, render_template_for_request
 from .openid import setup_openid
@@ -262,8 +268,8 @@ async def serve_artifact(request, run_id, filename):
         raise web.HTTPServiceUnavailable(text="no runner configured")
     url = URL(request.app["runner_url"]) / "runs" / run_id / "artifacts" / filename
     try:
-        async with request.app["http_client_session"].get(
-            url, allow_redirects=False
+        async with request.app["http_client_session"].request(
+            request.method, url, allow_redirects=False
         ) as resp:
             if resp.status in (301, 302, 303, 307, 308):
                 raise web.HTTPTemporaryRedirect(resp.headers["Location"])
@@ -285,10 +291,7 @@ async def serve_artifact(request, run_id, filename):
             )
             if resp.content_length is not None:
                 response.content_length = resp.content_length
-            await response.prepare(request)
-            async for chunk in resp.content.iter_chunked(64 * 1024):
-                await response.write(chunk)
-            await response.write_eof()
+            await stream_body(request, response, resp)
             return response
     except ClientConnectorError as e:
         logging.warning(

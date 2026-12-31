@@ -33,7 +33,7 @@ from janitor.site import TEMPLATE_ENV, template_loader
 from janitor.site.api import ScheduleRequestSchema, create_app, request_backend
 from janitor.site.cupboard.api import create_app as create_cupboard_api_app
 
-from .conftest import _insert_codebase, _insert_run
+from .conftest import _insert_codebase, _insert_run, raw_head
 
 
 def _user_middleware(user):
@@ -651,6 +651,29 @@ async def test_run_log_is_streamed(aiohttp_client, db):
     assert await asyncio.wait_for(resp.content.readline(), 10) == b"first\n"
     first_part_received.set()
     assert await resp.read() == b"second\n"
+
+
+async def test_run_log_head(aiohttp_client, db):
+    runner_methods = []
+
+    async def handle_log(request):
+        runner_methods.append(request.method)
+        return web.Response(text="Opening branch\n")
+
+    runner_app = web.Application()
+    runner_app.router.add_get("/log/{run_id}/{filename}", handle_log)
+    runner_client = await aiohttp_client(runner_app)
+    client = await create_client(
+        aiohttp_client, db, runner_url=str(runner_client.make_url("/"))
+    )
+
+    status, headers, body = await raw_head(client, "/api/run/r1/logs/worker.log")
+    assert (status, headers["Content-Length"], body, runner_methods) == (
+        200,
+        "15",
+        b"",
+        ["HEAD"],
+    )
 
 
 async def test_run_diff(aiohttp_client, db):
