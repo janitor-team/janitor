@@ -20,6 +20,7 @@ from jinja2 import Environment, select_autoescape
 
 from janitor.config import read_string
 from janitor.site import template_loader
+from janitor.site.ansi import render_ansi
 from janitor.site.pkg import find_apt_repository, in_line_boundaries
 from janitor.vcs import RemoteBzrVcsManager, RemoteGitVcsManager
 
@@ -119,8 +120,8 @@ def test_include_console_log():
     )
     soup = BeautifulSoup(
         env.from_string(src).render(
-            f=["one\n", "two\n", "three\n", "four\n", "five\n"],
-            read_file=list,
+            f=["one", "\x1b[31mtwo\x1b[0m", "three", "four", "five"],
+            read_file=lambda lines: list(render_ansi(lines)),
             enumerate=enumerate,
             in_line_boundaries=in_line_boundaries,
         ),
@@ -129,7 +130,7 @@ def test_include_console_log():
     log = soup.find("pre", id="log")
     assert log is not None
     assert log.decode_contents() == (
-        '\n<span class="go">two\n</span>'
+        '\n<span class="go"><span class="ansi-red">two</span>\n</span>'
         '<span class="go hll">three\n</span>'
         '<span class="go">four\n</span>'
     )

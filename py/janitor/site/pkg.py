@@ -39,6 +39,7 @@ from janitor.site import (
 
 from ..config import Config, get_campaign_config
 from ..vcs import VcsManager, VcsRequestFailed
+from .ansi import render_ansi
 from .common import fetch_unchanged_run, get_run_reviews
 
 FAIL_BUILD_LOG_LEN = 15
@@ -283,7 +284,8 @@ WHERE followup.origin = $1""",
     kwargs["codemod_result"] = run["result"]
 
     def read_file(f):
-        return [line.decode("utf-8", "replace") for line in f.readlines()]
+        lines = (line.decode("utf-8", "replace").rstrip("\n") for line in f)
+        return list(render_ansi(lines))
 
     kwargs["read_file"] = read_file
 
