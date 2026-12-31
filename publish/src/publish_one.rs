@@ -469,6 +469,7 @@ pub fn publish_one(
         &request.campaign,
         request.commit_message_template.as_deref(),
         request.title_template.as_deref(),
+        &request.labels,
         &request.codemod_result,
         request.mode,
         &request.role,
@@ -494,6 +495,17 @@ pub fn publish_one(
     }
 
     Ok(result)
+}
+
+/// The labels of a merge proposal: the campaign name, then the configured ones.
+fn proposal_labels(campaign: &Campaign, configured: &[String]) -> Vec<String> {
+    let mut labels = vec![campaign.to_string()];
+    for label in configured {
+        if !labels.contains(label) {
+            labels.push(label.clone());
+        }
+    }
+    labels
 }
 
 /// The template variables: the extra context, then the codemod result.
@@ -681,6 +693,7 @@ pub fn publish(
     campaign: &Campaign,
     commit_message_template: Option<&str>,
     title_template: Option<&str>,
+    labels: &[String],
     codemod_result: &serde_json::Value,
     mode: Mode,
     role: &str,
@@ -743,7 +756,7 @@ pub fn publish(
         .map(|x| x.supports_merge_proposal_labels())
         .unwrap_or(false)
     {
-        Some(vec![campaign.to_string()])
+        Some(proposal_labels(campaign, labels))
     } else {
         None
     };
@@ -998,6 +1011,17 @@ mod tests {
             serde_json::json!({"codebase": "hello"})
         );
         assert!(template_context(&serde_json::Value::Null, None).is_empty());
+    }
+
+    #[test]
+    fn test_proposal_labels() {
+        let campaign = Campaign::new("lintian-fixes").unwrap();
+        let configured = ["automated", "lintian-fixes"].map(String::from);
+        assert_eq!(proposal_labels(&campaign, &[]), vec!["lintian-fixes"]);
+        assert_eq!(
+            proposal_labels(&campaign, &configured),
+            vec!["lintian-fixes", "automated"]
+        );
     }
 
     #[test]

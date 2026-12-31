@@ -498,6 +498,9 @@ pub struct PublishOneRequest {
     pub commit_message_template: Option<String>,
     /// Optional template for the title.
     pub title_template: Option<String>,
+    /// Labels for the merge proposal, besides the campaign name.
+    #[serde(default)]
+    pub labels: Vec<String>,
     /// Optional URL of an existing merge proposal.
     pub existing_mp_url: Option<url::Url>,
     /// Optional extra context for the templates.
@@ -761,6 +764,7 @@ impl PublishWorker {
         tags: Option<Vec<(String, RevisionId)>>,
         commit_message_template: Option<&str>,
         title_template: Option<&str>,
+        labels: &[String],
         codemod_result: &serde_json::Value,
         existing_mp_url: Option<&url::Url>,
         extra_context: Option<&serde_json::Value>,
@@ -790,6 +794,7 @@ impl PublishWorker {
             reviewers: reviewers.map(|r| r.iter().map(|s| s.to_string()).collect()),
             commit_message_template: commit_message_template.map(|s| s.to_string()),
             title_template: title_template.map(|s| s.to_string()),
+            labels: labels.to_vec(),
             extra_context: extra_context.cloned(),
             tags: tags.map(|t| t.into_iter().collect()),
             derived_owner: derived_owner.map(|s| s.to_string()),
@@ -1466,6 +1471,7 @@ mod tests {
             codemod_result: serde_json::json!({"applied": 3}),
             commit_message_template: Some("Fix lintian issues".to_string()),
             title_template: Some("Fix lintian issues in {{source}}".to_string()),
+            labels: vec!["automated".to_string()],
             existing_mp_url: None,
             extra_context: None,
             mode: Mode::Propose,
@@ -2402,6 +2408,7 @@ mod tests {
                 codemod_result: serde_json::json!({}),
                 commit_message_template: None,
                 title_template: None,
+                labels: vec![],
                 existing_mp_url: None,
                 extra_context: None,
                 mode: Mode::Propose,
@@ -3543,6 +3550,7 @@ pub async fn publish_from_policy(
             tags,
             campaign_config.merge_proposal.commit_message.as_deref(),
             campaign_config.merge_proposal.title.as_deref(),
+            &campaign_config.merge_proposal.label,
             &codemod_result,
             None, // existing_mp_url
             Some(&extra_context),
@@ -3798,6 +3806,7 @@ pub async fn publish_and_store(
             tags,
             campaign_config.merge_proposal.commit_message.as_deref(),
             campaign_config.merge_proposal.title.as_deref(),
+            &campaign_config.merge_proposal.label,
             &codemod_result,
             None, // existing_mp_url
             Some(&extra_context),
@@ -4843,6 +4852,7 @@ async fn check_existing_mp(
                 tags_for_publish,
                 campaign_config.merge_proposal.commit_message.as_deref(),
                 campaign_config.merge_proposal.title.as_deref(),
+                &campaign_config.merge_proposal.label,
                 &codemod_result,
                 Some(&mp_url),
                 Some(&extra_context),

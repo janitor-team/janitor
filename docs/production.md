@@ -403,7 +403,8 @@ campaign {
 
 They can use the keys of the codemod script's `context`, `external_url`
 and the functions above. Where the forge supports labels, the proposal
-gets the campaign name as its label.
+gets the campaign name as a label, and any `label` set in the
+`merge_proposal` block.
 
 ### Add candidates
 
