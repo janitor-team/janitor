@@ -149,7 +149,8 @@ def update_vars_from_request(vs, request):
         return url
 
     vs["public_vcs_url"] = public_vcs_url
-    vs["bzr_vcs_manager"] = RemoteBzrVcsManager(str(vcs_base_url / "bzr") + "/")
+    bzr_url = request.config_dict.get("bzr_url") or str(vcs_base_url / "bzr")
+    vs["bzr_vcs_manager"] = RemoteBzrVcsManager(bzr_url.rstrip("/") + "/")
     vs["config"] = request.app["config"]
 
 

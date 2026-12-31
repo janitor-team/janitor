@@ -52,12 +52,14 @@ def _make_request(
     external_url=None,
     git_url=None,
     internal_git_url=None,
+    bzr_url=None,
     request_url="https://example.com/some/path",
 ):
     app_data = {
         "external_url": external_url,
         "git_url": git_url,
         "internal_git_url": internal_git_url,
+        "bzr_url": bzr_url,
         "config": MagicMock(campaign=[]),
     }
     app = MagicMock()
@@ -121,6 +123,25 @@ def test_update_vars_from_request_uses_git_url():
     assert (
         vs["bzr_vcs_manager"].get_repository_url("mycb")
         == "https://public.example.org/bzr/mycb"
+    )
+
+
+def test_update_vars_from_request_uses_bzr_url():
+    vs: dict = {}
+    update_vars_from_request(
+        vs,
+        _make_request(
+            external_url=URL("https://public.example.org/"),
+            bzr_url="https://bzr.example.org",
+        ),
+    )
+    assert (
+        vs["git_vcs_manager"].get_repository_url("mycb")
+        == "https://public.example.org/git/mycb"
+    )
+    assert (
+        vs["bzr_vcs_manager"].get_repository_url("mycb")
+        == "https://bzr.example.org/mycb"
     )
 
 
