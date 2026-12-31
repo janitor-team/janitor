@@ -15,7 +15,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 
-from janitor import splitout_env
+from janitor import set_user_agent, splitout_env
 
 
 def test_splitout_env():
@@ -29,3 +29,17 @@ def test_splitout_env():
         {"PATH": "/bin", "FOO": "bar"},
         "ls -l",
     )
+
+
+def test_set_user_agent():
+    try:
+        import breezy.transport.http.urllib
+    except ModuleNotFoundError:
+        import dromedary.http as http
+    else:
+        http = breezy.transport.http
+    set_user_agent("janitor-test/1.2.3")
+    try:
+        assert http.default_user_agent() == "janitor-test/1.2.3"
+    finally:
+        set_user_agent(None)
