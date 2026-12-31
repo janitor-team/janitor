@@ -4605,7 +4605,7 @@ dependencies = [
 [[package]]
 name = "ognibuild"
 version = "0.2.25"
-source = "git+http://[2a01:348:125:8::5]:8085/git/ognibuild.git?branch=freshdebs-janitor#315394d435652124e6ca132cd44b556d59a43f7c"
+source = "git+http://[2a01:348:125:8::5]:8085/git/ognibuild.git?branch=freshdebs-janitor#9a02b14745a13b1597fbe779345b1bc7036f6813"
 dependencies = [
  "apt-sources",
  "axum",
