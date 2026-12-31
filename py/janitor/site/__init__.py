@@ -293,14 +293,14 @@ async def forward_backend_status(
 
 @asynccontextmanager
 async def open_run_log(
-    request: web.Request, run_id: str, filename: str
+    request: web.Request, run_id: str, filename: str, method: str = "GET"
 ) -> AsyncIterator[ClientResponse]:
     """Request a log file of a run from the runner."""
     if request.app["runner_url"] is None:
         raise web.HTTPServiceUnavailable(text="no runner configured")
     url = URL(request.app["runner_url"]) / "log" / run_id / filename
     try:
-        async with request.app["http_client_session"].get(url) as resp:
+        async with request.app["http_client_session"].request(method, url) as resp:
             await forward_backend_status(resp)
             if resp.status != 200:
                 logging.warning(
@@ -327,19 +327,27 @@ async def read_run_log(request: web.Request, run_id: str, filename: str) -> byte
         return await resp.read()
 
 
+async def stream_body(
+    request: web.Request, response: web.StreamResponse, resp: ClientResponse
+) -> None:
+    """Send response with the body of resp, or just its headers for HEAD."""
+    await response.prepare(request)
+    if request.method != "HEAD":
+        async for chunk in resp.content.iter_chunked(64 * 1024):
+            await response.write(chunk)
+    await response.write_eof()
+
+
 async def serve_run_log(
     request: web.Request, run_id: str, filename: str
 ) -> web.StreamResponse:
     """Serve a log file of a run, as retrieved from the runner."""
-    async with open_run_log(request, run_id, filename) as resp:
+    async with open_run_log(request, run_id, filename, method=request.method) as resp:
         response = web.StreamResponse()
         response.content_type = "text/plain"
         response.charset = "utf-8"
         response.content_length = resp.content_length
-        await response.prepare(request)
-        async for chunk in resp.content.iter_chunked(64 * 1024):
-            await response.write(chunk)
-        await response.write_eof()
+        await stream_body(request, response, resp)
         return response
 
 

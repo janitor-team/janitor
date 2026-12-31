@@ -38,7 +38,7 @@ from janitor.site.pkg import generate_done_list
 from janitor.site.simple import create_app, handle_repo_list, main_async
 from janitor.vcs import RemoteBzrVcsManager, RemoteGitVcsManager
 
-from .conftest import _insert_run
+from .conftest import _insert_run, raw_head
 
 
 @pytest_asyncio.fixture()
@@ -884,7 +884,10 @@ async def test_result_file_log_from_runner(aiohttp_client, database_location):
 
 
 async def test_result_file_artifact_from_runner(aiohttp_client, database_location):
+    runner_methods = []
+
     async def handle_artifact(request):
+        runner_methods.append(request.method)
         key = (request.match_info["run_id"], request.match_info["filename"])
         responses = {
             ("run-id", "foo.deb"): web.Response(
@@ -930,6 +933,17 @@ async def test_result_file_artifact_from_runner(aiohttp_client, database_locatio
         ),
         ("missing.deb", 404, None, b"No artifact missing.deb for run run-id"),
     ]
+
+    runner_methods.clear()
+    status, headers, body = await raw_head(
+        client, "/lintian-fixes/pkg/pkg/run-id/foo.deb"
+    )
+    assert (status, headers["Content-Length"], body, runner_methods) == (
+        200,
+        "12",
+        b"",
+        ["HEAD"],
+    )
 
 
 async def test_repo_list(aiohttp_client):

@@ -93,5 +93,19 @@ async def _insert_run(
     )
 
 
+async def raw_head(client, path):
+    """Send a HEAD request, and return any body too, which HTTP clients ignore."""
+    reader, writer = await asyncio.open_connection(client.host, client.port)
+    writer.write(
+        f"HEAD {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n".encode()
+    )
+    head, body = (await reader.read()).split(b"\r\n\r\n", 1)
+    writer.close()
+    await writer.wait_closed()
+    status_line, *header_lines = head.decode().split("\r\n")
+    headers = dict(line.split(": ", 1) for line in header_lines)
+    return int(status_line.split()[1]), headers, body
+
+
 async def test_db_returns_janitor_db(db) -> None:
     assert isinstance(db, asyncpg.Pool)
