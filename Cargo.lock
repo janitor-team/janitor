@@ -1442,7 +1442,7 @@ checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 [[package]]
 name = "deb822-derive"
 version = "0.3.1"
-source = "git+http://[2a01:348:125:8::5]:8085/git/debian-parsers.git?branch=bugfix-source-relation-version#0e52e7d9d9e1b21b2367e1c976cfd03bd3e78036"
+source = "git+https://github.com/jelmer/debian-parsers?rev=0e52e7d9d9e1b21b2367e1c976cfd03bd3e78036#0e52e7d9d9e1b21b2367e1c976cfd03bd3e78036"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1452,7 +1452,7 @@ dependencies = [
 [[package]]
 name = "deb822-fast"
 version = "0.2.3"
-source = "git+http://[2a01:348:125:8::5]:8085/git/debian-parsers.git?branch=bugfix-source-relation-version#0e52e7d9d9e1b21b2367e1c976cfd03bd3e78036"
+source = "git+https://github.com/jelmer/debian-parsers?rev=0e52e7d9d9e1b21b2367e1c976cfd03bd3e78036#0e52e7d9d9e1b21b2367e1c976cfd03bd3e78036"
 dependencies = [
  "deb822-derive",
 ]
@@ -1460,7 +1460,7 @@ dependencies = [
 [[package]]
 name = "deb822-lossless"
 version = "0.5.21"
-source = "git+http://[2a01:348:125:8::5]:8085/git/debian-parsers.git?branch=bugfix-source-relation-version#0e52e7d9d9e1b21b2367e1c976cfd03bd3e78036"
+source = "git+https://github.com/jelmer/debian-parsers?rev=0e52e7d9d9e1b21b2367e1c976cfd03bd3e78036#0e52e7d9d9e1b21b2367e1c976cfd03bd3e78036"
 dependencies = [
  "pyo3",
  "regex",
@@ -1524,7 +1524,7 @@ dependencies = [
 [[package]]
 name = "debian-control"
 version = "0.3.21"
-source = "git+http://[2a01:348:125:8::5]:8085/git/debian-parsers.git?branch=bugfix-source-relation-version#0e52e7d9d9e1b21b2367e1c976cfd03bd3e78036"
+source = "git+https://github.com/jelmer/debian-parsers?rev=0e52e7d9d9e1b21b2367e1c976cfd03bd3e78036#0e52e7d9d9e1b21b2367e1c976cfd03bd3e78036"
 dependencies = [
  "chrono",
  "deb822-fast",
@@ -1551,7 +1551,7 @@ dependencies = [
 [[package]]
 name = "debversion"
 version = "0.5.7"
-source = "git+http://[2a01:348:125:8::5]:8085/git/debian-parsers.git?branch=bugfix-source-relation-version#0e52e7d9d9e1b21b2367e1c976cfd03bd3e78036"
+source = "git+https://github.com/jelmer/debian-parsers?rev=0e52e7d9d9e1b21b2367e1c976cfd03bd3e78036#0e52e7d9d9e1b21b2367e1c976cfd03bd3e78036"
 dependencies = [
  "chrono",
  "lazy-regex",
