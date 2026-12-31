@@ -141,7 +141,7 @@ location / {
 Drop the `/git/`, `/bzr/`, `/dists/` or `/runner/` blocks for any of those
 services you don't need. If the git store is not at `/git/` under the external
 URL, pass its public URL to `janitor-site` and `janitor-cupboard` with
-`--git-url`.
+`--git-url`. For a bzr store that is not at `/bzr/`, use `--bzr-url`.
 
 Pass the same `--external-url` to `janitor-site` and `janitor-cupboard`: the
 cupboard relies on the site for logging in, live updates, raw diffs and
@@ -153,7 +153,8 @@ to leave out the pages about publishing.
 If the git store has a host name of its own, run it with `--path-prefix=/` and
 pass its URL to both as `--git-url`. If the codebases use another URL for it,
 e.g. one on an internal network, pass that as `--internal-git-url` and the
-public one is shown instead. The bzr store takes `--path-prefix` too.
+public one is shown instead. The bzr store takes `--path-prefix` too; pass its
+URL as `--bzr-url`.
 
 ## Web UI login
 

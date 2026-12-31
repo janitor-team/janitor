@@ -144,6 +144,12 @@ def add_service_arguments(
         help="URL that codebases in the git store have; shown as the public one",
     )
     parser.add_argument(
+        "--bzr-url",
+        type=str,
+        default=None,
+        help="Public URL of the bzr store, if not bzr/ under the external URL",
+    )
+    parser.add_argument(
         "--publisher-url",
         type=str,
         default="http://localhost:9912/",

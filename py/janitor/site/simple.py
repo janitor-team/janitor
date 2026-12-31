@@ -468,6 +468,7 @@ async def create_app(
     git_url: Optional[str] = None,
     site_title: str = DEFAULT_SITE_TITLE,
     internal_git_url: Optional[str] = None,
+    bzr_url: Optional[str] = None,
     debugtoolbar=None,
     runner_url: Optional[str] = None,
     publisher_url: Optional[str] = None,
@@ -628,6 +629,7 @@ async def create_app(
         app["external_url"] = None
     app["git_url"] = git_url
     app["internal_git_url"] = internal_git_url
+    app["bzr_url"] = bzr_url
 
     if publisher_url:
         app.router.add_get("/credentials", handle_credentials, name="credentials")
@@ -703,6 +705,7 @@ async def main_async(argv=None):
         git_url=args.git_url,
         site_title=args.site_title,
         internal_git_url=args.internal_git_url,
+        bzr_url=args.bzr_url,
         debugtoolbar=args.debugtoolbar,
         runner_url=args.runner_url,
         archiver_url=args.archiver_url,
