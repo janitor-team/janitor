@@ -42,6 +42,7 @@ tokio-util = "0.7.14"
 utoipa.workspace = true
 utoipa-axum.workspace = true
 dns-lookup = "4.0.2"
+buildlog-consultant = { workspace = true }
 
 [features]
 default = ["debian", "cli"]
@@ -49,7 +50,6 @@ debian = ["dep:debversion", "dep:debian-analyzer", "dep:debian-changelog", "jani
 cli = ["dep:clap"]
 
 [dev-dependencies]
-buildlog-consultant = { workspace = true }
 janitor-service = { workspace = true, features = ["testing"] }
 http-body-util = "0.1.3"
 hyper = "1.6.0"
