@@ -170,6 +170,10 @@ struct Args {
     #[clap(long, default_value_t = 4)]
     precache_concurrency: usize,
 
+    /// Cap on concurrent diffs generated on request. Further requests wait.
+    #[clap(long, default_value_t = 4)]
+    request_concurrency: usize,
+
     #[clap(flatten)]
     logging: janitor::logging::LoggingArgs,
 }
@@ -187,6 +191,8 @@ struct AppState {
     /// Caps concurrent precache work so bursts of new runs cannot fan
     /// out into many parallel artifact fetches.
     precache_slots: Arc<Semaphore>,
+    /// Caps concurrent generation of diffs on request.
+    request_slots: Semaphore,
     /// Deduplicates in-flight generation of the same debdiff or
     /// diffoscope cache entry.
     debdiff_inflight: Arc<InFlight>,
@@ -732,6 +738,12 @@ async fn generate_diffoscope(
     new_run: &Run,
     cache_path: Option<&StdPath>,
 ) -> Result<DiffoscopeOutput> {
+    let _permit = state
+        .request_slots
+        .acquire()
+        .await
+        .expect("request semaphore closed");
+
     info!(
         old_run_id = old_run.id.as_str(),
         new_run_id = new_run.id.as_str(),
@@ -952,6 +964,12 @@ async fn generate_debdiff(
     new_run: &Run,
     cache_path: Option<&StdPath>,
 ) -> Result<Vec<u8>> {
+    let _permit = state
+        .request_slots
+        .acquire()
+        .await
+        .expect("request semaphore closed");
+
     info!(
         "Generating debdiff between {} ({}/{}/{}) and {} ({}/{}/{})",
         old_run.id,
@@ -1369,6 +1387,7 @@ async fn run() -> std::result::Result<(), StartupError> {
         debdiff_cache_dir: args.cache_path.as_ref().map(|p| p.join("debdiff")),
         background_tasks: background_tasks.clone(),
         precache_slots: Arc::new(Semaphore::new(args.precache_concurrency.max(1))),
+        request_slots: Semaphore::new(args.request_concurrency.max(1)),
         debdiff_inflight: Arc::new(InFlight::default()),
         diffoscope_inflight: Arc::new(InFlight::default()),
     });
@@ -1890,6 +1909,7 @@ mod tests {
                 debdiff_cache_dir: None,
                 background_tasks: TaskTracker::new(),
                 precache_slots: Arc::new(Semaphore::new(2)),
+                request_slots: Semaphore::new(2),
                 debdiff_inflight: Arc::new(InFlight::default()),
                 diffoscope_inflight: Arc::new(InFlight::default()),
             });
@@ -2035,9 +2055,35 @@ mod tests {
                 debdiff_cache_dir: Some(cache_root.join("debdiff")),
                 background_tasks: TaskTracker::new(),
                 precache_slots: Arc::new(Semaphore::new(2)),
+                request_slots: Semaphore::new(2),
                 debdiff_inflight: Arc::new(InFlight::default()),
                 diffoscope_inflight: Arc::new(InFlight::default()),
             })
+        }
+
+        #[tokio::test]
+        async fn generates_a_limited_number_of_diffs_at_once() {
+            let td = tempfile::tempdir().unwrap();
+            let run = run_with(None, None);
+            let artifacts = td.path().join("artifacts");
+            std::fs::create_dir_all(artifacts.join(run.id.as_str())).unwrap();
+            std::fs::write(artifacts.join(run.id.as_str()).join("foo.deb"), "").unwrap();
+            // Fails if another one is running.
+            let script = td.path().join("diffoscope");
+            std::fs::write(
+                &script,
+                "cd $(dirname $0) && mkdir running || exit 2; sleep 0.1; rmdir running",
+            )
+            .unwrap();
+            let mut state = Arc::into_inner(test_state(td.path(), &artifacts)).unwrap();
+            state.request_slots = Semaphore::new(1);
+            state.diffoscope_command = format!("sh {}", script.display());
+
+            let generate = || generate_diffoscope(&state, &run, &run, None);
+            let (first, second) = tokio::join!(generate(), generate());
+
+            assert!(first.is_ok(), "{first:?}");
+            assert!(second.is_ok(), "{second:?}");
         }
 
         async fn body_bytes(resp: Response) -> Vec<u8> {
@@ -2237,6 +2283,7 @@ mod tests {
                 debdiff_cache_dir: Some(cache.path().join("debdiff")),
                 background_tasks: TaskTracker::new(),
                 precache_slots: Arc::new(Semaphore::new(2)),
+                request_slots: Semaphore::new(2),
                 debdiff_inflight: Arc::new(InFlight::default()),
                 diffoscope_inflight: Arc::new(InFlight::default()),
             });
