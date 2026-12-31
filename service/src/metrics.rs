@@ -26,6 +26,8 @@ pub const CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 
 const UPKEEP_INTERVAL: Duration = Duration::from_secs(5);
 
+const PUSH_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Per-metric histogram bucket overrides, as passed to [`install`].
 pub type BucketOverrides = &'static [(&'static str, &'static [f64])];
 
@@ -141,6 +143,7 @@ pub async fn push_to_gateway(
         .put(push_url(gateway, job, &grouping_key))
         .header(header::CONTENT_TYPE, CONTENT_TYPE)
         .body(render())
+        .timeout(PUSH_TIMEOUT)
         .send()
         .await?;
     if !response.status().is_success() {
