@@ -147,3 +147,8 @@ ognibuild = { git = "http://[2a01:348:125:8::5]:8085/git/ognibuild.git", branch 
 debian-analyzer = { git = "http://[2a01:348:125:8::5]:8085/git/debian-analyzer.git", branch = "freshdebs" }
 buildlog-consultant = { git = "http://[2a01:348:125:8::5]:8085/git/buildlog-consultant.git", branch = "freshdebs" }
 silver-platter = { git = "https://github.com/jelmer/silver-platter", rev = "71ca0ec6dc29579734544e283e4543d0a20de982" }
+debian-control = { git = "http://[2a01:348:125:8::5]:8085/git/debian-parsers.git", branch = "bugfix-source-relation-version" }
+deb822-fast = { git = "http://[2a01:348:125:8::5]:8085/git/debian-parsers.git", branch = "bugfix-source-relation-version" }
+deb822-lossless = { git = "http://[2a01:348:125:8::5]:8085/git/debian-parsers.git", branch = "bugfix-source-relation-version" }
+deb822-derive = { git = "http://[2a01:348:125:8::5]:8085/git/debian-parsers.git", branch = "bugfix-source-relation-version" }
+debversion = { git = "http://[2a01:348:125:8::5]:8085/git/debian-parsers.git", branch = "bugfix-source-relation-version" }
