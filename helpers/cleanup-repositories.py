@@ -34,15 +34,17 @@ def main(argv=None):
     parser.add_argument("--dry-run", action="store_true", help="Dry run.")
     args = parser.parse_args()
 
-    logging.basicConfig(format="%(message)s")
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
 
     breezy.plugin.load_plugins()
 
     for instance in iter_forge_instances():
         try:
             for project in projects_to_remove(instance):
-                logging.info(f"Deleting {project} from {instance!r}")
-                if not args.dry_run:
+                if args.dry_run:
+                    logging.info("Would delete %s from %r", project, instance)
+                else:
+                    logging.info("Deleting %s from %r", project, instance)
                     instance.delete_project(project)
         except UnsupportedForge as e:
             logging.warning("Ignoring unsupported instance %s: %s", instance, e)
