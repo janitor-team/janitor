@@ -80,6 +80,24 @@ fn build_once_failure(e: BuildOnceError) -> WorkerFailure {
     }
 }
 
+/// Whether to add undocumented commits to the changelog with `gbp dch`.
+fn should_run_gbp_dch(
+    local_tree: &dyn Tree,
+    subpath: &std::path::Path,
+    update_changelog: crate::debian::DebUpdateChangelog,
+) -> Result<bool, WorkerFailure> {
+    if update_changelog != crate::debian::DebUpdateChangelog::Leave {
+        return Ok(false);
+    }
+    let text = local_tree
+        .get_file_text(&subpath.join("debian/changelog"))
+        .map_err(|e| changelog_failure(e.to_string()))?;
+    let changelog = debian_changelog::ChangeLog::read_relaxed(text.as_slice())
+        .map_err(|e| changelog_failure(e.to_string()))?;
+    // An initial release doesn't list the commits that led to it
+    Ok(!debian_changelog::is_unreleased_inaugural(&changelog))
+}
+
 pub(crate) fn build(
     local_tree: &breezyshim::workingtree::GenericWorkingTree,
     subpath: &std::path::Path,
@@ -116,6 +134,8 @@ pub(crate) fn build(
     } else {
         Box::new(ognibuild::session::plain::PlainSession::new()) as Box<dyn Session>
     };
+
+    let run_gbp_dch = should_run_gbp_dch(local_tree, subpath, update_changelog)?;
 
     let source_date_epoch = local_tree
         .branch()
@@ -180,7 +200,7 @@ pub(crate) fn build(
                     .extra_repositories
                     .as_ref()
                     .map(|m| m.iter().map(|r| r.as_str()).collect::<Vec<_>>()),
-                Some(update_changelog == crate::debian::DebUpdateChangelog::Leave),
+                Some(run_gbp_dch),
             )
             .map_err(build_failure)
         } else {
@@ -252,8 +272,33 @@ fn build_changelog_message(distribution: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::debian::DebUpdateChangelog;
+    use breezyshim::controldir::{create_standalone_workingtree, ControlDirFormat};
+    use breezyshim::tree::MutableTree;
     use buildlog_consultant::problems::debian::UnsatisfiedAptDependencies;
     use buildlog_consultant::Problem;
+    use std::path::Path;
+
+    #[test]
+    fn test_should_run_gbp_dch() {
+        let td = tempfile::tempdir().unwrap();
+        let tree = create_standalone_workingtree(td.path(), &ControlDirFormat::default()).unwrap();
+        tree.mkdir(Path::new("debian")).unwrap();
+        let check = |distribution: &str, change: &str, update_changelog| {
+            tree.put_file_bytes_non_atomic(
+                Path::new("debian/changelog"),
+                format!("foo (0.1) {distribution}; urgency=low\n\n  * {change}\n\n -- Joe Example <joe@example.com>  Mon, 01 Jan 2001 00:00:00 +0000\n").as_bytes(),
+            )
+            .unwrap();
+            should_run_gbp_dch(&tree, Path::new(""), update_changelog).unwrap()
+        };
+        use DebUpdateChangelog::*;
+        assert!(check("unstable", "Fix it.", Leave));
+        assert!(check("unstable", "Initial release.", Leave));
+        assert!(!check("UNRELEASED", "Initial release.", Leave));
+        assert!(!check("unstable", "Fix it.", Update));
+        assert!(!check("unstable", "Fix it.", Auto));
+    }
 
     fn failure(e: IterateBuildError) -> (String, String, Vec<String>) {
         let f = build_failure(e);

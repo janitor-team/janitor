@@ -9,11 +9,13 @@ use silver_platter::debian::codemod::{
     script_runner as debian_script_runner, CommandResult as DebianCommandResult,
     Error as DebianCodemodError,
 };
+use silver_platter::debian::{control_files_in_root, guess_update_changelog};
 use silver_platter::CommitPending;
 use std::collections::HashMap;
 use std::fs::File;
 
 use std::path::Path;
+use std::sync::OnceLock;
 
 pub const MAX_BUILD_ITERATIONS: usize = 50;
 
@@ -55,6 +57,23 @@ impl DebUpdateChangelog {
                 );
                 DebUpdateChangelog::Auto
             }
+        }
+    }
+
+    /// Turn `Auto` into `Leave` if the changelog appears to be generated from
+    /// the VCS history.
+    fn detect(self, tree: &dyn WorkingTree, subpath: &Path) -> Self {
+        if self != Self::Auto {
+            return self;
+        }
+        let debian_path = if control_files_in_root(tree, subpath) {
+            subpath.to_owned()
+        } else {
+            subpath.join("debian")
+        };
+        match guess_update_changelog(tree, &debian_path) {
+            Some(guess) if !guess.update_changelog => Self::Leave,
+            _ => self,
         }
     }
 }
@@ -246,6 +265,8 @@ pub fn build_from_config(
 pub struct DebianTarget {
     env: HashMap<String, String>,
     committer: Option<String>,
+    /// What to do with the changelog, going by the tree before any changes.
+    detected_update_changelog: OnceLock<DebUpdateChangelog>,
     update_changelog: DebUpdateChangelog,
 }
 
@@ -256,8 +277,19 @@ impl DebianTarget {
         Self {
             env,
             update_changelog,
+            detected_update_changelog: OnceLock::new(),
             committer,
         }
+    }
+
+    /// The environment for codemods and builds, including what was detected
+    /// about the changelog.
+    fn detected_env(&self) -> HashMap<String, String> {
+        let mut env = self.env.clone();
+        if self.detected_update_changelog.get() == Some(&DebUpdateChangelog::Leave) {
+            env.insert("DEB_UPDATE_CHANGELOG".to_string(), "leave".to_string());
+        }
+        env
     }
 }
 
@@ -273,8 +305,14 @@ impl crate::Target for DebianTarget {
         output_directory: &std::path::Path,
         config: &crate::BuildConfig,
     ) -> Result<serde_json::Value, WorkerFailure> {
-        build_from_config(local_tree, subpath, output_directory, config, &self.env)
-            .map(|r| serde_json::to_value(r).unwrap())
+        build_from_config(
+            local_tree,
+            subpath,
+            output_directory,
+            config,
+            &self.detected_env(),
+        )
+        .map(|r| serde_json::to_value(r).unwrap())
     }
 
     fn validate(
@@ -294,15 +332,18 @@ impl crate::Target for DebianTarget {
         log_directory: &std::path::Path,
         resume_metadata: Option<&serde_json::Value>,
     ) -> Result<Box<dyn silver_platter::CodemodResult>, WorkerFailure> {
+        let update_changelog = *self
+            .detected_update_changelog
+            .get_or_init(|| self.update_changelog.detect(local_tree, subpath));
         debian_make_changes(
             local_tree,
             subpath,
             argv,
-            self.env.clone(),
+            self.detected_env(),
             log_directory,
             resume_metadata,
             self.committer.as_deref(),
-            self.update_changelog,
+            update_changelog,
         )
         .map(|x| Box::new(x) as Box<dyn silver_platter::CodemodResult>)
     }
@@ -453,6 +494,77 @@ mod tests {
             Some("Joe Example <joe@example.com>".to_string())
         );
         assert_eq!(target.update_changelog, DebUpdateChangelog::Auto);
+    }
+
+    /// Returns the changelog behaviour that a codemod is told, and that the build uses.
+    fn make_changes_with_gbp_conf(
+        update_changelog: &str,
+        gbp_conf: &str,
+    ) -> (String, DebUpdateChangelog) {
+        let td = tempfile::tempdir().unwrap();
+        let tree = empty_tree(&td);
+        tree.mkdir(Path::new("debian")).unwrap();
+        for (path, contents) in [
+            (
+                "debian/changelog",
+                "foo (0.1) unstable; urgency=low\n\n  * Fix it.\n\n -- Joe Example <joe@example.com>  Mon, 01 Jan 2001 00:00:00 +0000\n",
+            ),
+            ("debian/gbp.conf", gbp_conf),
+        ] {
+            tree.put_file_bytes_non_atomic(Path::new(path), contents.as_bytes())
+                .unwrap();
+            tree.add(&[Path::new(path)]).unwrap();
+        }
+        tree.build_commit()
+            .message("Initial commit")
+            .committer("Joe Example <joe@example.com>")
+            .commit()
+            .unwrap();
+        let output_directory = td.path().join("output");
+        std::fs::create_dir(&output_directory).unwrap();
+        let target = DebianTarget::new(maplit::hashmap! {
+            "COMMITTER".to_string() => "Joe Example <joe@example.com>".to_string(),
+            "DEB_UPDATE_CHANGELOG".to_string() => update_changelog.to_string(),
+        });
+        // The tree no longer looks like the changelog is generated afterwards
+        let result = target
+            .make_changes(
+                &tree,
+                Path::new(""),
+                &[
+                    "sh",
+                    "-c",
+                    "echo > debian/gbp.conf; echo -n $DEB_UPDATE_CHANGELOG",
+                ],
+                &output_directory,
+                None,
+            )
+            .unwrap();
+        (
+            result.description().unwrap(),
+            DebUpdateChangelog::from_env(&target.detected_env()),
+        )
+    }
+
+    #[test]
+    fn test_detect_update_changelog() {
+        let dch = "[dch]\nfull = True\n";
+        assert_eq!(
+            make_changes_with_gbp_conf("auto", dch),
+            ("leave".to_string(), DebUpdateChangelog::Leave)
+        );
+        assert_eq!(
+            make_changes_with_gbp_conf("auto", ""),
+            ("auto".to_string(), DebUpdateChangelog::Auto)
+        );
+        assert_eq!(
+            make_changes_with_gbp_conf("update", dch),
+            ("update".to_string(), DebUpdateChangelog::Update)
+        );
+        assert_eq!(
+            make_changes_with_gbp_conf("leave", ""),
+            ("leave".to_string(), DebUpdateChangelog::Leave)
+        );
     }
 
     #[test]
