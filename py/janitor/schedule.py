@@ -483,7 +483,7 @@ async def main_async():
     )
     parser.add_argument(
         "--dry-run",
-        help="Create branches but don't push or propose anything",
+        help="Only log what would be scheduled",
         action="store_true",
         default=False,
     )

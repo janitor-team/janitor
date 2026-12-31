@@ -5,7 +5,7 @@ use std::time::Instant;
 #[derive(Parser)]
 struct Args {
     #[clap(long)]
-    /// Create branches but don't push or propose anything.
+    /// Only log what would be scheduled.
     dry_run: bool,
 
     #[clap(long)]
@@ -32,7 +32,7 @@ struct Args {
     requester: Option<String>,
 
     #[clap(long)]
-    /// Refresh the queue.
+    /// Start runs from scratch, rather than from the branch already proposed.
     refresh: bool,
 
     #[clap(flatten)]
