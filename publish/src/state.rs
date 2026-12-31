@@ -24,6 +24,7 @@ pub async fn store_publish(
     result_code: &str,
     description: Option<&str>,
     merge_proposal_url: Option<&Url>,
+    rate_limit_bucket: Option<&str>,
     publish_id: Option<&PublishId>,
     requester: Option<&str>,
     run_id: Option<&RunId>,
@@ -34,11 +35,12 @@ pub async fn store_publish(
         if let Some(merge_proposal_url) = merge_proposal_url {
             assert_eq!(mode, Mode::Propose);
             sqlx::query(
-                "INSERT INTO merge_proposal (url, status, revision, last_scanned,  target_branch_url, codebase) VALUES ($1, 'open', $2, NOW(), $3, $4) ON CONFLICT (url) DO UPDATE SET revision = EXCLUDED.revision, last_scanned = EXCLUDED.last_scanned, target_branch_url = EXCLUDED.target_branch_url, codebase = EXCLUDED.codebase")
+                "INSERT INTO merge_proposal (url, status, revision, last_scanned, target_branch_url, codebase, rate_limit_bucket) VALUES ($1, 'open', $2, NOW(), $3, $4, $5) ON CONFLICT (url) DO UPDATE SET revision = EXCLUDED.revision, last_scanned = EXCLUDED.last_scanned, target_branch_url = EXCLUDED.target_branch_url, codebase = EXCLUDED.codebase, rate_limit_bucket = COALESCE(EXCLUDED.rate_limit_bucket, merge_proposal.rate_limit_bucket)")
             .bind(merge_proposal_url.to_string())
             .bind(revision.map(|r| r.to_string()))
             .bind(target_branch_url.map(|u| u.to_string()))
             .bind(codebase)
+            .bind(rate_limit_bucket)
             .execute(&mut *tx)
             .await?;
         } else {
