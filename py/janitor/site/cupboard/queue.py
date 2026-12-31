@@ -43,36 +43,35 @@ def get_processing(answer: dict[str, Any]) -> Iterator[dict[str, Any]]:
 
 
 async def iter_queue_items_with_last_run(
-    db: asyncpg.pool.Pool, queue: Queue, limit: int, offset: int = 0
+    conn: asyncpg.Connection, queue: Queue, limit: int, offset: int = 0
 ):
-    async with db.acquire() as conn:
-        items = []
-        qs = []
-        vals = []
-        async for item in queue.iter_queue(limit=limit, offset=offset):
-            items.append(item)
-            vals.append(item.codebase)
-            vals.append(item.campaign)
-            qs.append(f"(codebase = ${len(vals) - 1} AND campaign = ${len(vals)})")
+    items = []
+    qs = []
+    vals = []
+    async for item in queue.iter_queue(limit=limit, offset=offset):
+        items.append(item)
+        vals.append(item.codebase)
+        vals.append(item.campaign)
+        qs.append(f"(codebase = ${len(vals) - 1} AND campaign = ${len(vals)})")
 
-        runs = {}
-        if qs:
-            for row in await conn.fetch(
-                "SELECT codebase, campaign, id, result_code, failure_transient FROM last_runs "
-                "WHERE ({})".format(" OR ".join(qs)),
-                *vals,
-            ):
-                runs[(row["codebase"], row["campaign"])] = dict(row)
+    runs = {}
+    if qs:
+        for row in await conn.fetch(
+            "SELECT codebase, campaign, id, result_code, failure_transient FROM last_runs "
+            "WHERE ({})".format(" OR ".join(qs)),
+            *vals,
+        ):
+            runs[(row["codebase"], row["campaign"])] = dict(row)
 
     for item in items:
         yield (item, runs.get((item.codebase, item.campaign)))
 
 
 async def get_queue(
-    db: asyncpg.pool.Pool, queue: Queue, limit: int, offset: int = 0
+    conn: asyncpg.Connection, queue: Queue, limit: int, offset: int = 0
 ) -> AsyncIterator[tuple[QueueItem, Any, str]]:
     async for queue_item, row in iter_queue_items_with_last_run(
-        db, queue, limit=limit, offset=offset
+        conn, queue, limit=limit, offset=offset
     ):
         command = shlex.split(queue_item.command)
         while command and "=" in command[0]:
@@ -111,7 +110,7 @@ async def write_queue(
     async with db.acquire() as conn:
         queue = Queue(conn)
         return {
-            "queue": [x async for x in get_queue(db, queue, limit, offset)],
+            "queue": [x async for x in get_queue(conn, queue, limit, offset)],
             "buckets": await queue.get_buckets(),
             "active_queue_ids": active_queue_ids,
             "processing": processing,
