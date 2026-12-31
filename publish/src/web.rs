@@ -1198,17 +1198,12 @@ async fn consider(State(state): State<Arc<AppState>>, Path(id): Path<RunId>) -> 
         // push_limit so operators can bypass the global push budget.
         // The bulk /autopublish path still respects it.
         if let Err(e) = crate::consider_publish_run(
-            &state.conn,
-            state.config,
-            &state.publish_worker,
-            &state.vcs_managers,
-            &state.bucket_rate_limiter,
+            &state,
             &run,
             rate_limit_bucket.as_deref(),
             unpublished_branches.as_slice(),
             &command,
             None,
-            state.require_binary_diff,
         )
         .await
         {
@@ -1663,12 +1658,7 @@ async fn publish(
         let role_owned = role.clone();
         let publish_id_owned = publish_id.clone();
         tokio::spawn(async move {
-            let campaign_config = match state
-                .config
-                .campaign
-                .iter()
-                .find(|c| c.name() == run.campaign)
-            {
+            let campaign_config = match state.config.get_campaign(&run.campaign) {
                 Some(c) => c,
                 None => {
                     log::warn!("publish handler: no campaign config for {}", run.campaign);
@@ -2010,19 +2000,7 @@ async fn check_stragglers(
 )]
 async fn scan(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     async fn scan(state: Arc<AppState>) {
-        crate::check_existing(
-            state.conn.clone(),
-            state.redis.clone(),
-            state.config,
-            &state.publish_worker,
-            &state.bucket_rate_limiter,
-            state.forge_rate_limiter.clone(),
-            &state.vcs_managers,
-            state.modify_mp_limit,
-            state.unexpected_mp_limit,
-            &state.http_client,
-        )
-        .await;
+        crate::check_existing(&state).await;
     }
 
     tokio::spawn(scan(state));
@@ -2197,12 +2175,9 @@ async fn autopublish(
     axum::extract::Query(query): axum::extract::Query<AutopublishQuery>,
 ) -> impl IntoResponse {
     let push_limit = query.push_limit.or(state.push_limit);
-    let require_binary_diff = state.require_binary_diff;
     let state_for_task = state.clone();
     tokio::spawn(async move {
-        if let Err(e) =
-            crate::publish_pending_ready(state_for_task, push_limit, require_binary_diff).await
-        {
+        if let Err(e) = crate::publish_pending_ready(state_for_task, push_limit).await {
             log::warn!("publish_pending_ready failed: {}", e);
         }
     });
@@ -2805,19 +2780,14 @@ async fn render_proposal<T: Send + 'static>(
                 ..Default::default()
             })
         })?;
-    let campaign_config = state
-        .config
-        .campaign
-        .iter()
-        .find(|c| c.name() == run.campaign)
-        .ok_or_else(|| {
-            not_found(NotFoundResponse {
-                reason: "No such campaign".to_string(),
-                name: Some(run.campaign.to_string()),
-                run_id: Some(id.clone()),
-                ..Default::default()
-            })
-        })?;
+    let campaign_config = state.config.get_campaign(&run.campaign).ok_or_else(|| {
+        not_found(NotFoundResponse {
+            reason: "No such campaign".to_string(),
+            name: Some(run.campaign.to_string()),
+            run_id: Some(id.clone()),
+            ..Default::default()
+        })
+    })?;
     let role = query
         .role
         .map_or_else(|| "main".to_string(), Role::into_string);
