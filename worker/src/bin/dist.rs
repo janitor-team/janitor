@@ -1,4 +1,6 @@
 use breezyshim::error::Error as BrzError;
+use buildlog_consultant::problems::common::MissingCommand;
+use buildlog_consultant::Problem;
 use clap::Parser;
 use ognibuild::analyze::AnalyzedError;
 use ognibuild::buildsystem::Error;
@@ -54,6 +56,8 @@ struct Args {
 struct DistFailure {
     result_code: String,
     description: String,
+    /// What the problem is about, such as the name of a missing dependency.
+    details: Option<serde_json::Value>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -68,6 +72,15 @@ fn failure(kind: &str, description: &str) -> DistError {
     DistError::Failure(DistFailure {
         result_code: kind.to_string(),
         description: description.to_string(),
+        details: None,
+    })
+}
+
+fn problem_failure(problem: &dyn Problem) -> DistError {
+    DistError::Failure(DistFailure {
+        result_code: problem.kind().to_string(),
+        description: problem.to_string(),
+        details: Some(problem.json()),
     })
 }
 
@@ -76,6 +89,7 @@ fn session_failure(e: ognibuild::session::Error) -> DistError {
     DistError::Failure(DistFailure {
         result_code: failure.code,
         description: failure.description,
+        details: failure.details,
     })
 }
 
@@ -86,7 +100,7 @@ fn apt_failure(e: ognibuild::debian::apt::Error) -> DistError {
         Error::Session(e) => session_failure(e),
         Error::Detailed {
             error: Some(error), ..
-        } => failure(error.kind().as_ref(), &error.to_string()),
+        } => problem_failure(&*error),
         Error::FileSearch(e) => failure("file-search-error", &format!("{:?}", e)),
         Error::Unidentified {
             lines, secondary, ..
@@ -199,7 +213,7 @@ fn run(args: Args) -> Result<(), DistError> {
                     error
                 );
                 if args.require_declared {
-                    return Err(failure(error.kind().as_ref(), &error.to_string()));
+                    return Err(problem_failure(&*error));
                 }
                 (None, None)
             }
@@ -290,16 +304,13 @@ fn run(args: Args) -> Result<(), DistError> {
             }
         }
         Err(Error::Error(AnalyzedError::Detailed { error, .. })) => {
-            return Err(failure(error.kind().as_ref(), &error.to_string()));
+            return Err(problem_failure(&*error));
         }
         Err(Error::Error(AnalyzedError::IoError(e))) => {
             return Err(failure("io-error", &e.to_string()));
         }
         Err(Error::Error(AnalyzedError::MissingCommandError { command })) => {
-            return Err(failure(
-                "missing-command",
-                &format!("Missing command: {}", command),
-            ));
+            return Err(problem_failure(&MissingCommand { command }));
         }
         Err(Error::Other(e)) => {
             return Err(failure("other", &format!("Unknown error: {}", e)));
@@ -316,4 +327,42 @@ fn run(args: Args) -> Result<(), DistError> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use buildlog_consultant::problems::common::MissingRPackage;
+
+    #[test]
+    fn test_problem_failure() {
+        assert_eq!(
+            DistError::Failure(DistFailure {
+                result_code: "missing-r-package".to_string(),
+                description: "Missing R package: treeio".to_string(),
+                details: Some(serde_json::json!({
+                    "package": "treeio",
+                    "minimum_version": null,
+                })),
+            }),
+            problem_failure(&MissingRPackage::simple("treeio"))
+        );
+    }
+
+    #[test]
+    fn test_report_missing_command() {
+        let DistError::Failure(failure) = problem_failure(&MissingCommand {
+            command: "quarto".to_string(),
+        }) else {
+            panic!("not a failure");
+        };
+        assert_eq!(
+            serde_json::json!({
+                "result_code": "command-missing",
+                "description": "Missing command: quarto",
+                "details": {"command": "quarto"},
+            }),
+            serde_json::to_value(&failure).unwrap()
+        );
+    }
 }
