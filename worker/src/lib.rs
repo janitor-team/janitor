@@ -1050,6 +1050,7 @@ pub async fn process_single_item(
     let assignment_ = assignment.clone();
 
     let output_directory_ = output_directory.path().to_path_buf();
+    state.write().unwrap().output_directory = Some(output_directory_.clone());
 
     let metadata = match tokio::task::spawn_blocking(move || {
         let mut metadata = Metadata {
@@ -1153,7 +1154,11 @@ pub async fn process_single_item(
 
     let result = client
         .upload_results(&assignment.id, &metadata, Some(output_directory.path()))
-        .await?;
+        .await;
+
+    // The directory is removed on return.
+    state.write().unwrap().output_directory = None;
+    let result = result?;
 
     log::info!("Results uploaded");
 
@@ -1256,6 +1261,85 @@ fn push_error_to_worker_failure(e: BrzError, stage: Vec<String>) -> WorkerFailur
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[serial]
+    async fn output_directory_is_available_during_the_run() {
+        use axum::{routing::post, Json, Router};
+
+        let state = std::sync::Arc::new(std::sync::RwLock::new(AppState::default()));
+        let td = tempfile::tempdir().unwrap();
+        let assignment = serde_json::json!({
+            "id": "run-1",
+            "queue_id": 1,
+            "campaign": "lintian-fixes",
+            "codebase": "foo",
+            "force-build": false,
+            "branch": {
+                "cached_url": null,
+                "vcs_type": "git",
+                "url": Url::from_file_path(td.path().join("missing")).unwrap(),
+                "subpath": "",
+                "additional_colocated_branches": [],
+                "default-empty": false,
+            },
+            "resume": null,
+            "target_repository": {"url": "https://example.invalid/"},
+            "skip-setup-validation": false,
+            "codemod": {"command": "true", "environment": {}},
+            "env": {},
+            "build": {"config": {}, "environment": {}, "target": "generic"},
+        });
+        // The logs that are there while the runner takes the result.
+        let logs = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let app = Router::new()
+            .route(
+                "/active-runs",
+                post(move || async move { (axum::http::StatusCode::CREATED, Json(assignment)) }),
+            )
+            .route(
+                "/active-runs/{run_id}/finish",
+                post({
+                    let (state, logs) = (state.clone(), logs.clone());
+                    move |_body: axum::body::Bytes| async move {
+                        let directory = state.read().unwrap().output_directory.clone();
+                        *logs.lock().unwrap() =
+                            directory.map(|directory| directory.join("worker.log").exists());
+                        Json(serde_json::json!({
+                            "id": "run-1",
+                            "filenames": [],
+                            "logs": [],
+                            "artifacts": [],
+                            "result": null,
+                        }))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/", listener.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client =
+            crate::client::Client::new(base_url, crate::client::Credentials::None, "test").unwrap();
+
+        let result = process_single_item(
+            &client,
+            None,
+            "node",
+            None,
+            None,
+            None,
+            false,
+            Some(td.path()),
+            state.clone(),
+        )
+        .await;
+        assert!(result.is_ok());
+
+        assert_eq!(*logs.lock().unwrap(), Some(true));
+        assert_eq!(state.read().unwrap().output_directory, None);
+    }
 
     /// A codemod that adds a file and says what it did. Changes that are
     /// left uncommitted without a description can not be committed.
