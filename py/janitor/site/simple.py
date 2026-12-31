@@ -37,14 +37,20 @@ from .. import CODEBASE_REGEX, state, tracing
 from ..config import Config
 from ..vcs import VcsManager, get_vcs_managers_from_config
 from . import (
+    CHUNK_SIZE,
     DEFAULT_SITE_TITLE,
     TEMPLATE_ENV,
-    read_run_log,
+    open_run_log,
     stream_body,
     template_loader,
 )
 from .api_tokens import setup_api_tokens
-from .common import html_template, log_response, render_template_for_request
+from .common import (
+    html_template,
+    log_response,
+    read_log_head,
+    render_template_for_request,
+)
 from .openid import setup_openid
 from .pubsub import Topic, pubsub_handler
 from .service import (
@@ -252,13 +258,23 @@ async def handle_result_file(request):
         if not re.match("^[+a-z0-9\\.]+$", filename) or len(filename) < 3:
             raise web.HTTPNotFound(text=f"No log file {filename} for run {run_id}")
 
-        log = await read_run_log(request, run_id, filename)
         run_url = request.app.router["generic-run"].url_for(
             campaign=request.match_info["campaign"],
             codebase=request.match_info["pkg"],
             run_id=run_id,
         )
-        return await log_response(request, log, run_id, filename, run_url)
+        async with open_run_log(request, run_id, filename) as resp:
+            chunks = resp.content.iter_chunked(CHUNK_SIZE)
+            head = await read_log_head(request, chunks)
+            return await log_response(
+                request,
+                head,
+                chunks,
+                run_id,
+                filename,
+                run_url,
+                content_length=resp.content_length,
+            )
     else:
         return await serve_artifact(request, run_id, filename)
 
@@ -291,7 +307,7 @@ async def serve_artifact(request, run_id, filename):
             )
             if resp.content_length is not None:
                 response.content_length = resp.content_length
-            await stream_body(request, response, resp)
+            await stream_body(request, response, resp.content.iter_chunked(CHUNK_SIZE))
             return response
     except ClientConnectorError as e:
         logging.warning(

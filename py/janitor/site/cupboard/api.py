@@ -48,10 +48,12 @@ from janitor import CAMPAIGN_REGEX, utcnow, version_string
 
 from ... import tracing
 from .. import (
+    CHUNK_SIZE,
     check_admin,
     check_logged_in,
     hide_private_worker_links,
     is_qa_reviewer,
+    stream_body,
     worker_link_is_global,
 )
 from ..api import (
@@ -806,17 +808,17 @@ async def handle_runner_log(request):
     with span.new_child("runner:log"):
         url = URL(request.app["runner_url"]) / "log" / run_id / filename
         try:
-            async with request.app["http_client_session"].get(url) as resp:
-                body = await resp.read()
-                return web.Response(
-                    body=body, status=resp.status, content_type="text/plain"
-                )
-        except ContentTypeError as e:
-            return web.Response(text=f"runner returned error {e}", status=400)
+            resp = await request.app["http_client_session"].get(url)
         except ClientConnectorError:
             return web.Response(text="unable to contact runner", status=502)
         except asyncio.TimeoutError:
             return web.Response(text="timeout contacting runner", status=502)
+        async with resp:
+            response = web.StreamResponse(status=resp.status)
+            response.content_type = "text/plain"
+            response.content_length = resp.content_length
+            await stream_body(request, response, resp.content.iter_chunked(CHUNK_SIZE))
+            return response
 
 
 class PublishDetailsSchema(Schema):

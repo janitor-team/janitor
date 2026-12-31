@@ -629,7 +629,11 @@ async def test_run_logs(aiohttp_client, db):
     ]
 
 
-async def test_run_log_is_streamed(aiohttp_client, db):
+@pytest.mark.parametrize(
+    "path",
+    ["/api/run/r1/logs/worker.log", "/cupboard/api/active-runs/r1/log/worker.log"],
+)
+async def test_run_log_is_streamed(aiohttp_client, db, path):
     first_part_received = asyncio.Event()
 
     async def handle_log(request):
@@ -647,7 +651,7 @@ async def test_run_log_is_streamed(aiohttp_client, db):
         aiohttp_client, db, runner_url=str(runner_client.make_url("/"))
     )
 
-    resp = await asyncio.wait_for(client.get("/api/run/r1/logs/worker.log"), 10)
+    resp = await asyncio.wait_for(client.get(path), 10)
     assert await asyncio.wait_for(resp.content.readline(), 10) == b"first\n"
     first_part_received.set()
     assert await resp.read() == b"second\n"

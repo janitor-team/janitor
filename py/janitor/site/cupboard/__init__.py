@@ -50,6 +50,7 @@ from ..common import (
     html_template,
     log_response,
     page_links,
+    read_log_head,
 )
 from ..pkg import MergeProposalUserUrlResolver
 from ..setup import setup_postgres
@@ -671,7 +672,7 @@ async def handle_result_file(request):
             logfile = await request.app["logfile_manager"].get_log(
                 codebase, run_id, filename
             )
-            log = await logfile.read()
+            head = await read_log_head(request, logfile)
         except FileNotFoundError as e:
             raise web.HTTPNotFound(
                 text=f"No log file {filename} for run {run_id}"
@@ -684,7 +685,7 @@ async def handle_result_file(request):
         run_url = request.app.router["cupboard-run"].url_for(
             codebase=codebase, run_id=run_id
         )
-        return await log_response(request, log, run_id, filename, run_url)
+        return await log_response(request, head, logfile, run_id, filename, run_url)
     else:
         try:
             f = await request.app["artifact_manager"].get_artifact(run_id, filename)
