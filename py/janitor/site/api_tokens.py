@@ -25,7 +25,7 @@ async def api_token_middleware(request, handler):
         and authorization.startswith("Bearer ")
         and request["user"] is None
     ):
-        async with request.app["pool"].acquire() as conn:
+        async with request.config_dict["pool"].acquire() as conn:
             row = await conn.fetchrow(
                 "SELECT userinfo, expires_at < NOW() AS expired "
                 "FROM site_api_token WHERE hash = $1",
@@ -46,7 +46,7 @@ async def handle_token_create(request):
     if days not in TOKEN_DAYS:
         raise web.HTTPBadRequest(text=f"days must be one of {', '.join(TOKEN_DAYS)}")
     token = secrets.token_urlsafe(32)
-    async with request.app["pool"].acquire() as conn:
+    async with request.config_dict["pool"].acquire() as conn:
         expires_at = await conn.fetchval(
             "INSERT INTO site_api_token (hash, owner, userinfo, expires_at) "
             "VALUES ($1, $2, $3, NOW() + make_interval(days => $4)) "
@@ -69,7 +69,7 @@ async def handle_token_create(request):
 
 async def handle_token_list(request):
     check_logged_in(request)
-    async with request.app["pool"].acquire() as conn:
+    async with request.config_dict["pool"].acquire() as conn:
         rows = await conn.fetch(
             "SELECT hash, created, expires_at FROM site_api_token "
             "WHERE owner = $1 AND expires_at > NOW() ORDER BY created",
@@ -95,7 +95,7 @@ async def handle_token_list(request):
 
 async def handle_token_delete(request):
     check_logged_in(request)
-    async with request.app["pool"].acquire() as conn:
+    async with request.config_dict["pool"].acquire() as conn:
         status = await conn.execute(
             "DELETE FROM site_api_token WHERE hash = $1 AND owner = $2",
             request.match_info["hash"],
