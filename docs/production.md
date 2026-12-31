@@ -97,7 +97,7 @@ on its own `--public-port`:
 - `/dists/`: `janitor-archive` (9915 by default), if serving the Debian apt
   archive
 - `/runner/`: `janitor-runner` (9919 by default), if workers connect through
-  the proxy
+  the proxy, with e.g. `--base-url https://janitor.example.com/runner/`
 - `/`: `janitor-site` (8090 by default), for everything else
 
 With nginx:
@@ -123,8 +123,9 @@ location /dists/ {
     proxy_set_header Host $http_host;
 }
 
+# The trailing slash removes the /runner/ prefix, which the runner does not know.
 location /runner/ {
-    proxy_pass http://localhost:9919;
+    proxy_pass http://localhost:9919/;
     proxy_set_header Host $http_host;
 }
 
