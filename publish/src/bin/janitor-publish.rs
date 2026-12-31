@@ -303,13 +303,15 @@ async fn main() -> Result<(), i32> {
             })?;
 
         if let Some(prometheus) = args.prometheus.as_ref() {
-            janitor_service::metrics::push_to_gateway(
+            if let Err(e) = janitor_service::metrics::push_to_gateway(
                 prometheus,
                 "janitor.publish",
                 maplit::hashmap! {},
             )
             .await
-            .unwrap();
+            {
+                log::warn!("Failed to push metrics to {}: {}", prometheus, e);
+            }
         }
     } else {
         let queue = tokio::spawn(janitor_publish::process_queue_loop(

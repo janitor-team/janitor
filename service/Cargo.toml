@@ -23,5 +23,5 @@ url = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["macros", "net", "rt", "sync"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "test-util"] }
 tower = { workspace = true, features = ["util"] }
