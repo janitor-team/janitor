@@ -68,7 +68,9 @@ the results of each run to the runner. If the run was successful, the
 publisher may push or propose the change.
 
 The publisher is responsible for enforcing rate limiting, i.e. making sure
-that there are no more than X pull requests open per maintainer.
+that there are no more than X pull requests open per rate limit bucket. The
+publish policy of a candidate sets its bucket, e.g. one for each maintainer.
+There is no limit for candidates without a bucket.
 
 See the pages in [docs/](docs/) and the various files in ``devnotes/`` for
 details.
