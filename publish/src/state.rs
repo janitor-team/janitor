@@ -121,7 +121,7 @@ pub(crate) async fn already_published(
 ) -> Result<bool, sqlx::Error> {
     let modes = modes.iter().map(|m| m.to_string()).collect::<Vec<_>>();
     let row = sqlx::query(
-        "SELECT * FROM publish WHERE mode = ANY($1::publish_mode[]) AND revision = $2 AND target_branch_url = $3 AND branch_name = $4").bind(modes).bind(revision.to_string()).bind(target_branch_url.to_string()).bind(branch_name).fetch_optional(conn).await?;
+        "SELECT * FROM publish WHERE mode = ANY($1::publish_mode[]) AND revision = $2 AND target_branch_url = $3 AND branch_name = $4 AND result_code IN ('success', 'nothing-to-do')").bind(modes).bind(revision.to_string()).bind(target_branch_url.to_string()).bind(branch_name).fetch_optional(conn).await?;
     Ok(row.is_some())
 }
 
