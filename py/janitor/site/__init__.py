@@ -17,7 +17,7 @@
 import asyncio
 import html
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterable, AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Optional
 
@@ -27,6 +27,8 @@ from yarl import URL
 
 from janitor import utcnow
 from janitor.vcs import RemoteBzrVcsManager, RemoteGitVcsManager
+
+CHUNK_SIZE = 64 * 1024
 
 BUG_ERROR_RESULT_CODES = [
     "worker-failure",
@@ -321,19 +323,18 @@ async def open_run_log(
         raise web.HTTPBadGateway(text="unable to contact runner") from e
 
 
-async def read_run_log(request: web.Request, run_id: str, filename: str) -> bytes:
-    """Read a log file of a run from the runner."""
-    async with open_run_log(request, run_id, filename) as resp:
-        return await resp.read()
-
-
 async def stream_body(
-    request: web.Request, response: web.StreamResponse, resp: ClientResponse
+    request: web.Request,
+    response: web.StreamResponse,
+    chunks: AsyncIterable[bytes],
+    *,
+    head: bytes = b"",
 ) -> None:
-    """Send response with the body of resp, or just its headers for HEAD."""
+    """Send response with head and chunks as body, or just its headers for HEAD."""
     await response.prepare(request)
     if request.method != "HEAD":
-        async for chunk in resp.content.iter_chunked(64 * 1024):
+        await response.write(head)
+        async for chunk in chunks:
             await response.write(chunk)
     await response.write_eof()
 
@@ -347,7 +348,7 @@ async def serve_run_log(
         response.content_type = "text/plain"
         response.charset = "utf-8"
         response.content_length = resp.content_length
-        await stream_body(request, response, resp)
+        await stream_body(request, response, resp.content.iter_chunked(CHUNK_SIZE))
         return response
 
 

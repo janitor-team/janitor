@@ -1299,6 +1299,7 @@ async def test_result_file_log_page_size_limit(
     assert resp.status == 200
     assert resp.content_type == "text/plain"
     assert await resp.text() == "1234567890\n"
+    assert await resp.text() == "1234567890\n"
 
 
 async def test_api_swagger_documents_all_routes(aiohttp_client, db):

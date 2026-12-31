@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from collections.abc import AsyncIterable
 from datetime import datetime, timedelta
 from typing import Any, Optional
 
@@ -21,6 +22,7 @@ from janitor.site import (
     format_debdiff_error,
     forward_backend_status,
     get_archive_diff,
+    stream_body,
     update_vars_from_request,
 )
 from janitor.vcs import VcsRequestFailed
@@ -521,13 +523,7 @@ async def render_template_for_request(templatename, request, vs: dict[str, Any])
 MAX_LOG_PAGE_SIZE = 2 * 1024 * 1024
 
 
-async def log_response(
-    request: web.Request, log: bytes, run_id: str, filename: str, run_url: URL
-) -> web.Response:
-    """Return a run log as plain text, or as a page when the client prefers HTML.
-
-    Logs bigger than MAX_LOG_PAGE_SIZE are always plain text.
-    """
+def _prefers_html(request: web.Request) -> bool:
     best_match = mimeparse.best_match(
         ["text/html", "text/plain"], request.headers.get("Accept", "*/*")
     )
@@ -535,12 +531,47 @@ async def log_response(
         raise web.HTTPNotAcceptable(
             text="Acceptable content types: text/html, text/plain"
         )
-    if best_match == "text/html" and len(log) <= MAX_LOG_PAGE_SIZE:
+    return best_match == "text/html"
+
+
+async def read_log_head(request: web.Request, chunks: AsyncIterable[bytes]) -> bytes:
+    """Read the part of a run log that log_response needs before it can answer.
+
+    That is all of the log if it is sent as a page.
+    """
+    limit = MAX_LOG_PAGE_SIZE if _prefers_html(request) else 0
+    head = bytearray()
+    async for chunk in chunks:
+        head += chunk
+        if len(head) > limit:
+            break
+    return bytes(head)
+
+
+async def log_response(
+    request: web.Request,
+    head: bytes,
+    chunks: AsyncIterable[bytes],
+    run_id: str,
+    filename: str,
+    run_url: URL,
+    *,
+    content_length: Optional[int] = None,
+) -> web.StreamResponse:
+    """Send a run log as plain text, or as a page when the client prefers HTML.
+
+    Logs bigger than MAX_LOG_PAGE_SIZE are always plain text.
+
+    Args:
+      head: Start of the log, from read_log_head
+      chunks: Rest of the log
+    """
+    if _prefers_html(request) and len(head) <= MAX_LOG_PAGE_SIZE:
         text = await render_template_for_request(
             "log.html",
             request,
             {
-                "log": log.decode("utf-8", "replace"),
+                "log": head.decode("utf-8", "replace"),
                 "run_id": run_id,
                 "filename": filename,
                 "run_url": run_url,
@@ -549,6 +580,9 @@ async def log_response(
         return web.Response(
             text=text, content_type="text/html", headers={"Vary": "Accept"}
         )
-    return web.Response(
-        body=log, content_type="text/plain", charset="utf-8", headers={"Vary": "Accept"}
-    )
+    response = web.StreamResponse(headers={"Vary": "Accept"})
+    response.content_type = "text/plain"
+    response.charset = "utf-8"
+    response.content_length = content_length
+    await stream_body(request, response, chunks, head=head)
+    return response
