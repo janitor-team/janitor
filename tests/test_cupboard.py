@@ -639,6 +639,20 @@ async def test_run_page_log_links(aiohttp_client, aiohttp_server, db, tmp_path):
         for a in soup.find_all("a", href=["worker.log", "codemod.log"])
     ] == [("worker.log", True), ("codemod.log", False)]
 
+    # The log of a failed run is shown next to its merge command, too.
+    log = tmp_path / "foo" / "somerun" / "worker.log"
+    log.parent.mkdir(parents=True)
+    log.write_text("worker crashed\n")
+    async with db.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO new_result_branch (run_id, role, remote_name, base_revision, "
+            "revision) VALUES ('somerun', 'main', 'main', 'a', 'b')"
+        )
+    resp = await client.get("/cupboard/c/foo/somerun/")
+    assert resp.status == 200
+    soup = BeautifulSoup(await resp.text(), "html.parser")
+    assert [pre.get_text() for pre in soup.select("pre#log")] == ["\nworker crashed\n"]
+
 
 async def test_codebase(aiohttp_client, db):
     client = await create_client(aiohttp_client, db)

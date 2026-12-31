@@ -90,23 +90,22 @@
             {% if campaign_name not in ('unchanged', 'control') %}
                 {{ merge_command(run.codebase, campaign_name, run.result_branches, vcs_type) }}
             {% endif %}
-        {% else %}
-            {% if result_code not in ('nothing-to-do', 'nothing-new-to-do', 'missing-control-file', 'unparseable-changelog', 'inconsistent-source-format', 'upstream-branch-unknown', 'requires-nested-tree-support', 'upstream-unsupported-vcs-svn', 'control-files-in-root', 'success') %}
-                {% if primary_log == 'codemod' %}
-                    {% with f = get_log(codemod_log_name) %}{{ include_console_log(f, id="log") }}{% endwith %}
-                {% elif primary_log == 'build' %}
-                    {% with f = get_log(build_log_name) %}
-                        {{ include_console_log(f, build_log_include_lines or (max(1, build_log_line_count) , None), build_log_highlight_lines, id="log") }}
-                    {% endwith %}
-                {% elif primary_log == 'dist' %}
-                    {% with f = get_log(dist_log_name) %}
-                        {{ include_console_log(f, dist_log_include_lines or (max(1, dist_log_line_count) , None), dist_log_highlight_lines, id="log") }}
-                    {% endwith %}
-                {% elif primary_log == 'worker' %}
-                    {% with f = get_log(worker_log_name) %}{{ include_console_log(f, id="log") }}{% endwith %}
-                {% else %}
-                    <!-- No logs to display :( -->
-                {% endif %}
+        {% endif %}
+        {% if result_code not in ('nothing-to-do', 'nothing-new-to-do', 'missing-control-file', 'unparseable-changelog', 'inconsistent-source-format', 'upstream-branch-unknown', 'requires-nested-tree-support', 'upstream-unsupported-vcs-svn', 'control-files-in-root', 'success') %}
+            {% if primary_log == 'codemod' %}
+                {% with f = get_log(codemod_log_name) %}{{ include_console_log(f, id="log") }}{% endwith %}
+            {% elif primary_log == 'build' %}
+                {% with f = get_log(build_log_name) %}
+                    {{ include_console_log(f, build_log_include_lines or (max(1, build_log_line_count) , None), build_log_highlight_lines, id="log") }}
+                {% endwith %}
+            {% elif primary_log == 'dist' %}
+                {% with f = get_log(dist_log_name) %}
+                    {{ include_console_log(f, dist_log_include_lines or (max(1, dist_log_line_count) , None), dist_log_highlight_lines, id="log") }}
+                {% endwith %}
+            {% elif primary_log == 'worker' %}
+                {% with f = get_log(worker_log_name) %}{{ include_console_log(f, id="log") }}{% endwith %}
+            {% else %}
+                <!-- No logs to display :( -->
             {% endif %}
         {% endif %}
         {% macro display_log_link(name, description) -%}
