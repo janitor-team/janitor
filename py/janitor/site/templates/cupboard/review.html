@@ -113,6 +113,10 @@
                         total_count = Math.max(total_count, reviewed_count + todo.length);
                         showProgress();
                         cb();
+                    },
+                    error: function(xhr) {
+                        console.log("Loading more runs failed: " + xhr.status + " " + xhr.statusText);
+                        $('#review-error').text('Could not load more runs to review. Please reload the page.');
                     }
                 });
             }
@@ -125,23 +129,28 @@
                 var run_url = $('#full-run-link').attr('href');
                 console.log("Submitting review " + verdict + " for run " + codebase + "/" + run_id);
                 disallowReview();
+                $('#review-error').empty();
                 $.ajax('/cupboard/api/run/' + run_id, {
                     type: "POST",
                     data: {
                         'verdict': verdict,
                         'review-comment': comment
                     },
-                    error: function() {
+                    error: function(xhr) {
                         $('.review-button').prop('disabled', false);
+                        console.log("Saving review failed: " + xhr.status + " " + xhr.statusText);
+                        if (xhr.status == 401) {
+                        {% if user %}
+                            var login = $('<a>').attr('href', '/login?url=' + encodeURIComponent(window.location.href)).text('log in again');
+                            $('#review-error').text('Could not save your review. Please ').append(login, '.');
+                        {% else %}
+                            window.location.replace("/login?url=" + encodeURI(window.location.href));
+                        {% endif %}
+                        } else {
+                            $('#review-error').text('Could not save your review. Please try again.');
+                        }
                     },
                     statusCode: {
-                       401: function() {
-                       {% if user %}
-                           alert('failed to submit review: not authorized');
-                       {% else %}
-                           window.location.replace("/login?url=" + encodeURI(window.location.href));
-                       {% endif %}
-                       },
                        200: function() {
                            reviewed_count++;
                            showProgress();
@@ -154,10 +163,7 @@
                                 loadNewJob();
                            }
                            document.getElementById('review').scrollIntoView();
-                       },
-                       500: function(response) {
-			   alert('500 error submitting review: ' + response.responseText);
-		       }
+                       }
                     }
                 });
             }
@@ -194,6 +200,7 @@
                    value="Abstain"
                    accesskey="n"
                    onclick="submitReview(this, 'abstained')" />
+            <span id="review-error" role="alert"></span>
             <input type="hidden"
                    name="required_only"
                    value="{{ 'true' if required_only else 'false' }}" />
