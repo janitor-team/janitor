@@ -141,11 +141,11 @@ utoipa = ["dep:utoipa", "janitor-types/utoipa"]
 # TODO(jelmer): Drop once there are releases of these with the fixes from these
 # branches. Crates can't be built without the first two.
 [patch."https://github.com/jelmer/ognibuild"]
-ognibuild = { git = "http://[2a01:348:125:8::5]:8085/git/ognibuild.git", branch = "freshdebs-janitor" }
+ognibuild = { git = "http://[2a01:348:125:8::5]:8085/git/ognibuild.git", branch = "_freshdebs-janitor" }
 
 [patch.crates-io]
-debian-analyzer = { git = "http://[2a01:348:125:8::5]:8085/git/debian-analyzer.git", branch = "freshdebs" }
-buildlog-consultant = { git = "http://[2a01:348:125:8::5]:8085/git/buildlog-consultant.git", branch = "freshdebs" }
+debian-analyzer = { git = "http://[2a01:348:125:8::5]:8085/git/debian-analyzer.git", branch = "_freshdebs" }
+buildlog-consultant = { git = "http://[2a01:348:125:8::5]:8085/git/buildlog-consultant.git", branch = "_freshdebs" }
 silver-platter = { git = "https://github.com/jelmer/silver-platter", rev = "71ca0ec6dc29579734544e283e4543d0a20de982" }
 debian-control = { git = "https://github.com/jelmer/debian-parsers", rev = "0e52e7d9d9e1b21b2367e1c976cfd03bd3e78036" }
 deb822-fast = { git = "https://github.com/jelmer/debian-parsers", rev = "0e52e7d9d9e1b21b2367e1c976cfd03bd3e78036" }
