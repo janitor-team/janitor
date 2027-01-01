@@ -125,3 +125,49 @@ test_with_database! {
         assert_eq!(err.to_string(), "no VcsManager registered for vcs_type Some(Git)");
     }
 }
+
+test_with_database! {
+    schema = Core;
+    async fn store_publish_keeps_the_rate_limit_bucket(test_db: TestDatabase) {
+        let pool = test_db.pool();
+        sqlx::raw_sql(
+            "INSERT INTO codebase (name, branch_url, url, vcs_type) \
+                 VALUES ('cb-1', 'https://example.invalid/cb-1', 'https://example.invalid/cb-1', 'git');
+             INSERT INTO change_set (id, campaign) VALUES ('cs-1', 'lintian-fixes');",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let url = "https://example.invalid/cb-1/merge/1".parse().unwrap();
+
+        for (id, bucket) in [("publish-1", Some("maintainer")), ("publish-2", None)] {
+            janitor_publish::state::store_publish(
+                pool,
+                &janitor_types::ChangeSetId::new("cs-1").unwrap(),
+                &CodebaseName::new("cb-1").unwrap(),
+                None,
+                None,
+                None,
+                None,
+                None,
+                "main",
+                Mode::Propose,
+                "success",
+                None,
+                Some(&url),
+                bucket,
+                Some(&janitor_types::PublishId::new(id).unwrap()),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+            let stored: Option<String> =
+                sqlx::query_scalar("SELECT rate_limit_bucket FROM merge_proposal")
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
+            assert_eq!(stored.as_deref(), Some("maintainer"));
+        }
+    }
+}
