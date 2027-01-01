@@ -144,8 +144,9 @@ utoipa = ["dep:utoipa", "janitor-types/utoipa"]
 debian-analyzer = { git = "https://github.com/jelmer/debian-analyzer", branch = "_freshdebs" }
 buildlog-consultant = { git = "https://github.com/jelmer/buildlog-consultant", branch = "_freshdebs" }
 silver-platter = { git = "https://github.com/jelmer/silver-platter", rev = "71ca0ec6dc29579734544e283e4543d0a20de982" }
-debian-control = { git = "https://github.com/jelmer/debian-parsers", rev = "0e52e7d9d9e1b21b2367e1c976cfd03bd3e78036" }
-deb822-fast = { git = "https://github.com/jelmer/debian-parsers", rev = "0e52e7d9d9e1b21b2367e1c976cfd03bd3e78036" }
-deb822-lossless = { git = "https://github.com/jelmer/debian-parsers", rev = "0e52e7d9d9e1b21b2367e1c976cfd03bd3e78036" }
-deb822-derive = { git = "https://github.com/jelmer/debian-parsers", rev = "0e52e7d9d9e1b21b2367e1c976cfd03bd3e78036" }
-debversion = { git = "https://github.com/jelmer/debian-parsers", rev = "0e52e7d9d9e1b21b2367e1c976cfd03bd3e78036" }
+debian-control = { git = "https://github.com/jelmer/debian-parsers", rev = "9a3d21fd69823822361a429f1dc1247f77a7842e" }
+deb822-fast = { git = "https://github.com/jelmer/debian-parsers", rev = "9a3d21fd69823822361a429f1dc1247f77a7842e" }
+deb822-lossless = { git = "https://github.com/jelmer/debian-parsers", rev = "9a3d21fd69823822361a429f1dc1247f77a7842e" }
+deb822-derive = { git = "https://github.com/jelmer/debian-parsers", rev = "9a3d21fd69823822361a429f1dc1247f77a7842e" }
+debversion = { git = "https://github.com/jelmer/debian-parsers", rev = "9a3d21fd69823822361a429f1dc1247f77a7842e" }
+debian-changelog = { git = "https://github.com/jelmer/debian-parsers", rev = "9a3d21fd69823822361a429f1dc1247f77a7842e" }
