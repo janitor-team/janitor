@@ -88,6 +88,7 @@ campaign {
     build_distribution: "unchanged"
     build_suffix: "jan+unchanged"
     base_distribution: "unstable"
+    session: "unshare:sid"
   }
 }
 """
@@ -99,6 +100,8 @@ campaign {
     cc = get_campaign_config(c, "lintian-fixes")
     assert cc.name == "lintian-fixes"
     assert cc.command == "lintian-brush"
+    assert cc.debian_build.session is None
+    assert get_campaign_config(c, "unchanged").debian_build.session == "unshare:sid"
 
 
 def test_read_from_text():

@@ -97,6 +97,24 @@ pub fn debian_make_changes(
 
     if let Some(chroot) = env.get("CHROOT") {
         dist_env.insert("SCHROOT".to_string(), chroot.to_string());
+    } else {
+        #[cfg(target_os = "linux")]
+        match crate::session_kind(env.get("SESSION").map(String::as_str), None) {
+            Ok(ognibuild::session::SessionKind::Schroot(chroot)) => {
+                dist_env.insert("SCHROOT".to_string(), chroot);
+            }
+            Ok(ognibuild::session::SessionKind::Unshare(suite)) => {
+                let tarball = ognibuild::session::unshare::cached_debian_tarball_path(&suite)
+                    .map_err(|e| crate::session_failure(e, &["codemod"]))?;
+                dist_env.insert("UNSHARE_TARBALL".to_string(), tarball.display().to_string());
+            }
+            Ok(_) => {}
+            Err(e) => {
+                return Err(
+                    WorkerFailure::new("invalid-session", e, ["codemod"]).with_transient(false)
+                );
+            }
+        }
     }
 
     let debian_path = subpath.join("debian");
@@ -114,8 +132,16 @@ pub fn debian_make_changes(
 
     let dist_env = dist_env
         .into_iter()
-        .map(|(k, v)| format!("{}={}", k, v))
-        .collect::<Vec<_>>()
+        .map(|(k, v)| match shlex::try_quote(&v) {
+            Ok(v) => Ok(format!("{}={}", k, v)),
+            Err(e) => Err(WorkerFailure::new(
+                "invalid-session",
+                format!("invalid {}: {}", k, e),
+                ["codemod"],
+            )
+            .with_transient(false)),
+        })
+        .collect::<Result<Vec<_>, _>>()?
         .join(" ");
     let dist_command =
         shlex::try_join(dist_command.iter().map(|s| s.as_str()).collect::<Vec<_>>()).unwrap();
@@ -461,6 +487,7 @@ mod tests {
         let target = DebianTarget::new(maplit::hashmap! {
             "COMMITTER".to_string() => "Joe Example <joe@example.com>".to_string(),
             "DEB_UPDATE_CHANGELOG".to_string() => "auto".to_string(),
+            "SESSION".to_string() => "unshare:sid".to_string(),
         });
 
         let tree =
@@ -498,6 +525,79 @@ mod tests {
         assert_eq!(result.description(), Some("Do a thing\n".to_string()));
         assert_eq!(result.context(), serde_json::Value::Null);
         assert_eq!(result.tags(), Vec::new());
+
+        #[cfg(target_os = "linux")]
+        {
+            let result = target
+                .make_changes(
+                    &tree,
+                    std::path::Path::new(""),
+                    &["sh", "-c", "touch bar; echo \"$DIST\""],
+                    output_directory.as_ref(),
+                    None,
+                )
+                .unwrap();
+            let tarball = ognibuild::session::unshare::cached_debian_tarball_path("sid").unwrap();
+            let dist = result.description().unwrap();
+            assert!(
+                dist.starts_with(&format!(
+                    "UNSHARE_TARBALL={} janitor-dist ",
+                    tarball.display()
+                )),
+                "{}",
+                dist
+            );
+
+            let target = DebianTarget::new(maplit::hashmap! {
+                "COMMITTER".to_string() => "Joe Example <joe@example.com>".to_string(),
+                "SESSION".to_string() => "schroot:unstable-amd64-sbuild".to_string(),
+            });
+            let result = target
+                .make_changes(
+                    &tree,
+                    std::path::Path::new(""),
+                    &["sh", "-c", "touch baz; echo \"$DIST\""],
+                    output_directory.as_ref(),
+                    None,
+                )
+                .unwrap();
+            let dist = result.description().unwrap();
+            assert!(
+                dist.starts_with("SCHROOT=unstable-amd64-sbuild janitor-dist "),
+                "{}",
+                dist
+            );
+
+            let target = DebianTarget::new(maplit::hashmap! {
+                "SESSION".to_string() => "unshare:".to_string(),
+            });
+            let f = target
+                .make_changes(
+                    &tree,
+                    std::path::Path::new(""),
+                    &["true"],
+                    output_directory.as_ref(),
+                    None,
+                )
+                .err()
+                .unwrap();
+            assert_eq!(f.code, "invalid-session");
+        }
+
+        let target = DebianTarget::new(maplit::hashmap! {
+            "CHROOT".to_string() => "unstable\0".to_string(),
+        });
+        let f = target
+            .make_changes(
+                &tree,
+                std::path::Path::new(""),
+                &["true"],
+                output_directory.as_ref(),
+                None,
+            )
+            .err()
+            .unwrap();
+        assert_eq!(f.code, "invalid-session");
     }
 
     fn validate_target() -> DebianTarget {
