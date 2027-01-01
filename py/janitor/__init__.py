@@ -19,8 +19,8 @@ import shlex
 from datetime import datetime, timezone
 from urllib.request import build_opener, install_opener
 
-from breezy.transport import http as _mod_http
-from breezy.transport.http import urllib as _mod_urllib
+import breezy.transport
+import breezy.transport.http
 
 from ._common import get_core_schema as get_core_schema
 from ._common import get_debian_schema as get_debian_schema
@@ -37,8 +37,16 @@ def utcnow() -> datetime:
 def set_user_agent(user_agent):
     if user_agent is None:
         user_agent = f"janitor/{version_string}"
-    _mod_http.default_user_agent = lambda: user_agent
-    _mod_urllib.AbstractHTTPHandler._default_headers["User-agent"] = user_agent
+    try:
+        from breezy.transport.http.urllib import AbstractHTTPHandler
+    except ModuleNotFoundError:
+        # Breezy 3.4 uses dromedary, and sets its own default on import.
+        from dromedary.http import set_user_agent as set_dromedary_user_agent
+
+        set_dromedary_user_agent(user_agent)
+    else:
+        breezy.transport.http.default_user_agent = lambda: user_agent
+        AbstractHTTPHandler._default_headers["User-agent"] = user_agent
     opener = build_opener()
     opener.addheaders = [("User-agent", user_agent)]
     install_opener(opener)
