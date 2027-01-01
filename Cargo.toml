@@ -97,7 +97,7 @@ maplit = "1"
 silver-platter = { version = "0.9.0" }
 # TODO: switch back to a crates.io version once ognibuild > 0.2.24 is released,
 # here and in Dockerfile_ognibuild_dep
-ognibuild = { git = "https://github.com/jelmer/ognibuild", rev = "b8287e85b37c62ecac4a1077e756c8f6cfabd409", default-features = false, features = ["debian", "breezy", "dep-server"] }
+ognibuild = { git = "https://github.com/jelmer/ognibuild", branch = "_freshdebs-janitor", default-features = false, features = ["debian", "breezy", "dep-server"] }
 shlex = ">=1,<3"
 buildlog-consultant = "0.2.0"
 deb822-lossless = "0.5.6"
@@ -140,12 +140,9 @@ utoipa = ["dep:utoipa", "janitor-types/utoipa"]
 
 # TODO(jelmer): Drop once there are releases of these with the fixes from these
 # branches. Crates can't be built without the first two.
-[patch."https://github.com/jelmer/ognibuild"]
-ognibuild = { git = "http://[2a01:348:125:8::5]:8085/git/ognibuild.git", branch = "_freshdebs-janitor" }
-
 [patch.crates-io]
-debian-analyzer = { git = "http://[2a01:348:125:8::5]:8085/git/debian-analyzer.git", branch = "_freshdebs" }
-buildlog-consultant = { git = "http://[2a01:348:125:8::5]:8085/git/buildlog-consultant.git", branch = "_freshdebs" }
+debian-analyzer = { git = "https://github.com/jelmer/debian-analyzer", branch = "_freshdebs" }
+buildlog-consultant = { git = "https://github.com/jelmer/buildlog-consultant", branch = "_freshdebs" }
 silver-platter = { git = "https://github.com/jelmer/silver-platter", rev = "71ca0ec6dc29579734544e283e4543d0a20de982" }
 debian-control = { git = "https://github.com/jelmer/debian-parsers", rev = "0e52e7d9d9e1b21b2367e1c976cfd03bd3e78036" }
 deb822-fast = { git = "https://github.com/jelmer/debian-parsers", rev = "0e52e7d9d9e1b21b2367e1c976cfd03bd3e78036" }
