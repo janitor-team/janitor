@@ -298,6 +298,7 @@ pub fn run_worker(
             main_branch_url,
             possible_transports.as_mut(),
             None,
+            Some(breezyshim::transport::Purpose::Read),
         ) {
             Ok(b) => Some(b),
             Err(janitor::vcs::BranchOpenFailure {
@@ -364,7 +365,7 @@ pub fn run_worker(
     let cached_branch = if let Some(cached_branch_url) = cached_branch_url {
         let probers =
             silver_platter::probers::select_probers(vcs_type.map(|v| v.to_string()).as_deref());
-        match silver_platter::vcs::open_branch(
+        match silver_platter::vcs::open_branch_with_purpose(
             cached_branch_url,
             possible_transports.as_mut(),
             Some(
@@ -375,6 +376,7 @@ pub fn run_worker(
                     .as_slice(),
             ),
             None,
+            breezyshim::transport::Purpose::Read,
         ) {
             Ok(b) => {
                 let display = silver_platter::vcs::full_branch_url(&b);
@@ -409,7 +411,7 @@ pub fn run_worker(
         log::info!("Using resume branch: {}", resume_branch_url);
         let probers =
             silver_platter::probers::select_probers(vcs_type.map(|v| v.to_string()).as_deref());
-        match silver_platter::vcs::open_branch(
+        match silver_platter::vcs::open_branch_with_purpose(
             resume_branch_url,
             possible_transports.as_mut(),
             Some(
@@ -420,6 +422,7 @@ pub fn run_worker(
                     .as_slice(),
             ),
             None,
+            breezyshim::transport::Purpose::Read,
         ) {
             Err(silver_platter::vcs::BranchOpenError::TemporarilyUnavailable {
                 url,
