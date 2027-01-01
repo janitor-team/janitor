@@ -315,6 +315,14 @@ mod tests {
         let failure = convert_branch_exception(&Url::parse("https://example.com").unwrap(), err);
         assert_eq!(failure.code, "too-many-requests");
         assert_eq!(failure.retry_after, Some(chrono::Duration::seconds(60)));
+
+        let err = BranchOpenError::RateLimited {
+            url: Url::parse("https://example.com").unwrap(),
+            description: "Too many requests".to_string(),
+            retry_after: Some(1e17),
+        };
+        let failure = convert_branch_exception(&Url::parse("https://example.com").unwrap(), err);
+        assert_eq!(failure.retry_after, None);
     }
 
     #[test]
@@ -785,7 +793,7 @@ fn convert_branch_exception(vcs_url: &Url, e: BranchOpenError) -> BranchOpenFail
         } => BranchOpenFailure {
             code: "too-many-requests".to_string(),
             description,
-            retry_after: retry_after.map(|x| chrono::Duration::seconds(x as i64)),
+            retry_after: retry_after.and_then(|x| chrono::Duration::try_seconds(x as i64)),
         },
         BranchOpenError::Unavailable {
             ref description, ..
