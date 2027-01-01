@@ -120,18 +120,22 @@ fn branch_open_failure(
     prefix: &str,
     other: impl FnOnce(BranchOpenError) -> PublishError,
 ) -> PublishError {
-    let (kind, description) = match e {
-        BranchOpenError::RateLimited { description, .. } => ("rate-limited", description),
-        BranchOpenError::TemporarilyUnavailable { description, .. } => {
-            ("temporarily-unavailable", description)
+    let (kind, reason, description) = match e {
+        BranchOpenError::RateLimited { description, .. } => {
+            ("rate-limited", "rate limited", description)
         }
-        BranchOpenError::Unavailable { description, .. } => ("unavailable", description),
-        BranchOpenError::Missing { description, .. } => ("missing", description),
+        BranchOpenError::TemporarilyUnavailable { description, .. } => {
+            ("temporarily-unavailable", "temporarily unavailable", description)
+        }
+        BranchOpenError::Unavailable { description, .. } => {
+            ("unavailable", "unavailable", description)
+        }
+        BranchOpenError::Missing { description, .. } => ("missing", "missing", description),
         e => return other(e),
     };
     PublishError::failure(
         format!("{}{}", prefix, kind),
-        format!("{} {}: {}", label, kind.replace('-', " "), description),
+        format!("{} {}: {}", label, reason, description),
     )
 }
 

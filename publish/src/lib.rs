@@ -577,9 +577,11 @@ impl serde::Serialize for PublishError {
         S: serde::Serializer,
     {
         let description = match self {
+            PublishError::Failure { description, .. } => description.clone(),
+            PublishError::NothingToDo(description) => description.clone(),
             PublishError::BranchBusy(url) => format!("Branch is busy: {}", url),
             PublishError::DatabaseError(e) => e.to_string(),
-            _ => self.description().to_string(),
+            PublishError::ServiceUnavailable(msg) => msg.clone(),
         };
         let mut state = serializer.serialize_struct("PublishError", 2)?;
         state.serialize_field("code", self.code())?;
