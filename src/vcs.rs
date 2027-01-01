@@ -951,6 +951,37 @@ fn open_local_branch(
     }
 }
 
+fn local_repository_url(base_path: &Path, codebase: &CodebaseName) -> Url {
+    std::fs::create_dir_all(base_path).unwrap();
+    let base_path = base_path.canonicalize().unwrap();
+    Url::from_directory_path(base_path)
+        .unwrap()
+        .join(codebase)
+        .unwrap()
+}
+
+fn list_local_repositories(base_path: &Path) -> Vec<String> {
+    base_path
+        .read_dir()
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+        .collect()
+}
+
+/// Open a branch in a local store, treating a missing or unavailable branch as absent.
+fn open_local_branch(
+    url: &Url,
+    vcs: &str,
+) -> Result<Option<breezyshim::branch::GenericBranch>, BranchOpenError> {
+    let probers = silver_platter::probers::select_probers(Some(vcs));
+    let probers = probers.iter().map(AsRef::as_ref).collect::<Vec<_>>();
+    match silver_platter::vcs::open_branch(url, None, Some(probers.as_slice()), None) {
+        Ok(branch) => Ok(Some(branch)),
+        Err(BranchOpenError::Unavailable { .. }) | Err(BranchOpenError::Missing { .. }) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalGitVcsManager {
     base_path: PathBuf,
