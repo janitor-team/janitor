@@ -240,20 +240,46 @@ pub async fn lookup_builds(
 
 /// Decide whether an already-generated Release file is up-to-date
 /// relative to `max_finish_time`. Returns `true` if we can skip
-/// regeneration -- Release exists, has an mtime, and that mtime is
-/// newer than the newest build's finish time.
-pub async fn is_fresh(release_path: &Path, max_finish_time: Option<DateTime<Utc>>) -> bool {
+/// regeneration -- Release exists and its `Date` field is newer than
+/// the newest build's finish time.
+///
+/// Any failure to read, parse or interpret the Release file is
+/// treated as "not fresh" so a corrupt or truncated file self-heals
+/// on the next request instead of propagating up as a 500.
+pub async fn is_fresh(
+    release_path: &Path,
+    max_finish_time: Option<DateTime<Utc>>,
+) -> ArchiveResult<bool> {
     let Some(max_finish_time) = max_finish_time else {
-        return false;
+        return Ok(false);
     };
-    let Ok(metadata) = tokio::fs::metadata(release_path).await else {
-        return false;
+    let content = match tokio::fs::read_to_string(release_path).await {
+        Ok(content) => content,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(ArchiveError::Io(e)),
     };
-    let Ok(modified) = metadata.modified() else {
-        return false;
+    let stale = |reason: std::fmt::Arguments<'_>| {
+        warn!("{}: {}, regenerating", release_path.display(), reason);
+        Ok(false)
     };
-    let stamp: DateTime<Utc> = modified.into();
-    max_finish_time < stamp
+    let release = match content.parse::<deb822_fast::Deb822>() {
+        Ok(r) => r,
+        Err(e) => return stale(format_args!("unparsable Release: {}", e)),
+    };
+    let Some(date) = release.iter().next().and_then(|p| p.get("Date")) else {
+        return stale(format_args!("no Date field"));
+    };
+    // apt-repository writes "UTC", which chrono's rfc2822 parser does
+    // not accept -- swap it for "GMT" before parsing.
+    let normalized = match date.strip_suffix(" UTC") {
+        Some(prefix) => format!("{} GMT", prefix),
+        None => date.to_string(),
+    };
+    let stamp = match DateTime::parse_from_rfc2822(&normalized) {
+        Ok(s) => s,
+        Err(e) => return stale(format_args!("invalid Date {:?}: {}", date, e)),
+    };
+    Ok(max_finish_time < stamp)
 }
 
 /// Package provider backed by a precomputed list of `BuildInfo`,
@@ -402,7 +428,7 @@ pub async fn refresh_on_demand_dists(
 
     let (builds, max_finish_time, campaign_name) = lookup_builds(db, target).await?;
 
-    if is_fresh(&release_path, max_finish_time).await {
+    if is_fresh(&release_path, max_finish_time).await? {
         debug!("On-demand dists for {}/{} still fresh, skipping", kind, id);
         return Ok(());
     }
@@ -529,14 +555,28 @@ mod tests {
         assert!(OnDemandTarget::parse("Lintian", "hello").is_err());
     }
 
+    fn utc(s: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+    }
+
+    async fn write_release(dir: &Path, date: &str) -> PathBuf {
+        let path = dir.join("Release");
+        tokio::fs::write(
+            &path,
+            format!("Origin: janitor\nSuite: cs/x\nDate: {}\n", date),
+        )
+        .await
+        .unwrap();
+        path
+    }
+
     #[tokio::test]
     async fn test_is_fresh_no_max_finish_time() {
         // When max_finish_time is None the freshness check cannot
         // succeed, so we always regenerate.
         let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("Release");
-        tokio::fs::write(&path, b"anything").await.unwrap();
-        assert!(!is_fresh(&path, None).await);
+        let path = write_release(tmp.path(), "Tue, 05 Mar 2024 07:08:09 GMT").await;
+        assert!(!is_fresh(&path, None).await.unwrap());
     }
 
     #[tokio::test]
@@ -547,31 +587,66 @@ mod tests {
         // fresh -- otherwise the caller would skip regeneration and
         // then try to serve a nonexistent file.
         let now: DateTime<Utc> = SystemTime::now().into();
-        assert!(!is_fresh(&missing, Some(now)).await);
+        assert!(!is_fresh(&missing, Some(now)).await.unwrap());
     }
 
     #[tokio::test]
-    async fn test_is_fresh_stamp_newer_than_builds() {
-        // Release mtime newer than max_finish_time -> up-to-date.
-        // Write a Release file, then call is_fresh with a
-        // max_finish_time well in the past. Must be fresh.
+    async fn test_is_fresh_date_newer_than_builds() {
         let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("Release");
-        tokio::fs::write(&path, b"Origin: janitor\n").await.unwrap();
-        let past: DateTime<Utc> = (SystemTime::now() - Duration::from_secs(3600)).into();
-        assert!(is_fresh(&path, Some(past)).await);
+        let path = write_release(tmp.path(), "Tue, 05 Mar 2024 07:08:09 GMT").await;
+        assert!(is_fresh(&path, Some(utc("2024-03-05T07:08:08Z")))
+            .await
+            .unwrap());
+        // Files written before Date switched to GMT say UTC.
+        let path = write_release(tmp.path(), "Tue, 05 Mar 2024 07:08:09 UTC").await;
+        assert!(is_fresh(&path, Some(utc("2024-03-05T07:08:08Z")))
+            .await
+            .unwrap());
     }
 
+    /// The Release Date decides, not the file's mtime.
     #[tokio::test]
-    async fn test_is_fresh_builds_newer_than_stamp() {
-        // If max_finish_time >= stamp, regenerate. Give the Release
-        // an mtime in the past and a max_finish_time in the future.
-        // Must not be fresh.
+    async fn test_is_fresh_builds_newer_than_date() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = write_release(tmp.path(), "Tue, 05 Mar 2024 07:08:09 GMT").await;
+        assert!(!is_fresh(&path, Some(utc("2024-03-05T07:08:09Z")))
+            .await
+            .unwrap());
+        assert!(!is_fresh(&path, Some(utc("2025-01-01T00:00:00Z")))
+            .await
+            .unwrap());
+    }
+
+    /// A Release without a Date field should trigger regeneration
+    /// rather than bubbling an error up as a 500.
+    #[tokio::test]
+    async fn test_is_fresh_release_without_date() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("Release");
         tokio::fs::write(&path, b"Origin: janitor\n").await.unwrap();
-        let future: DateTime<Utc> = (SystemTime::now() + Duration::from_secs(3600)).into();
-        assert!(!is_fresh(&path, Some(future)).await);
+        let now: DateTime<Utc> = SystemTime::now().into();
+        assert!(!is_fresh(&path, Some(now)).await.unwrap());
+    }
+
+    /// Same for a Release whose Date field is unparsable.
+    #[tokio::test]
+    async fn test_is_fresh_release_with_bad_date() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = write_release(tmp.path(), "not a date").await;
+        let now: DateTime<Utc> = SystemTime::now().into();
+        assert!(!is_fresh(&path, Some(now)).await.unwrap());
+    }
+
+    /// Unparsable deb822 should also self-heal rather than 500.
+    #[tokio::test]
+    async fn test_is_fresh_release_unparsable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("Release");
+        let input = "::\n";
+        assert!(input.parse::<deb822_fast::Deb822>().is_err());
+        tokio::fs::write(&path, input).await.unwrap();
+        let now: DateTime<Utc> = SystemTime::now().into();
+        assert!(!is_fresh(&path, Some(now)).await.unwrap());
     }
 
     /// Like Python's write_suite_files, keep only the newest 12 files
@@ -793,6 +868,43 @@ mod tests {
                     .unwrap();
                 let resp = app.oneshot(req).await.unwrap();
                 assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            }
+        }
+
+        test_with_database! {
+            schema = Debian;
+            async fn get_dists_cs_writes_under_dists_directory(test_db: TestDatabase) {
+                sqlx::query("INSERT INTO change_set (id, campaign) VALUES ('cs1', 'lintian-fixes')")
+                    .execute(test_db.pool())
+                    .await
+                    .unwrap();
+                let (app, tmp) = build_app(test_db.pool().clone()).await;
+
+                let req = Request::builder()
+                    .method("GET")
+                    .uri("/dists/cs/cs1/Release")
+                    .body(Body::empty())
+                    .unwrap();
+                let resp = app.clone().oneshot(req).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::OK);
+                assert!(tmp.path().join("cs/cs1/Release").exists());
+                assert!(!tmp.path().join("dists").exists());
+
+                let req = Request::builder()
+                    .method("GET")
+                    .uri("/dists/cs/cs1/main/binary-amd64/Packages")
+                    .body(Body::empty())
+                    .unwrap();
+                let resp = app.clone().oneshot(req).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::OK);
+
+                let req = Request::builder()
+                    .method("GET")
+                    .uri("/dists/cs/cs1/main/source/Sources")
+                    .body(Body::empty())
+                    .unwrap();
+                let resp = app.oneshot(req).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::OK);
             }
         }
     }
