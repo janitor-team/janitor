@@ -1033,26 +1033,28 @@ async fn resolve_redirects(
 /// * `client` - The HTTP client to follow redirects with
 ///
 /// # Returns
-/// `true` if the branches match, `false` otherwise
+/// `Ok(true)` if the branches match, `Ok(false)` if not or if one is missing,
+/// or the error from opening either branch
+#[allow(clippy::result_large_err)] // BranchOpenError comes from silver-platter, not our choice.
 pub async fn branches_match(
     url_a: Option<&url::Url>,
     url_b: Option<&url::Url>,
     mut possible_transports: Option<&mut Vec<breezyshim::transport::Transport>>,
     client: &reqwest_middleware::ClientWithMiddleware,
-) -> bool {
+) -> Result<bool, silver_platter::vcs::BranchOpenError> {
     use silver_platter::vcs::{open_branch, BranchOpenError};
     if url_a == url_b {
-        return true;
+        return Ok(true);
     }
     let (url_a, url_b) = match (url_a, url_b) {
         (Some(a), Some(b)) => (a, b),
-        _ => return false,
+        _ => return Ok(false),
     };
     let (Some((base_url_a, _)), Some((base_url_b, _))) = (
         split_segment_parameters(url_a),
         split_segment_parameters(url_b),
     ) else {
-        return false;
+        return Ok(false);
     };
     // Support following redirects by normalizing URLs
     let normalized_url_a = resolve_redirects(client, &base_url_a).await;
@@ -1061,19 +1063,19 @@ pub async fn branches_match(
     if normalized_url_a.to_string().trim_end_matches('/')
         != normalized_url_b.to_string().trim_end_matches('/')
     {
-        return false;
+        return Ok(false);
     }
     let branch_a = match open_branch(url_a, possible_transports.as_deref_mut(), None, None) {
         Ok(branch) => branch,
-        Err(BranchOpenError::Missing { .. }) => return false,
-        Err(e) => panic!("Unexpected error: {:?}", e),
+        Err(BranchOpenError::Missing { .. }) => return Ok(false),
+        Err(e) => return Err(e),
     };
     let branch_b = match open_branch(url_b, possible_transports, None, None) {
         Ok(branch) => branch,
-        Err(BranchOpenError::Missing { .. }) => return false,
-        Err(e) => panic!("Unexpected error: {:?}", e),
+        Err(BranchOpenError::Missing { .. }) => return Ok(false),
+        Err(e) => return Err(e),
     };
-    branch_a.name() == branch_b.name()
+    Ok(branch_a.name() == branch_b.name())
 }
 
 /// Get the URL for a user who merged a branch.
@@ -2311,7 +2313,45 @@ mod tests {
             let old = url::Url::parse(&format!("{}/old", base)).unwrap();
             let other = url::Url::parse(&format!("{}/other", base)).unwrap();
             let client = http_client().unwrap();
-            assert!(!branches_match(Some(&old), Some(&other), None, &client).await);
+            assert!(!branches_match(Some(&old), Some(&other), None, &client)
+                .await
+                .unwrap());
+        }
+
+        /// Answer every request with 429 and `Retry-After: 60`. Not axum: it lowercases
+        /// header names, and silver-platter matches `Retry-After` case-sensitively.
+        fn serve_rate_limited() -> String {
+            use std::io::{BufRead, BufReader, Write};
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            std::thread::spawn(move || {
+                for mut stream in listener.incoming().flatten() {
+                    let mut line = String::new();
+                    let mut reader = BufReader::new(&stream);
+                    while reader.read_line(&mut line).unwrap_or(0) > 2 {
+                        line.clear();
+                    }
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 60\r\n\
+                          Content-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                }
+            });
+            base
+        }
+
+        #[tokio::test]
+        async fn test_branches_match_rate_limited() {
+            let base = serve_rate_limited();
+            let a = url::Url::parse(&format!("{}/repo,branch=a", base)).unwrap();
+            let b = url::Url::parse(&format!("{}/repo,branch=b", base)).unwrap();
+            let err = branches_match(Some(&a), Some(&b), None, &http_client().unwrap())
+                .await
+                .unwrap_err();
+            let CheckMpError::BranchRateLimited { retry_after } = CheckMpError::from(err) else {
+                panic!("expected BranchRateLimited");
+            };
+            assert_eq!(retry_after, Some(chrono::Duration::seconds(60)));
         }
 
         // Skip get_merged_by_user_url tests as they require breezyshim forge operations
@@ -2334,6 +2374,15 @@ mod tests {
 
             let err = CheckMpError::ForgeLoginRequired;
             assert_eq!(err.to_string(), "Forge login required");
+        }
+
+        #[test]
+        fn test_check_mp_error_from_branch_open_error() {
+            let err = silver_platter::vcs::BranchOpenError::Unavailable {
+                url: url::Url::parse("https://example.com/repo").unwrap(),
+                description: "Connection refused".to_string(),
+            };
+            assert!(matches!(CheckMpError::from(err), CheckMpError::Brz(_)));
         }
 
         #[test]
@@ -2838,6 +2887,56 @@ class PartialUnsupportedForge(UnsupportedForgeFake):
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn check_existing_forges_backs_off_a_forge_that_rate_limits_a_branch_open() {
+            use janitor::test_utils::{TestDatabase, TestSchema};
+            use pyo3::prelude::*;
+            use pyo3::types::PyDict;
+
+            let Ok(Some(db)) = TestDatabase::new_optional_with_schema(TestSchema::Core).await
+            else {
+                return;
+            };
+            // No source revision from the forge, so the scan opens the source branch.
+            let source = format!("{}/src", serve_rate_limited());
+            let forge = make_fake_forge_from_python(|py, module| {
+                let proposal = module
+                    .getattr("FakeProposal")
+                    .unwrap()
+                    .call1(("https://forge-a.example/repo/mp/1", py.None(), source))
+                    .unwrap();
+                let by_status = PyDict::new(py);
+                by_status.set_item("open", vec![proposal]).unwrap();
+                module
+                    .getattr("StaticForge")
+                    .unwrap()
+                    .call1(("ForgeA", "https://forge-a.example/", by_status))
+                    .unwrap()
+                    .unbind()
+            });
+            let differ = url::Url::parse("https://example.com/").unwrap();
+            let forge_rate_limiter = Arc::new(RwLock::new(HashMap::new()));
+            let before = Utc::now();
+
+            check_existing_forges(
+                vec![forge],
+                db.pool.clone(),
+                None,
+                &janitor::config::Config::default(),
+                &PublishWorker::new(None, None, differ, None, None),
+                &Mutex::new(Box::new(crate::rate_limiter::NonRateLimiter)),
+                forge_rate_limiter.clone(),
+                &HashMap::new(),
+                None,
+                None,
+                &http_client().unwrap(),
+            )
+            .await;
+
+            let until = forge_rate_limiter.read().unwrap()["https://forge-a.example/"];
+            assert!(until >= before + chrono::Duration::seconds(60));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn check_existing_forges_walks_proposals_across_forges() {
             use janitor::test_utils::{TestDatabase, TestSchema};
             use pyo3::prelude::*;
@@ -3220,6 +3319,20 @@ impl From<BrzError> for CheckMpError {
         match e {
             BrzError::UnexpectedHttpStatus { .. } => CheckMpError::UnexpectedHttpStatus,
             BrzError::ForgeLoginRequired => CheckMpError::ForgeLoginRequired,
+            other => CheckMpError::Brz(other.to_string()),
+        }
+    }
+}
+
+impl From<silver_platter::vcs::BranchOpenError> for CheckMpError {
+    fn from(e: silver_platter::vcs::BranchOpenError) -> Self {
+        match e {
+            silver_platter::vcs::BranchOpenError::RateLimited { ref url, .. } => {
+                let url = url.clone();
+                CheckMpError::BranchRateLimited {
+                    retry_after: janitor::vcs::convert_branch_exception(&url, e).retry_after,
+                }
+            }
             other => CheckMpError::Brz(other.to_string()),
         }
     }
@@ -4101,6 +4214,9 @@ async fn check_existing_mp(
                     revision = Some(branch.last_revision());
                     source_branch_name = branch.name();
                 }
+                Err(e @ silver_platter::vcs::BranchOpenError::RateLimited { .. }) => {
+                    return Err(e.into());
+                }
                 Err(silver_platter::vcs::BranchOpenError::Missing { .. })
                 | Err(silver_platter::vcs::BranchOpenError::Unavailable { .. })
                 | Err(silver_platter::vcs::BranchOpenError::TemporarilyUnavailable { .. }) => {
@@ -4439,6 +4555,9 @@ async fn check_existing_mp(
                 Ok(branch) => {
                     mp_remote_branch_name = branch.name();
                 }
+                Err(e @ silver_platter::vcs::BranchOpenError::RateLimited { .. }) => {
+                    return Err(e.into());
+                }
                 Err(silver_platter::vcs::BranchOpenError::Missing { .. })
                 | Err(silver_platter::vcs::BranchOpenError::Unavailable { .. })
                 | Err(silver_platter::vcs::BranchOpenError::TemporarilyUnavailable { .. }) => {
@@ -4707,7 +4826,7 @@ async fn check_existing_mp(
         possible_transports.as_deref_mut(),
         http_client,
     )
-    .await
+    .await?
     {
         log::warn!(
             "{}: Remote branch URL appears to have moved: {:?} -> {:?}",
@@ -5466,7 +5585,11 @@ fn scan_forge(
                 };
                 match forge_rate_limiter.write() {
                     Ok(mut limiter) => {
-                        limiter.insert(forge_key.clone(), chrono::Utc::now() + retry_after);
+                        let now = chrono::Utc::now();
+                        let until = now
+                            .checked_add_signed(retry_after)
+                            .unwrap_or(now + chrono::Duration::minutes(30));
+                        limiter.insert(forge_key.clone(), until);
                     }
                     Err(e) => {
                         log::error!("Failed to acquire write lock on rate limiter: {}", e);
