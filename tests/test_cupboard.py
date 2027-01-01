@@ -94,8 +94,10 @@ async def create_client(
     return await aiohttp_client(app)
 
 
-async def create_api_client(aiohttp_client, db, *, user, runner_url=None):
-    config = read_config_string("oauth2_provider {}\n")
+async def create_api_client(
+    aiohttp_client, db, *, user, runner_url=None, config="oauth2_provider {}\n"
+):
+    config = read_config_string(config)
     app = create_api_app(
         config=config, publisher_url=None, runner_url=runner_url, db=db
     )
@@ -1248,6 +1250,42 @@ async def test_reprocess_logs_bulk_passes_through_runner_error(
     )
     resp = await client.post("/reprocess-logs", data={"description_re": "("})
     assert (resp.status, await resp.json()) == (400, error)
+
+
+@pytest.mark.parametrize(
+    "user,status,runner_calls",
+    [
+        (None, 401, []),
+        ({"email": "bob@example.com", "groups": ["users"]}, 401, []),
+        ({"email": "alice@example.com", "groups": ["admins"]}, 201, ["peek"]),
+    ],
+)
+async def test_run_peek_needs_admin(
+    aiohttp_client, aiohttp_server, db, user, status, runner_calls
+):
+    seen_calls = []
+    runner_app = web.Application()
+
+    async def _handle_peek(request):
+        seen_calls.append("peek")
+        return web.json_response({"id": "run-1", "queue_id": 3}, status=201)
+
+    runner_app.router.add_get("/active-runs/+peek", _handle_peek)
+    runner = await aiohttp_server(runner_app)
+
+    client = await create_api_client(
+        aiohttp_client,
+        db,
+        user=user,
+        runner_url=str(runner.make_url("/")),
+        config=ADMIN_GROUP_CONFIG,
+    )
+
+    resp = await client.get("/active-runs/+peek")
+    assert resp.status == status
+    if status == 201:
+        assert await resp.json() == {"id": "run-1", "queue_id": 3}
+    assert seen_calls == runner_calls
 
 
 async def test_result_file_unreadable_log_returns_502(tmp_path):
