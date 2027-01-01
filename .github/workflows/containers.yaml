@@ -3,6 +3,8 @@ name: Containers - Build and push images
 
 "on":
   push:
+    # Images from any branch are tagged as latest.
+    branches-ignore: ["_freshdebs"]
   pull_request:
   schedule:
     - cron: '0 6 * * *'  # Daily 6AM UTC build
