@@ -6,7 +6,7 @@ use chrono::{DateTime, Duration, Utc};
 use janitor_types::RunId;
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::time::{interval, sleep};
+use tokio::time::interval;
 
 /// Reasons why a run might be terminated.
 #[derive(Debug, Clone)]
@@ -539,18 +539,6 @@ impl Watchdog {
             reason.description()
         );
 
-        // Try to signal the worker to stop via backchannel
-        if let Err(e) = run.backchannel.terminate(&run.log_id).await {
-            log::warn!(
-                "Failed to signal worker termination for run {}: {}",
-                run.log_id,
-                e
-            );
-        }
-
-        // Wait a bit for graceful shutdown
-        sleep(std::time::Duration::from_secs(5)).await;
-
         // Build a synthetic JanitorResult for the failed run and run
         // the same finish_run transaction the worker would have run
         // had it reported success.
@@ -595,6 +583,21 @@ impl Watchdog {
         // Clean up health failure tracking
         self.health_failures.remove(&run.log_id);
         self.idle_since.remove(&run.log_id);
+
+        // Only now, so the result the worker uploads on its way out gets a 404.
+        // A disappeared worker may already be on another run.
+        if matches!(
+            reason,
+            TerminationReason::Timeout | TerminationReason::ManualKill
+        ) {
+            if let Err(e) = run.backchannel.terminate(&run.log_id).await {
+                log::warn!(
+                    "Failed to signal worker termination for run {}: {}",
+                    run.log_id,
+                    e
+                );
+            }
+        }
 
         log::info!("Successfully terminated and cleaned up run {}", run.log_id);
         Ok(())
@@ -975,6 +978,80 @@ mod tests {
             .map_err(|e| e.to_string());
         assert_eq!(hits.load(Ordering::SeqCst), 0);
         assert_eq!(result, Ok(()));
+    }
+
+    /// A timed-out run is stored and no longer active when its worker is
+    /// signalled, so the result that worker then uploads gets a 404.
+    #[tokio::test]
+    async fn test_timed_out_run_is_stored_before_the_worker_is_signalled() {
+        let Some(state) = crate::test_utils::create_test_app_state_if_available()
+            .await
+            .unwrap()
+        else {
+            return;
+        };
+        sqlx::query(
+            "INSERT INTO codebase (name, branch_url, url, vcs_type)
+             VALUES ('timeout-cb', 'https://example.invalid/', 'https://example.invalid/', 'git')",
+        )
+        .execute(state.database.pool())
+        .await
+        .unwrap();
+        state
+            .auth_service
+            .create_worker("worker-a", "pw", None)
+            .await
+            .unwrap();
+        let (active_tx, mut active) = tokio::sync::mpsc::unbounded_channel();
+        let active_runs = state.active_runs.clone();
+        let worker = axum::Router::new().fallback(move || {
+            let (active_tx, active_runs) = (active_tx.clone(), active_runs.clone());
+            async move {
+                let run = active_runs.get(&rid("timed-out-run")).await;
+                active_tx.send(run.is_some()).unwrap();
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, worker).await.unwrap() });
+        let run = ActiveRun {
+            worker_name: "worker-a".to_string(),
+            worker_link: None,
+            queue_id: 1,
+            log_id: rid("timed-out-run"),
+            start_time: Utc::now(),
+            finish_time: None,
+            estimated_duration: None,
+            campaign: janitor_types::Campaign::new("test").unwrap(),
+            change_set: None,
+            command: "true".to_string(),
+            backchannel: crate::Backchannel::Polling {
+                my_url: format!("http://{addr}/").parse().unwrap(),
+            },
+            vcs_info: crate::VcsInfo::default(),
+            codebase: janitor_types::CodebaseName::new("timeout-cb").unwrap(),
+            instigated_context: None,
+            resume_from: None,
+        };
+        state.active_runs.store(run.clone()).await;
+        let mut watchdog = Watchdog::new(
+            state.database.clone(),
+            state.active_runs.clone(),
+            WatchdogConfig::default(),
+        );
+
+        watchdog
+            .terminate_run(&run, TerminationReason::Timeout)
+            .await
+            .unwrap();
+
+        assert_eq!(active.try_recv(), Ok(false));
+        let code: String = sqlx::query_scalar("SELECT result_code FROM run WHERE id = $1")
+            .bind("timed-out-run")
+            .fetch_one(state.database.pool())
+            .await
+            .unwrap();
+        assert_eq!(code, "worker-timeout");
     }
 
     /// `from_run_timeout_minutes` converts the runner-level minute field

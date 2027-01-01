@@ -223,6 +223,7 @@ pub fn build_from_config(
     output_directory: &std::path::Path,
     config: &serde_json::Value,
     env: &std::collections::HashMap<String, String>,
+    kill: &tokio_util::sync::CancellationToken,
 ) -> Result<crate::debian::build::DebianBuildResult, WorkerFailure> {
     let config: DebianBuildConfig = crate::parse_build_config(config, "build")?;
     let committer = env.get("COMMITTER");
@@ -234,6 +235,7 @@ pub fn build_from_config(
         committer.as_ref().map(|x| x.as_str()),
         update_changelog,
         &config,
+        kill,
     )
     .map_err(|e| WorkerFailure {
         stage: std::iter::once("build".to_string())
@@ -272,9 +274,17 @@ impl crate::Target for DebianTarget {
         subpath: &std::path::Path,
         output_directory: &std::path::Path,
         config: &crate::BuildConfig,
+        kill: &tokio_util::sync::CancellationToken,
     ) -> Result<serde_json::Value, WorkerFailure> {
-        build_from_config(local_tree, subpath, output_directory, config, &self.env)
-            .map(|r| serde_json::to_value(r).unwrap())
+        build_from_config(
+            local_tree,
+            subpath,
+            output_directory,
+            config,
+            &self.env,
+            kill,
+        )
+        .map(|r| serde_json::to_value(r).unwrap())
     }
 
     fn validate(
@@ -794,6 +804,7 @@ mod tests {
             &td.path().join("out"),
             &serde_json::Value::Null,
             &std::collections::HashMap::new(),
+            &tokio_util::sync::CancellationToken::new(),
         )
         .unwrap_err();
 

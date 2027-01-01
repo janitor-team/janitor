@@ -87,6 +87,7 @@ pub(crate) fn build(
     committer: Option<&str>,
     update_changelog: crate::debian::DebUpdateChangelog,
     config: &DebianBuildConfig,
+    kill: &tokio_util::sync::CancellationToken,
 ) -> Result<DebianBuildResult, WorkerFailure> {
     if !local_tree.has_filename(&subpath.join("debian/changelog")) {
         return Err(WorkerFailure::new(
@@ -202,6 +203,7 @@ pub(crate) fn build(
 
         let build_result = result?;
         log::info!("Built {:?}.", build_result.changes_names);
+        crate::check_killed(kill, "lintian")?;
 
         let lintian_result = crate::debian::lintian::run_lintian(
             output_directory,

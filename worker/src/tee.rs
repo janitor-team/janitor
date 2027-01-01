@@ -2,6 +2,7 @@ use nix::unistd::{dup, dup2};
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{BorrowedFd, FromRawFd, OwnedFd};
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -97,6 +98,7 @@ impl CopyOutput {
         let process = Command::new("tee")
             .arg(output_log)
             .stdin(Stdio::piped())
+            .process_group(0)
             .spawn()
             .map_err(|e| {
                 io::Error::new(
@@ -300,6 +302,16 @@ mod tests {
                 assert!(e.to_string().contains("Failed to spawn tee process"));
             }
         }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_copy_output_tee_has_its_own_process_group() {
+        let temp_dir = TempDir::new().unwrap();
+        let copy_output = CopyOutput::new(&temp_dir.path().join("tee.log"), true).unwrap();
+        let tee = nix::unistd::Pid::from_raw(copy_output.process.as_ref().unwrap().id() as i32);
+        assert_eq!(nix::unistd::getpgid(Some(tee)), Ok(tee));
+        assert_ne!(nix::unistd::getpgrp(), tee);
     }
 
     #[test]
