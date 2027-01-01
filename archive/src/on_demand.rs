@@ -22,7 +22,8 @@ use std::sync::Arc;
 
 use apt_repository::{
     AptRepositoryError, AsyncPackageProvider, AsyncRepository, AsyncSourceProvider, Compression,
-    HashAlgorithm, PackageFile, Repository, RepositoryBuilder, Result as AptResult, SourceFile,
+    HashAlgorithm, PackageFile, Repository, RepositoryBuilder, Result as AptResult, Source,
+    SourceFile,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -256,6 +257,34 @@ pub async fn is_fresh(release_path: &Path, max_finish_time: Option<DateTime<Utc>
     max_finish_time < stamp
 }
 
+/// The component for a package with this `Section`, e.g. `contrib/net`.
+///
+/// Packages whose section names none of the components go in the first one.
+pub(crate) fn section_component<'a>(components: &'a [String], section: Option<&str>) -> &'a str {
+    let area = section.and_then(|s| s.split('/').next());
+    components
+        .iter()
+        .find(|c| Some(c.as_str()) == area)
+        .unwrap_or(&components[0])
+}
+
+/// The component for a source package.
+///
+/// A .dsc file only has the sections of the binary packages, and a source
+/// package in main can build packages for contrib.
+fn source_component<'a>(components: &'a [String], source: &Source) -> &'a str {
+    let mut binary_components = source
+        .package_list
+        .iter()
+        .flatten()
+        // Each line has the name, type, section and priority.
+        .map(|line| section_component(components, line.split_whitespace().nth(2)));
+    match binary_components.next() {
+        Some(first) if binary_components.all(|c| c == first) => first,
+        _ => &components[0],
+    }
+}
+
 /// Package provider backed by a precomputed list of `BuildInfo`,
 /// plus the scanner that downloads & parses the artifacts. Unlike
 /// [`crate::repository::ArchivePackageProvider`], this does not
@@ -264,12 +293,21 @@ pub async fn is_fresh(release_path: &Path, max_finish_time: Option<DateTime<Utc>
 pub struct PrecomputedPackageProvider {
     scanner: Arc<PackageScanner>,
     builds: Vec<BuildInfo>,
+    components: Vec<String>,
 }
 
 impl PrecomputedPackageProvider {
     #[allow(missing_docs)]
-    pub fn new(scanner: Arc<PackageScanner>, builds: Vec<BuildInfo>) -> Self {
-        Self { scanner, builds }
+    pub fn new(
+        scanner: Arc<PackageScanner>,
+        builds: Vec<BuildInfo>,
+        components: Vec<String>,
+    ) -> Self {
+        Self {
+            scanner,
+            builds,
+            components,
+        }
     }
 }
 
@@ -278,7 +316,7 @@ impl AsyncPackageProvider for PrecomputedPackageProvider {
     async fn get_packages(
         &self,
         _suite: &str,
-        _component: &str,
+        component: &str,
         architecture: &str,
     ) -> AptResult<PackageFile> {
         let mut file = PackageFile::new();
@@ -290,7 +328,12 @@ impl AsyncPackageProvider for PrecomputedPackageProvider {
             let mut stream = Box::pin(stream);
             while let Some(result) = stream.next().await {
                 match result {
-                    Ok(pkg) => file.add_package(pkg),
+                    Ok(pkg) => {
+                        if section_component(&self.components, pkg.section.as_deref()) == component
+                        {
+                            file.add_package(pkg)
+                        }
+                    }
                     Err(e) => {
                         warn!("Failed to scan package from build {}: {}", build.id, e);
                     }
@@ -305,25 +348,38 @@ impl AsyncPackageProvider for PrecomputedPackageProvider {
 pub struct PrecomputedSourceProvider {
     scanner: Arc<PackageScanner>,
     builds: Vec<BuildInfo>,
+    components: Vec<String>,
 }
 
 impl PrecomputedSourceProvider {
     #[allow(missing_docs)]
-    pub fn new(scanner: Arc<PackageScanner>, builds: Vec<BuildInfo>) -> Self {
-        Self { scanner, builds }
+    pub fn new(
+        scanner: Arc<PackageScanner>,
+        builds: Vec<BuildInfo>,
+        components: Vec<String>,
+    ) -> Self {
+        Self {
+            scanner,
+            builds,
+            components,
+        }
     }
 }
 
 #[async_trait]
 impl AsyncSourceProvider for PrecomputedSourceProvider {
-    async fn get_sources(&self, _suite: &str, _component: &str) -> AptResult<SourceFile> {
+    async fn get_sources(&self, _suite: &str, component: &str) -> AptResult<SourceFile> {
         let mut file = SourceFile::new();
         for build in &self.builds {
             let stream = self.scanner.scan_sources_for_build(build).await;
             let mut stream = Box::pin(stream);
             while let Some(result) = stream.next().await {
                 match result {
-                    Ok(src) => file.add_source(src),
+                    Ok(src) => {
+                        if source_component(&self.components, &src) == component {
+                            file.add_source(src)
+                        }
+                    }
                     Err(e) => {
                         warn!("Failed to scan source from build {}: {}", build.id, e);
                     }
@@ -432,8 +488,16 @@ pub async fn refresh_on_demand_dists(
         .unwrap_or_else(|| components.to_vec());
 
     let build_infos: Vec<BuildInfo> = builds.into_iter().map(Into::into).collect();
-    let pkg_provider = PrecomputedPackageProvider::new(scanner.clone(), build_infos.clone());
-    let src_provider = PrecomputedSourceProvider::new(scanner.clone(), build_infos.clone());
+    let pkg_provider = PrecomputedPackageProvider::new(
+        scanner.clone(),
+        build_infos.clone(),
+        resolved_components.clone(),
+    );
+    let src_provider = PrecomputedSourceProvider::new(
+        scanner.clone(),
+        build_infos.clone(),
+        resolved_components.clone(),
+    );
 
     let repository = on_demand_repository(
         origin,
@@ -726,6 +790,27 @@ mod tests {
             super::components_for_campaign(&cfg, &Campaign::new("lintian-fixes").unwrap())
                 .is_none()
         );
+    }
+
+    #[test]
+    fn source_component_from_binary_packages() {
+        let components = ["main", "contrib"].map(String::from);
+        for (sections, expected) in [
+            (&["net", "libs"][..], "main"),
+            (&["contrib/net", "contrib/libs"], "contrib"),
+            (&["contrib/net", "libs"], "main"),
+            (&["non-free/net"], "main"),
+            (&[], "main"),
+        ] {
+            let mut source = apt_repository::new_source("hello", "1.0", "any", "pool/hello");
+            source.package_list = Some(
+                sections
+                    .iter()
+                    .map(|section| format!("hello deb {section} optional arch=any"))
+                    .collect(),
+            );
+            assert_eq!(super::source_component(&components, &source), expected);
+        }
     }
 
     mod http {
