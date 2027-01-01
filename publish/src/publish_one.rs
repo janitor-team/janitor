@@ -707,7 +707,7 @@ pub fn publish(
     allow_create_proposal: bool,
     debdiff: Option<Vec<u8>>,
     reviewers: Option<Vec<String>>,
-    result_tags: Option<HashMap<String, RevisionId>>,
+    result_tags: Option<HashMap<String, Option<RevisionId>>>,
     stop_revision: Option<&RevisionId>,
     extra_context: Option<serde_json::Value>,
     derived_owner: Option<String>,
@@ -779,11 +779,7 @@ pub fn publish(
         Some(true),
         existing_proposal,
         reviewers,
-        result_tags.map(|tags| {
-            tags.into_iter()
-                .map(|(name, rev)| (name, Some(rev)))
-                .collect()
-        }),
+        result_tags,
         derived_owner.as_deref(),
         Some(true),
         stop_revision,
