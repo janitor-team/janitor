@@ -48,7 +48,6 @@ pub mod builder;
 pub mod config_generator;
 /// Database operations.
 pub mod database;
-/// Error tracking and logging.
 /// Module for log file management.
 pub mod logs;
 /// Module for Prometheus metrics collection.
