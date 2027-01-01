@@ -315,6 +315,19 @@ async def handle_run_reprocess_logs(request):
     )
 
 
+@docs(
+    summary="Get the merge proposal description of a run",
+    responses={"200": {"description": "publisher response"}},
+)
+@publisher_routes.get(
+    "/run/{run_id}/proposal-description", name="run-proposal-description"
+)
+async def handle_run_proposal_description(request):
+    run_id = request.match_info["run_id"]
+    url = URL(request.app["publisher_url"]) / "runs" / run_id / "proposal-description"
+    return await request_backend(request, "GET", url, "publisher", params=request.query)
+
+
 class ReprocessLogsSchema(ReprocessOptionsSchema):
     run_id = fields.List(fields.Str())
     campaign = fields.Str()
