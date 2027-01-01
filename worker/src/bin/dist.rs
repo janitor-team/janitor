@@ -42,6 +42,10 @@ struct Args {
     /// Fail if declared dependencies can not be installed
     require_declared: bool,
 
+    #[clap(long, value_name = "SOURCE")]
+    /// Additional apt repository to install dependencies from, as in sources.list(5)
+    extra_repository: Vec<String>,
+
     #[clap(long)]
     apt_update: bool,
 
@@ -164,6 +168,12 @@ fn run(args: Args) -> Result<(), DistError> {
     #[cfg(not(target_os = "linux"))]
     let mut session: Box<dyn Session> = Box::new(ognibuild::session::plain::PlainSession::new());
 
+    #[cfg(feature = "debian")]
+    for repository in &args.extra_repository {
+        ognibuild::debian::apt::AptManager::new(session.as_ref(), None)
+            .add_repository(repository)
+            .map_err(apt_failure)?;
+    }
     #[cfg(feature = "debian")]
     if args.apt_update {
         if let Err(e) = ognibuild::debian::apt::run_apt(session.as_ref(), vec!["update"], vec![]) {

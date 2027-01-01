@@ -230,6 +230,7 @@ pub trait Target {
         argv: &[&str],
         log_directory: &std::path::Path,
         resume_metadata: Option<&serde_json::Value>,
+        config: &BuildConfig,
     ) -> Result<Box<dyn silver_platter::CodemodResult>, WorkerFailure>;
 }
 
@@ -738,6 +739,7 @@ pub fn run_worker(
         &command,
         output_directory,
         resume_codemod_result,
+        build_config,
     );
     metadata.revision = Some(ws.local_tree().branch().last_revision());
 

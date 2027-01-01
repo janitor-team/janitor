@@ -4605,7 +4605,7 @@ dependencies = [
 [[package]]
 name = "ognibuild"
 version = "0.2.25"
-source = "git+http://[2a01:348:125:8::5]:8085/git/ognibuild.git?branch=freshdebs-janitor#9a02b14745a13b1597fbe779345b1bc7036f6813"
+source = "git+http://[2a01:348:125:8::5]:8085/git/ognibuild.git?branch=freshdebs-janitor#accd237b5c2b1d0e81166c01f15c02a2ea9e2c6c"
 dependencies = [
  "apt-sources",
  "axum",
@@ -4647,7 +4647,7 @@ dependencies = [
  "shlex 2.0.1",
  "tempfile",
  "tokio",
- "toml 1.1.6+spec-1.1.0",
+ "toml 0.9.12+spec-1.1.0",
  "toml_edit 0.25.15+spec-1.1.0",
  "url",
  "whoami 2.1.3",
@@ -7623,21 +7623,6 @@ dependencies = [
  "toml_parser",
  "toml_writer",
  "winnow 0.7.15",
-]
-
-[[package]]
-name = "toml"
-version = "1.1.6+spec-1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "920602543f0911ab71da12c50d59701da54c196d1a2bf5cb4b75667f137a406a"
-dependencies = [
- "indexmap 2.14.2",
- "serde_core",
- "serde_spanned 1.1.1",
- "toml_datetime 1.1.1+spec-1.1.0",
- "toml_parser",
- "toml_writer",
- "winnow 1.0.4",
 ]
 
 [[package]]

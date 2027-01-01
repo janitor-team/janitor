@@ -97,6 +97,7 @@ pub fn debian_make_changes(
     resume_metadata: Option<&serde_json::Value>,
     committer: Option<&str>,
     update_changelog: DebUpdateChangelog,
+    extra_repositories: &[String],
 ) -> std::result::Result<DebianCommandResult, WorkerFailure> {
     if argv.is_empty() {
         return Err(WorkerFailure::new(
@@ -125,6 +126,10 @@ pub fn debian_make_changes(
             "--packaging={}",
             local_tree.abspath(&debian_path).unwrap().display()
         ));
+    }
+
+    for repository in extra_repositories {
+        dist_command.push(format!("--extra-repository={repository}"));
     }
 
     // Prevent 404s because files have gone away:
@@ -331,10 +336,12 @@ impl crate::Target for DebianTarget {
         argv: &[&str],
         log_directory: &std::path::Path,
         resume_metadata: Option<&serde_json::Value>,
+        config: &crate::BuildConfig,
     ) -> Result<Box<dyn silver_platter::CodemodResult>, WorkerFailure> {
         let update_changelog = *self
             .detected_update_changelog
             .get_or_init(|| self.update_changelog.detect(local_tree, subpath));
+        let config: DebianBuildConfig = crate::parse_build_config(config, "codemod")?;
         debian_make_changes(
             local_tree,
             subpath,
@@ -344,6 +351,7 @@ impl crate::Target for DebianTarget {
             resume_metadata,
             self.committer.as_deref(),
             update_changelog,
+            config.extra_repositories.as_deref().unwrap_or_default(),
         )
         .map(|x| Box::new(x) as Box<dyn silver_platter::CodemodResult>)
     }
@@ -538,6 +546,7 @@ mod tests {
                 ],
                 &output_directory,
                 None,
+                &serde_json::json!({}),
             )
             .unwrap();
         (
@@ -604,12 +613,53 @@ mod tests {
                 &["sh", "-c", "touch foo; echo Do a thing"],
                 output_directory.as_ref(),
                 None,
+                &serde_json::json!({}),
             )
             .unwrap();
         assert_eq!(result.value(), None);
         assert_eq!(result.description(), Some("Do a thing\n".to_string()));
         assert_eq!(result.context(), serde_json::Value::Null);
         assert_eq!(result.tags(), Vec::new());
+    }
+
+    #[test]
+    fn test_make_changes_extra_repositories() {
+        let td = tempfile::tempdir().unwrap();
+        let tree = empty_tree(&td);
+        tree.mkdir(std::path::Path::new("debian")).unwrap();
+        tree.put_file_bytes_non_atomic(
+            std::path::Path::new("debian/changelog"),
+            b"foo (0.1) unstable; urgency=medium\n\n  * Initial release.\n\n -- Joe Example <joe@example.com>  Mon, 01 Jan 2024 00:00:00 +0000\n",
+        )
+        .unwrap();
+        let output_directory = td.path().join("output");
+        std::fs::create_dir(&output_directory).unwrap();
+
+        let result = validate_target()
+            .make_changes(
+                &tree,
+                std::path::Path::new(""),
+                &["sh", "-c", "touch foo; echo \"$DIST\""],
+                &output_directory,
+                None,
+                &serde_json::json!({
+                    "build-extra-repositories": ["deb https://deb.example.com foo main"],
+                }),
+            )
+            .unwrap();
+
+        assert_eq!(
+            result.description(),
+            Some(format!(
+                "janitor-dist '--log-directory={}' '--packaging={}' \
+                 '--extra-repository=deb https://deb.example.com foo main' \
+                 --apt-update --apt-dist-upgrade\n",
+                output_directory.display(),
+                tree.abspath(std::path::Path::new("debian"))
+                    .unwrap()
+                    .display()
+            ))
+        );
     }
 
     fn validate_target() -> DebianTarget {

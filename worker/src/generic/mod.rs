@@ -419,6 +419,7 @@ impl crate::Target for GenericTarget {
         argv: &[&str],
         log_directory: &std::path::Path,
         resume_metadata: Option<&serde_json::Value>,
+        _config: &crate::BuildConfig,
     ) -> Result<Box<dyn silver_platter::CodemodResult>, WorkerFailure> {
         generic_make_changes(
             local_tree,
