@@ -134,6 +134,33 @@ pub async fn has_cotenants(
     })
 }
 
+/// Name of the repository in the git store that caches the packaging branch for
+/// `codebase`, if other codebases have the same branch.
+pub async fn shared_repository(
+    conn: &PgPool,
+    codebase: &CodebaseName,
+) -> Result<Option<CodebaseName>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT 'shared-' || md5(branch_url) FROM codebase WHERE name = $1 AND vcs_type = 'git' \
+         AND EXISTS (SELECT FROM codebase other \
+         WHERE other.branch_url = codebase.branch_url AND other.name <> codebase.name)",
+    )
+    .bind(codebase)
+    .fetch_optional(conn)
+    .await
+}
+
+/// Whether `name` is the shared repository for the branch of a codebase.
+pub async fn is_shared_repository(conn: &PgPool, name: &CodebaseName) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM codebase \
+         WHERE 'shared-' || md5(branch_url) = $1 AND vcs_type = 'git')",
+    )
+    .bind(name.as_str())
+    .fetch_one(conn)
+    .await
+}
+
 /// All distinct campaigns that currently have publishable runs for
 /// `codebase`, per the `publish_ready` view.
 pub async fn iter_publishable_campaigns(

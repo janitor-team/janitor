@@ -8,6 +8,7 @@ use axum::{
     response::Response,
 };
 use futures_util::StreamExt;
+use janitor::state::{is_shared_repository, shared_repository};
 use janitor_types::api::git_store::{GitPerson, LogEntry, LogResponse, RevisionInfoEntry};
 use janitor_types::CodebaseName;
 use serde::Deserialize;
@@ -748,21 +749,24 @@ pub async fn git_backend(
 
     let auth_context = extract_auth_context(&headers, &state).await?;
 
-    let mut exists = state.db_manager.codebase_exists(&codebase).await?;
-    if !exists {
+    let pool = state.db_manager.pool();
+    let mut is_codebase = state.db_manager.codebase_exists(&codebase).await?;
+    if !is_codebase {
         // Clone URLs conventionally end in .git.
         if let Some(name) = codebase.as_str().strip_suffix(".git") {
             codebase = crate::web::parse_codebase(name.to_string())?;
-            exists = state.db_manager.codebase_exists(&codebase).await?;
+            is_codebase = state.db_manager.codebase_exists(&codebase).await?;
         }
     }
-    if !exists {
+    if !is_codebase && !is_shared_repository(pool, &codebase).await? {
         warn!("codebase {} not found in database", codebase);
         return Err(GitStoreError::RepositoryNotFound(codebase));
     }
 
     let repo_path = state.repo_manager.repo_path(&codebase);
-    if !repo_path.exists() {
+    if !is_codebase {
+        state.repo_manager.open_or_create_shared(&codebase)?;
+    } else if !repo_path.exists() {
         info!("auto-creating repository for {}", codebase);
         state.repo_manager.open_or_create(&codebase)?;
     }
@@ -777,6 +781,11 @@ pub async fn git_backend(
 
     if let Some(service) = service {
         validate_git_service(service, &auth_context)?;
+        if service == "git-receive-pack" && is_codebase {
+            if let Some(shared) = shared_repository(pool, &codebase).await? {
+                state.repo_manager.borrow_objects(&codebase, &shared)?;
+            }
+        }
     }
 
     // Setup Git HTTP backend process
@@ -785,6 +794,9 @@ pub async fn git_backend(
         cmd.args(["-c", "http.receivepack=1"]);
     }
     cmd.args(["-c", "http.getanyfile=false"]);
+    // Advertise just the branches of a shared repository to clients that push, not the
+    // thousands of tags it may have.
+    cmd.args(["-c", "core.alternateRefsPrefixes=refs/heads"]);
     cmd.arg("http-backend");
 
     // Setup environment variables for Git HTTP backend

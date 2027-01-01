@@ -1126,6 +1126,7 @@ fn worker_vcs_urls(
     managers: &HashMap<janitor_types::VcsType, Box<dyn janitor::vcs::VcsManager>>,
     vcs_type: Option<&str>,
     codebase: &CodebaseName,
+    cache_repository: &CodebaseName,
     cache_branch_name: Option<&str>,
 ) -> (Option<String>, Option<String>) {
     let Some(manager) = vcs_type
@@ -1135,7 +1136,7 @@ fn worker_vcs_urls(
         return (None, None);
     };
     (
-        cache_branch_name.map(|name| manager.get_branch_url(codebase, name).to_string()),
+        cache_branch_name.map(|name| manager.get_branch_url(cache_repository, name).to_string()),
         Some(manager.get_repository_url(codebase).to_string()),
     )
 }
@@ -4395,7 +4396,7 @@ async fn assign_work_internal(
     // row, give up and tell the caller the queue is effectively empty.
     const MAX_VALIDATION_RETRIES: usize = 20;
     let mut validation_retries = 0usize;
-    let (assignment, log_id) = loop {
+    let (assignment, log_id, cache_repository) = loop {
         if validation_retries >= MAX_VALIDATION_RETRIES {
             log::warn!(
                 "assign: gave up after {} consecutive validation failures",
@@ -4474,6 +4475,16 @@ async fn assign_work_internal(
             }
         }
 
+        let codebase = &assignment.queue_item.codebase;
+        let cache_repository =
+            match janitor::state::shared_repository(state.database.pool(), codebase).await {
+                Ok(shared) => shared.unwrap_or_else(|| codebase.clone()),
+                Err(e) => {
+                    log::error!("Failed to look up repository shared by {}: {}", codebase, e);
+                    return db_error();
+                }
+            };
+
         // Reserve the queue item in Redis before handing the assignment
         // to a worker. If another worker claimed it first (race between
         // `next_queue_item_with_rate_limiting` and this HSET NX),
@@ -4484,7 +4495,7 @@ async fn assign_work_internal(
             .assign_queue_item(assignment.queue_item.id, &worker_name, &candidate_log_id)
             .await
         {
-            Ok(()) => break (assignment, candidate_log_id),
+            Ok(()) => break (assignment, candidate_log_id, cache_repository),
             Err(e) => {
                 if e.to_string().contains("already assigned") {
                     log::info!(
@@ -4502,7 +4513,7 @@ async fn assign_work_internal(
                     assignment.queue_item.id,
                     e
                 );
-                break (assignment, candidate_log_id);
+                break (assignment, candidate_log_id, cache_repository);
             }
         }
     };
@@ -4649,6 +4660,7 @@ async fn assign_work_internal(
         &state.public_vcs_managers,
         assignment.vcs_info.vcs_type.as_deref(),
         &assignment.queue_item.codebase,
+        &cache_repository,
         cache_branch.as_deref(),
     );
 
@@ -5297,14 +5309,14 @@ mod tests {
         let managers = janitor::vcs::get_vcs_managers("https://janitor.example.com/").unwrap();
         let foo = CodebaseName::new("foo").unwrap();
         assert_eq!(
-            super::worker_vcs_urls(&managers, Some("git"), &foo, Some("debian/latest")),
+            super::worker_vcs_urls(&managers, Some("git"), &foo, &foo, Some("debian/latest")),
             (
                 Some("https://janitor.example.com/git/foo,branch=debian%2Flatest".to_string()),
                 Some("https://janitor.example.com/git/foo".to_string()),
             )
         );
         assert_eq!(
-            super::worker_vcs_urls(&managers, Some("bzr"), &foo, None),
+            super::worker_vcs_urls(&managers, Some("bzr"), &foo, &foo, None),
             (
                 None,
                 Some("https://janitor.example.com/bzr/foo".to_string())
@@ -5317,11 +5329,11 @@ mod tests {
         let managers = janitor::vcs::get_vcs_managers("git=https://git.example.com/").unwrap();
         let foo = CodebaseName::new("foo").unwrap();
         assert_eq!(
-            super::worker_vcs_urls(&managers, Some("bzr"), &foo, Some("main")),
+            super::worker_vcs_urls(&managers, Some("bzr"), &foo, &foo, Some("main")),
             (None, None)
         );
         assert_eq!(
-            super::worker_vcs_urls(&managers, None, &foo, Some("main")),
+            super::worker_vcs_urls(&managers, None, &foo, &foo, Some("main")),
             (None, None)
         );
     }

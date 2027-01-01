@@ -899,21 +899,7 @@ pub fn run_worker(
         details: target_details,
     });
 
-    log::info!("Pushing result branch to {}", target_repo_url);
-
-    crate::vcs::import_branches(
-        vcs_type,
-        target_repo_url,
-        &ws.local_tree().branch(),
-        campaign,
-        run_id,
-        &result_branches,
-        changer_result.tags(),
-        true,
-        possible_transports,
-    )
-    .map_err(|e| push_error_to_worker_failure(e, vec!["result-sym".to_owned()]))?;
-
+    // Push the cache first, since the target repository may be able to use objects from it.
     if let Some(cached_branch_url) = cached_branch_url.as_ref() {
         // TODO(jelmer): integrate into import_branches_git / import_branches_bzr
         log::info!("Pushing packaging branch cache to {}", cached_branch_url);
@@ -949,6 +935,21 @@ pub fn run_worker(
             }
         }
     }
+
+    log::info!("Pushing result branch to {}", target_repo_url);
+
+    crate::vcs::import_branches(
+        vcs_type,
+        target_repo_url,
+        &ws.local_tree().branch(),
+        campaign,
+        run_id,
+        &result_branches,
+        changer_result.tags(),
+        true,
+        possible_transports,
+    )
+    .map_err(|e| push_error_to_worker_failure(e, vec!["result-sym".to_owned()]))?;
 
     std::mem::drop(copy_output);
 
@@ -1200,7 +1201,9 @@ fn sort_cache_push_error(result: Result<(), BrzError>) -> Option<backoff::Error<
             | BrzError::TransportError(..)
             | BrzError::TransportNotPossible(..)
             | BrzError::RemoteGitError(..)
-            | BrzError::ConnectionError(..)),
+            | BrzError::ConnectionError(..)
+            // Another worker is pushing to the same cache.
+            | BrzError::LockContention(..)),
         ) => Some(backoff::Error::transient(e)),
         // e.g. a TLS failure
         Err(e @ BrzError::Socket(..)) => Some(backoff::Error::permanent(e)),
@@ -1294,6 +1297,15 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::str::FromStr;
     use test_log::test;
+
+    #[test]
+    fn test_sort_cache_push_error_lock_contention() {
+        let error = BrzError::LockContention("refs/heads/main".to_string(), String::new());
+        assert!(matches!(
+            sort_cache_push_error(Err(error)),
+            Some(backoff::Error::Transient { .. })
+        ));
+    }
 
     #[test]
     fn test_session_failure() {

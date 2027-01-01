@@ -3,6 +3,7 @@
 use crate::error::{GitStoreError, Result};
 use git2::{Repository, RepositoryInitOptions};
 use janitor_types::CodebaseName;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use tracing::info;
 
@@ -33,6 +34,42 @@ impl RepositoryManager {
                 self.create_bare_repository(&repo_path)
             }
         }
+    }
+
+    /// Let the repository of `codebase` use the objects in the `shared` repository.
+    pub fn borrow_objects(&self, codebase: &CodebaseName, shared: &CodebaseName) -> Result<()> {
+        self.open_or_create_shared(shared)?;
+        self.open_or_create(codebase)?;
+
+        let path = self.repo_path(codebase).join("objects/info/alternates");
+        // Relative, since other services may have the repositories in a different place.
+        let line = format!("../../{}/objects", shared);
+        let alternates = match std::fs::read_to_string(&path) {
+            Ok(alternates) => alternates,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e.into()),
+        };
+        if alternates.lines().any(|l| l == line) {
+            return Ok(());
+        }
+        info!("{} now uses objects from {}", codebase, shared);
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)?;
+        file.write_all(format!("{}\n", line).as_bytes())?;
+        Ok(())
+    }
+
+    /// Open a repository that others use objects from, creating it if it doesn't exist.
+    pub fn open_or_create_shared(&self, name: &CodebaseName) -> Result<Repository> {
+        let exists = self.exists(name);
+        let repo = self.open_or_create(name)?;
+        if !exists {
+            // Git can't tell which objects the other repositories need.
+            repo.config()?.set_str("gc.pruneExpire", "never")?;
+        }
+        Ok(repo)
     }
 
     /// Create a new bare repository
@@ -187,6 +224,34 @@ mod tests {
         // Invalid characters
         assert!(
             RepositoryManager::validate_sha("1234567890abcdef1234567890abcdef1234567g").is_err()
+        );
+    }
+
+    #[test]
+    fn test_borrow_objects() {
+        let temp_dir = TempDir::new().unwrap();
+        let manager = RepositoryManager::new(temp_dir.path().to_path_buf());
+        let codebase = CodebaseName::new("foo").unwrap();
+        let shared = CodebaseName::new("shared-1").unwrap();
+
+        manager.borrow_objects(&codebase, &shared).unwrap();
+        manager.borrow_objects(&codebase, &shared).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(temp_dir.path().join("foo/objects/info/alternates")).unwrap(),
+            "../../shared-1/objects\n"
+        );
+
+        let blob = Repository::open(manager.repo_path(&shared))
+            .unwrap()
+            .blob(b"shared")
+            .unwrap();
+        assert_eq!(
+            Repository::open(manager.repo_path(&codebase))
+                .unwrap()
+                .find_blob(blob)
+                .unwrap()
+                .content(),
+            b"shared"
         );
     }
 

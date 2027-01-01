@@ -2925,6 +2925,46 @@ async fn assign_sends_opened_branch_url() {
     );
 }
 
+/// Codebases in the same repository share the cache of their packaging branch.
+#[tokio::test]
+async fn assign_sends_shared_cache() {
+    let Some((app, state)) = setup_with_campaign().await else {
+        eprintln!("skipping: no test resources");
+        return;
+    };
+    let td = tempfile::tempdir().unwrap();
+    let url = url::Url::from_directory_path(td.path()).unwrap();
+    for name in ["shared-cache-a", "shared-cache-b"] {
+        sqlx::query(
+            "INSERT INTO codebase (name, branch_url, url, subpath, vcs_type) \
+             VALUES ($1, $2, $2, $1, 'git')",
+        )
+        .bind(name)
+        .bind(url.as_str())
+        .execute(state.database.pool())
+        .await
+        .expect("codebase insert");
+    }
+    let codebase = CodebaseName::new("shared-cache-a").unwrap();
+    let shared = janitor::state::shared_repository(state.database.pool(), &codebase)
+        .await
+        .unwrap()
+        .expect("shared repository");
+
+    let assignment = assign_one(app, &state, codebase.as_str()).await;
+    let git = &state.public_vcs_managers[&janitor_types::VcsType::Git];
+    assert_eq!(
+        [
+            &assignment["branch"]["cached_url"],
+            &assignment["target_repository"]["url"]
+        ],
+        [
+            &json!(git.get_branch_url(&shared, "main").to_string()),
+            &json!(git.get_repository_url(&codebase).to_string()),
+        ]
+    );
+}
+
 /// Like Python, `additional_colocated_branches` comes from the branches
 /// that exist next to the opened main branch.
 #[tokio::test]

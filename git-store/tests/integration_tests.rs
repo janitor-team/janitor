@@ -17,6 +17,7 @@ use axum::response::Response;
 use axum::Router;
 use base64::Engine;
 use futures_util::StreamExt as _;
+use janitor::state::shared_repository;
 use janitor_git_store::{
     browse::Browser,
     config::Config,
@@ -26,6 +27,7 @@ use janitor_git_store::{
     web_utils::HealthChecker,
 };
 use janitor_types::api::git_store::{LogResponse, RevisionInfoEntry};
+use janitor_types::CodebaseName;
 use sqlx::PgPool;
 use tempfile::TempDir;
 use testcontainers_modules::{
@@ -1489,6 +1491,87 @@ db_test! {
             String::from_utf8_lossy(&out.stderr)
         );
         assert!(dst_path.join(".git").exists());
+
+        handle.abort();
+    }
+}
+
+db_test! {
+    async fn test_shared_repository(test_db: TestDatabase) {
+        for name in ["foo", "bar"] {
+            sqlx::query(
+                "INSERT INTO codebase (name, branch_url, url, subpath, vcs_type)
+                 VALUES ($1, 'https://example.invalid/all', 'https://example.invalid/all', $1, 'git')",
+            )
+            .bind(name)
+            .execute(test_db.pool())
+            .await
+            .unwrap();
+        }
+        seed_codebase(test_db.pool(), "alone").await;
+        let foo = CodebaseName::new("foo").unwrap();
+        let shared = shared_repository(test_db.pool(), &foo).await.unwrap().unwrap();
+
+        let tmp = TempDir::new().unwrap();
+        let state = build_state(&tmp, &test_db, AppRole::Admin).await;
+        let app = web::create_admin_app(state, 0);
+        let (addr, handle) = spawn(app.clone()).await;
+
+        let src = TempDir::new().unwrap();
+        let repo = git2::Repository::init(src.path()).unwrap();
+        let sig = git2::Signature::now("Test", "test@example.com").unwrap();
+        let tree = repo
+            .find_tree(repo.treebuilder(None).unwrap().write().unwrap())
+            .unwrap();
+        let base = repo.commit(None, &sig, &sig, "base", &tree, &[]).unwrap();
+        let parent = repo.find_commit(base).unwrap();
+        let change = repo
+            .commit(None, &sig, &sig, "change", &tree, &[&parent])
+            .unwrap();
+        let push = |name: &str, commit: git2::Oid, target: &str| {
+            std::process::Command::new("git")
+                .args(["push", "-q", &format!("http://{}/{}", addr, name)])
+                .arg(format!("{}:{}", commit, target))
+                .current_dir(src.path())
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .status()
+                .unwrap()
+                .success()
+        };
+        assert!(push(shared.as_str(), base, "refs/heads/main"));
+        for name in ["foo", "bar", "alone"] {
+            assert!(push(name, change, "refs/heads/fix/main"));
+        }
+        assert!(!push("shared-unknown", base, "refs/heads/main"));
+
+        // Clients that push learn about the branches of the shared repository, not its tags.
+        assert!(push(shared.as_str(), change, "refs/tags/1.0"));
+        let advertised = body_text(
+            get(&app, "/foo/info/refs?service=git-receive-pack").await,
+        )
+        .await;
+        assert_eq!(
+            advertised
+                .lines()
+                .filter_map(|l| l.split('\0').next()?.strip_suffix(" .have"))
+                .map(|l| l[l.len() - 40..].to_string())
+                .collect::<Vec<_>>(),
+            [base.to_string()]
+        );
+
+        // Each repository can read all commits, but only has those of its own.
+        for (name, own) in [("foo", false), ("bar", false), ("alone", true)] {
+            let path = tmp.path().join(name);
+            let repo = git2::Repository::open(&path).unwrap();
+            assert_eq!(
+                repo.find_reference("refs/heads/fix/main").unwrap().target(),
+                Some(change)
+            );
+            assert!(repo.find_commit(base).is_ok());
+            let base = base.to_string();
+            let object = path.join("objects").join(&base[..2]).join(&base[2..]);
+            assert_eq!(object.exists(), own, "{name}");
+        }
 
         handle.abort();
     }
