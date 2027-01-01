@@ -7,9 +7,24 @@
 {% endblock page_title %}
 {% block body %}
     <h1>Reprocess logs</h1>
-    <form id="mass_reschedule"
+    <form id="reprocess_logs"
           method="post"
           action="/cupboard/api/reprocess-logs">
+        <label for="campaign">
+            Campaign:
+            <select name="campaign" id="campaign">
+                <option value="">All</option>
+                {% for campaign in campaigns %}<option>{{ campaign }}</option>{% endfor %}
+            </select>
+        </label>
+        <label for="description-re">
+            Description regex:
+            <input type="text" name="description_re" id="description-re" />
+        </label>
+        <label for="min-age">
+            Min age (days):
+            <input type="number" name="min_age" id="min-age" min="0" />
+        </label>
         <label for="dry-run">
             <input type="checkbox" name="dry_run" id="dry-run" value="1" />
             Dry run
@@ -19,5 +34,16 @@
             Reschedule
         </label>
         <input type="submit" value="Reprocess logs" />
+        <span id="reprocess-logs-result" role="status"></span>
     </form>
+    <script>
+        $('#reprocess_logs').submit(function(e) {
+            e.preventDefault();
+            $.post(this.action, $(this).serialize(), function(runs) {
+                $('#reprocess-logs-result').text('Reprocessing logs of ' + runs.length + (runs.length == 1 ? ' run.' : ' runs.'));
+            }, 'json').fail(function(response) {
+                $('#reprocess-logs-result').text('Failed to reprocess logs: ' + response.responseText);
+            });
+        });
+    </script>
 {% endblock body %}
