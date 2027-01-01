@@ -224,7 +224,7 @@ pub enum VcsError {
     #[error("Network error: {0}")]
     NetworkError(String),
 
-    /// Request to a remote VCS store failed.
+    /// Retrieving a diff or revision information from a VCS store failed.
     #[error("{0}")]
     Request(#[from] janitor::vcs::VcsRequestError),
 
