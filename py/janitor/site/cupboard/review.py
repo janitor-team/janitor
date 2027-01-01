@@ -1,12 +1,23 @@
 #!/usr/bin/python3
 
+import asyncio
 import html
 import logging
 from asyncio import TimeoutError
+from dataclasses import dataclass
+from typing import Optional
 
 import asyncpg
-from aiohttp import ClientConnectorError, ClientResponseError, web
+from aiohttp import (
+    ClientConnectorError,
+    ClientResponseError,
+    ClientSession,
+    ClientTimeout,
+    web,
+)
 from breezy.revision import NULL_REVISION
+from markdown_it import MarkdownIt
+from markupsafe import Markup
 from yarl import URL
 
 from janitor import state, tracing
@@ -188,8 +199,76 @@ async def generate_review(
     return await render_template_for_request("cupboard/review.html", request, kwargs)
 
 
+@dataclass
+class ProposalText:
+    """The title and description a merge proposal for a branch would get."""
+
+    title: str
+    description: str
+    description_is_markdown: bool = False
+
+    @property
+    def description_html(self) -> Markup:
+        """The description rendered as HTML; only for markdown descriptions."""
+        if not self.description_is_markdown:
+            raise ValueError("description is not markdown")
+        return render_markdown(self.description)
+
+
+def render_markdown(text: str) -> Markup:
+    """Render markdown as HTML that is safe to include in a page.
+
+    Raw HTML in the text is escaped and links with unsafe schemes are not
+    turned into links.
+    """
+    renderer = MarkdownIt("commonmark", {"html": False}).enable(
+        ["table", "strikethrough"]
+    )
+    return Markup(renderer.render(text))
+
+
+class ProposalTextUnavailable(Exception):
+    """The publisher could not say what a merge proposal would look like."""
+
+
+async def get_proposal_text(
+    http_client_session: ClientSession, publisher_url: str, run_id: str, role: str
+) -> Optional[ProposalText]:
+    """Ask the publisher for the text of the merge proposal for a branch.
+
+    Returns None if the branch can not be proposed, because the run has no
+    such branch or its target is not on a forge.
+    """
+
+    async def fetch(kind: str) -> Optional[tuple[str, str]]:
+        url = URL(publisher_url) / "runs" / run_id / f"proposal-{kind}"
+        async with http_client_session.get(
+            url, params={"role": role}, timeout=ClientTimeout(30)
+        ) as resp:
+            if resp.status in (404, 422):
+                return None
+            if resp.status != 200:
+                raise ProposalTextUnavailable(
+                    f"publisher returned {resp.status} for the {kind}: "
+                    f"{await resp.text()}"
+                )
+            return await resp.text(), resp.content_type
+
+    try:
+        title, description = await asyncio.gather(fetch("title"), fetch("description"))
+    except (ClientConnectorError, TimeoutError) as e:
+        raise ProposalTextUnavailable(f"unable to reach the publisher: {e!r}") from e
+    if title is None or description is None:
+        return None
+    return ProposalText(
+        title=title[0],
+        description=description[0],
+        description_is_markdown=description[1] == "text/markdown",
+    )
+
+
 async def generate_evaluate(
-    db, vcs_managers, http_client_session, differ_url, run_id, span
+    db, vcs_managers, http_client_session, differ_url, run_id, span, *, publisher_url
 ):
     async with db.acquire() as conn:
         run = await conn.fetchrow(
@@ -257,6 +336,18 @@ async def generate_evaluate(
             logging.warning("Timeout while retrieving commit info")
             return []
 
+    async def get_proposal(role):
+        """Return the proposal text for a branch, or the reason there is none."""
+        if publisher_url is None:
+            return None
+        try:
+            with span.new_child("proposal-text"):
+                return await get_proposal_text(
+                    http_client_session, publisher_url, run_id, role
+                )
+        except ProposalTextUnavailable as e:
+            return str(e)
+
     return {
         "run_id": run_id,
         "finish_time": run["finish_time"],
@@ -266,4 +357,5 @@ async def generate_evaluate(
         "command": run["command"],
         "show_diff": show_diff,
         "get_revision_info": get_revision_info,
+        "get_proposal": get_proposal,
     }

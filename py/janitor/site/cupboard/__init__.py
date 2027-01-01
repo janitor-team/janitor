@@ -777,6 +777,7 @@ async def handle_cupboard_evaluate(request):
         request.app["differ_url"],
         run_id,
         span,
+        publisher_url=request.app["publisher_url"],
     )
 
 

@@ -1,3 +1,4 @@
+{% from "review_util.html" import display_proposal %}
 <div class="score">
     Score: <span id="score">{{ value }}</span>
 </div>
@@ -10,6 +11,7 @@
 {% for role, remote_branch_name, base_revision, revision in branches %}
     <div class="branch" id="branch-{{ role }}">
         <h2>{{ role }}</h2>
+        {{ display_proposal(role, get_proposal(role)) }}
         <div class="revisions" id="revisions-{{ role }}">
             <ul>
                 {% for rev in get_revision_info(role) %}
