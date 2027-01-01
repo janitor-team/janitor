@@ -22,7 +22,10 @@ RUN apt-get update --yes \
 
 COPY . /code
 
-RUN cargo build --verbose --release --manifest-path /code/worker/Cargo.toml
+RUN --mount=type=cache,target=/root/.cargo --mount=type=cache,id=janitor-worker-target,target=/code/target,sharing=locked \
+    cargo clean --release --workspace --manifest-path /code/worker/Cargo.toml \
+ && cargo build --verbose --release --manifest-path /code/worker/Cargo.toml \
+ && cp /code/target/release/janitor-worker /code/target/release/janitor-dist /usr/local/bin/
 
 
 
@@ -59,7 +62,7 @@ RUN echo "root:1:65535" > /etc/subuid \
  && echo "root:1:65535" > /etc/subgid \
  && echo '$chroot_mode = "unshare";' >> /etc/sbuild/sbuild.conf
 
-COPY --from=build /code/target/release/janitor-worker /code/target/release/janitor-dist /usr/local/bin/
+COPY --from=build /usr/local/bin/janitor-worker /usr/local/bin/janitor-dist /usr/local/bin/
 
 EXPOSE 9821
 
