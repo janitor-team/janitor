@@ -8,7 +8,6 @@ use ognibuild::dist::dist;
 use ognibuild::logs::{DirectoryLogManager, LogManager, LogMode, NoLogManager};
 use ognibuild::session::Session;
 use std::path::PathBuf;
-use std::process::ExitCode;
 
 #[derive(Parser)]
 struct Args {
@@ -123,7 +122,7 @@ fn report_failure(failure: &DistFailure) {
     }
 }
 
-fn main() -> ExitCode {
+fn main() -> Result<(), i32> {
     let args = Args::parse();
 
     args.logging.init();
@@ -131,11 +130,11 @@ fn main() -> ExitCode {
     // The session is gone by the time run() returns. Exiting from within it
     // would skip that, leaving the schroot session or unpacked root behind.
     match run(args) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(DistError::Unsupported) => ExitCode::from(2),
+        Ok(()) => Ok(()),
+        Err(DistError::Unsupported) => Err(2),
         Err(DistError::Failure(failure)) => {
             report_failure(&failure);
-            ExitCode::FAILURE
+            Err(1)
         }
     }
 }
